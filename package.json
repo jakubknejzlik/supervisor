@@ -61,6 +61,7 @@
     "apps/dashboard/test/e2e/i18n.spec.mjs",
     "apps/dashboard/test/e2e/link-groups.spec.mjs",
     "apps/dashboard/test/e2e/live.spec.mjs",
+    "apps/dashboard/test/e2e/relationships.spec.mjs",
     "apps/dashboard/test/e2e/releases.spec.mjs",
     "apps/dashboard/test/e2e/screenshots.mjs",
     "apps/dashboard/test/e2e/state-labels.spec.mjs",

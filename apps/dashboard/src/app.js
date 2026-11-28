@@ -201,6 +201,7 @@ if (typeof document !== 'undefined') {
   }
   const evidenceLabels = { issue: 'issueSlot', change: 'changeSlot', preview: 'previewSlot' };
   const groupLabels = { slack: 'slackThreads', changes: 'changes', preview: 'previews', issues: 'tickets', other: 'otherSources' };
+  const relationshipLabels = { relates_to: 'relatedTo', blocks: 'blocks', is_blocked_by: 'isBlockedBy' };
   const groupTitle = name => Object.hasOwn(groupLabels, name) ? t(groupLabels[name]) : name;
   const priorityLabels = { highest: 'priorityHighest', high: 'priorityHigh', medium: 'priorityMedium', low: 'priorityLow', lowest: 'priorityLowest' };
 
@@ -264,6 +265,29 @@ if (typeof document !== 'undefined') {
       const item = el('div'); item.append(el('dt', label), el('dd', value)); metadata.append(item);
     });
     context.append(metadata);
+    const relationships = el('section', undefined, 'record-relationships');
+    relationships.append(el('h3', t('relationships')));
+    const edges = Array.isArray(record.relationships) ? record.relationships : [];
+    for (const [perspective, label] of Object.entries(relationshipLabels)) {
+      const group = edges.filter(edge => edge.perspective === perspective);
+      if (!group.length) continue;
+      relationships.append(el('h4', t(label)));
+      const list = el('ul', undefined, 'relationship-list');
+      for (const { otherTask } of group) {
+        const item = el('li');
+        const link = el('a', otherTask.name);
+        link.href = directRecordUrl(otherTask.id);
+        link.addEventListener('click', event => {
+          if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault(); openRecord(otherTask.id, link, true);
+        });
+        item.append(link, document.createTextNode(' '), el('span', stateLabel(otherTask), 'badge state-' + otherTask.state));
+        list.append(item);
+      }
+      relationships.append(list);
+    }
+    if (!edges.length) relationships.append(el('p', t('noRelationships'), 'missing'));
+    grid.append(relationships);
     const sources = el('section'); sources.append(el('h3', t('evidenceLinks')));
     Object.entries(record.links).forEach(([name, items]) => {
       sources.append(el('h4', groupTitle(name))); linkList(sources, items);
@@ -359,16 +383,19 @@ if (typeof document !== 'undefined') {
     if (selectedRecordId !== null) nextParams.set('record', selectedRecordId);
     try { history.replaceState(history.state, '', location.pathname + (nextParams.size ? '?' + nextParams.toString() : '') + location.hash); } catch { /* file demo may disallow history */ }
   }
-  // replaceState keeps transient details out of the history stack. Filters and
-  // the selected DO id share the same query; copied links deliberately do not.
+  // Row details use replaceState; relationship navigation adds a Back entry.
+  // Filters and the selected DO id share the query; copied links deliberately do not.
   let selectedRecordId = params.has('record') ? params.get('record') : null;
   const dialog = $('record-dialog'), modalContent = $('record-modal-content');
   let returnTrigger = null, returnRecordId = null, renderedRecordId = null;
-  function syncRecordUrl() {
+  function syncRecordUrl(push = false) {
     const url = new URL(location.href);
     if (selectedRecordId === null) url.searchParams.delete('record');
     else url.searchParams.set('record', selectedRecordId);
-    try { history.replaceState(history.state, '', url); } catch { /* file demo may disallow history */ }
+    try {
+      if (push) history.pushState(history.state, '', url);
+      else history.replaceState(history.state, '', url);
+    } catch { /* file demo may disallow history */ }
   }
   function directRecordUrl(id) {
     // A file demo still supports details and manual copying without throwing.
@@ -412,9 +439,11 @@ if (typeof document !== 'undefined') {
     });
     return group;
   }
-  function openRecord(id, trigger) {
-    selectedRecordId = id; returnTrigger = trigger; returnRecordId = id;
-    syncRecordUrl(); renderRecordModal();
+  function openRecord(id, trigger, push = false) {
+    // In-modal navigation keeps the row that opened this dialog as its return target.
+    if (!dialog.open) { returnTrigger = trigger; returnRecordId = id; }
+    selectedRecordId = id;
+    syncRecordUrl(push); renderRecordModal();
   }
   function closeRecord() {
     selectedRecordId = null; syncRecordUrl();
@@ -429,6 +458,7 @@ if (typeof document !== 'undefined') {
   }
   function renderRecordModal() {
     if (selectedRecordId === null) return;
+    const changedRecord = renderedRecordId !== selectedRecordId;
     const record = records.find(item => item.id === selectedRecordId);
     $('record-modal-title').textContent = record ? record.name : t('notFoundTitle');
     const meta = [];
@@ -443,7 +473,7 @@ if (typeof document !== 'undefined') {
     }
     const id = el('code', selectedRecordId, 'record-id'); id.id = 'record-modal-id'; id.setAttribute('aria-label', t('recordId'));
     $('record-modal-meta').replaceChildren(...meta, id);
-    if (renderedRecordId !== selectedRecordId) {
+    if (changedRecord) {
       $('record-modal-actions').replaceChildren(copyLinkControl(selectedRecordId));
       if (typeof navigator.share === 'function') {
         const share = el('button', t('share'), 'text-button'); share.type = 'button';
@@ -456,13 +486,13 @@ if (typeof document !== 'undefined') {
       $('modal-link-status').textContent = '';
       renderedRecordId = selectedRecordId;
     }
-    const scroll = modalContent.scrollTop;
+    const scroll = changedRecord ? 0 : modalContent.scrollTop;
     const focused = modalContent.contains(document.activeElement) ? document.activeElement : null;
     const focusedHref = focused?.getAttribute('href');
     if (record) {
       modalContent.replaceChildren(detailContent(record));
     } else modalContent.replaceChildren(el('p', t('notFound'), 'record-not-found'));
-    // Keep the dialog shell, copy controls, focus and reading position during WS updates.
+    // Preserve reading position on same-task WS updates; start each different task at the top.
     if (focused) {
       const replacement = focusedHref && [...modalContent.querySelectorAll('a')].find(link => link.getAttribute('href') === focusedHref);
       (replacement || $('record-modal-close')).focus({ preventScroll: true });

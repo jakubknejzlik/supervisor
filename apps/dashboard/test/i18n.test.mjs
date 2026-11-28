@@ -33,6 +33,21 @@ it.each(['en', 'cs'])('%s: known link groups have complete, distinct localized l
   expect(labels.every(Boolean)).toBe(true);
   expect(new Set(labels).size).toBe(labels.length);
 });
+it.each([
+  ['en', ['Related to', 'Blocks', 'Is blocked by']],
+  ['cs', ['Souvisí s', 'Blokuje', 'Je blokováno']],
+])('%s: relationship perspectives have the agreed localized labels', (locale, labels) => {
+  let keys;
+  walk(tree, node => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(tree) === 'relationshipLabels') {
+      keys = Object.fromEntries(node.initializer.properties.map(property => [property.name.getText(tree), property.initializer.text]));
+    }
+  });
+  expect(Object.keys(keys)).toEqual(['relates_to', 'blocks', 'is_blocked_by']);
+  expect(Object.values(keys).map(key => dictionaries[locale][key])).toEqual(labels);
+  expect(dictionaries[locale].relationships.trim()).toBeTruthy();
+  expect(dictionaries[locale].noRelationships.trim()).toBeTruthy();
+});
 it('has no literal words at dashboard text/accessible-label rendering sites', () => {
   const findings = [];
   function inspect(node) {

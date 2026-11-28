@@ -83,6 +83,8 @@ table{min-width:0}
 .detail-grid .link-list{flex-direction:row;flex-wrap:wrap;gap:6px 16px}
 .detail-grid .link-list a{font-size:.875rem}
 .detail-grid .missing{white-space:normal}
+.relationship-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.relationship-list li{min-width:0;overflow-wrap:anywhere}
 .record-metadata{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 24px;margin:20px 0 0}
 .record-metadata dt{font-weight:500;margin-bottom:4px}
 .record-metadata dd{font-size:.875rem;margin:0}
