@@ -437,3 +437,104 @@ test('locale chevron preserves native hit testing, text space and keyboard input
     }
   } finally { await context.close(); }
 });
+
+for (const scheme of ['light', 'dark']) test(`filter arrows: ${scheme} spacing, clipping and native input`, async ({ browser }) => {
+  const context = await contextFor(browser);
+  try {
+    const page = await context.newPage();
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.goto(base);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', scheme);
+    await expect(page.locator('#state option')).toHaveCount(2);
+    const controls = [
+      { id: 'state', previous: 'search', key: 'r', value: 'review' },
+      { id: 'sort', previous: 'state', key: 't', value: 'name' },
+    ];
+    for (const { id, previous, key, value } of controls) {
+      const select = page.locator(`#${id}`);
+      await expect(select).toHaveAccessibleName(id === 'state' ? 'State' : 'Sort by');
+      await page.locator(`#${previous}`).focus();
+      await page.keyboard.press('Tab');
+      await expect(select).toBeFocused();
+      await expectFocusRing(page, `#${id}`);
+      await page.keyboard.press(key);
+      await page.keyboard.press('Tab');
+      await expect(select).toHaveValue(value);
+      expect(new URL(page.url()).searchParams.get(id)).toBe(value);
+
+      // Left edge, label and arrow edge must all open the same native picker.
+      for (const fraction of [0, 0.5, 1]) {
+        await select.selectOption({ index: 0 });
+        await select.scrollIntoViewIfNeeded();
+        const box = await select.boundingBox();
+        const x = box.x + 3 + (box.width - 6) * fraction, y = box.y + box.height / 2;
+        expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.id, { x, y })).toBe(id);
+        await page.mouse.click(x, y);
+        await expect(select).toBeFocused();
+        // Chromium exposes native picker state, including in the mobile project.
+        expect(await select.evaluate(() => CSS.supports('selector(:open)'))).toBe(true);
+        await expect.poll(() => select.evaluate(node => node.matches(':open'))).toBe(true);
+        // OS picker navigation differs; keyboard typeahead is tested separately above.
+        await select.selectOption(value);
+        await page.keyboard.press('Escape');
+        await expect(select).toHaveValue(value);
+        // A fresh document dismisses the OS picker before the next hit test.
+        await page.reload();
+        await expect(page.locator('#state option')).toHaveCount(2);
+      }
+    }
+
+    const originalViewport = page.viewportSize();
+    const initialStyles = await page.locator('.filters select').evaluateAll(nodes => nodes.map(node => {
+      const css = getComputedStyle(node);
+      return [css.appearance, css.backgroundPositionX, css.backgroundPositionY, css.paddingRight];
+    }));
+    for (const styles of initialStyles) expect(styles).toEqual(['none', 'calc(100% - 11px)', '50%', '38px']);
+    // Stress both selected labels at 320px, including in the desktop project.
+    await page.locator('.filters select').evaluateAll(nodes => {
+      for (const node of nodes) node.selectedOptions[0].textContent = 'A deliberately long selected filter label that must stay clear of the dropdown arrow';
+    });
+    await page.setViewportSize({ width: 320, height: 800 });
+    const geometry = await page.locator('.filters select').evaluateAll(async nodes => Promise.all(nodes.map(async node => {
+      const css = getComputedStyle(node), rect = node.getBoundingClientRect();
+      const arrow = new Image(); arrow.src = css.backgroundImage.slice(5, -2); await arrow.decode();
+      const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d'); ctx.font = css.font;
+      const paddingRight = parseFloat(css.paddingRight), borderRight = parseFloat(css.borderRightWidth);
+      return {
+        appearance: css.appearance, positionX: css.backgroundPositionX, positionY: css.backgroundPositionY,
+        image: css.backgroundImage, repeat: css.backgroundRepeat, scheme: css.colorScheme,
+        paddingRight, arrowWidth: arrow.naturalWidth, arrowHeight: arrow.naturalHeight,
+        textOverflow: css.textOverflow, overflow: css.overflow, whiteSpace: css.whiteSpace,
+        textWidth: ctx.measureText(node.selectedOptions[0].textContent).width,
+        availableWidth: node.clientWidth - parseFloat(css.paddingLeft) - paddingRight,
+        textClipRight: rect.right - borderRight - paddingRight,
+        arrowLeft: rect.right - borderRight - 11 - arrow.naturalWidth,
+        width: rect.width, parentWidth: node.parentElement.getBoundingClientRect().width,
+      };
+    })));
+    for (const control of geometry) {
+      expect(control.appearance).toBe('none');
+      expect(control.positionX).toBe('calc(100% - 11px)');
+      expect(control.positionY).toBe('50%');
+      expect(control.repeat).toBe('no-repeat');
+      expect(control.scheme).toBe(scheme);
+      expect(control.paddingRight).toBe(38);
+      expect(control.arrowWidth).toBe(16); expect(control.arrowHeight).toBe(16);
+      expect(control.textOverflow).toBe('ellipsis'); expect(['hidden', 'clip']).toContain(control.overflow);
+      expect(control.whiteSpace).toBe('nowrap');
+      expect(control.textWidth).toBeGreaterThan(control.availableWidth);
+      expect(control.textClipRight).toBeLessThan(control.arrowLeft);
+      expect(control.width).toBe(control.parentWidth);
+    }
+    for (const property of ['positionX', 'positionY', 'image', 'paddingRight']) expect(geometry[0][property]).toBe(geometry[1][property]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    if (test.info().project.name === 'desktop') {
+      await page.setViewportSize(originalViewport);
+      await page.reload();
+      await expect(page.locator('#state option')).toHaveCount(2);
+    }
+    await page.locator('.filters').scrollIntoViewIfNeeded();
+    await page.locator('.filters select').last().blur();
+    await page.screenshot({ path: test.info().outputPath(`filters-${test.info().project.name}-${scheme}.png`) });
+  } finally { await context.close(); }
+});
