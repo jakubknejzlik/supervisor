@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { canonical } from '@supervisor/core/canonical';
 import { DurableObject } from 'cloudflare:workers';
 import { effectiveCategory } from '@supervisor/core/category';
 import { schemas, isWrite, StoreError, taskSummary, type Tool, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
@@ -11,6 +13,63 @@ const relationshipView = (edge: Pick<Edge, 'kind' | 'from_id'>, taskId: string, 
   perspective: edge.kind === 'relates_to' ? 'relates_to' : edge.from_id === taskId ? 'blocks' : 'is_blocked_by',
   otherTask: taskSummary(other),
 });
+
+// Attachment RPC is metadata-only and deliberately absent from Tool/schemas.
+// These values are serializable DO results; they never authorize deletion implicitly.
+export const PENDING_UPLOAD_GRACE_MS = 24 * 60 * 60 * 1000;
+export const FILE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+export const UPLOAD_LEASE_MS = 5 * 60 * 1000;
+export const ATTACHMENT_ALARM_BACKOFF_MS = 60 * 1000;
+const attachmentId = z.string().min(1).max(200);
+const operationKey = z.string().uuid();
+const uploadArguments = z.object({
+  taskId: attachmentId,
+  name: z.string().min(1).max(255).refine(value => !/[\/\\\x00-\x1f\x7f]/.test(value) && value !== '.' && value !== '..'),
+  contentType: z.string().min(1).max(127).regex(/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/),
+  size: z.number().int().min(1).max(2_097_152), sha256: z.string().regex(/^[a-f0-9]{64}$/), idempotencyKey: operationKey,
+}).strict();
+const reservationSchema = z.object({
+  operationId: z.string().uuid(), fileId: z.string().uuid(), generation: z.number().int().positive(),
+  objectKey: z.string(), fence: z.number().int().positive(), expiresAt: z.number(), leaseExpiresAt: z.number(),
+}).strict();
+export type UploadArguments = z.infer<typeof uploadArguments>;
+export type UploadReservation = z.infer<typeof reservationSchema>;
+const publishArguments = z.object({ reservation: reservationSchema, verified: z.object({
+  size: z.number().int(), sha256: z.string(), contentType: z.string(),
+  classification: z.enum(['download', 'png', 'jpeg', 'webp', 'eml']),
+}).strict() }).strict();
+export type PublishArguments = z.infer<typeof publishArguments>;
+export type AttachmentError = 'invalid_arguments' | 'insufficient_scope' | 'record_not_found' | 'file_not_found' | 'content_mismatch' | 'idempotency_conflict' | 'upload_expired' | 'file_deleting' | 'upload_pending' | 'lease_held' | 'lease_expired' | 'fenced' | 'reservation_expired';
+/**
+ * Slice 3 (Worker) may delete only on delete_reserved with matching objectKey /
+ * generation. Every other result, unknown or transport failure retains both the
+ * object and pending inventory. Lease ownership never grants cleanup authority.
+ * Slice 4 (alarm executor) deletes only generations claimed deleting by the DO,
+ * never on the strength of a request-level rejection (including grace expiry).
+ */
+export type AttachmentFailure =
+  | { outcome: 'rejected'; error: AttachmentError; objectDisposition: 'retain'; retryAfter?: number }
+  | { outcome: 'rejected'; error: AttachmentError; objectDisposition: 'delete_reserved'; objectKey: string; generation: number; fence: number }
+  | { outcome: 'internal_error'; error: 'internal_error'; objectDisposition: 'retain' }
+  | { outcome: 'unknown'; error: 'upload_pending'; objectDisposition: 'retain' };
+export type UploadResult = AttachmentFailure
+  | { outcome: 'reserved'; reservation: UploadReservation; replay: boolean; leaseState: 'acquired' | 'in_progress' | 'takeover'; verifyExistingObject: boolean }
+  | { outcome: 'committed'; receipt: FileReceipt };
+export type FileMetadata = {
+  id: string; name: string; contentType: string; classification: PublishArguments['verified']['classification'];
+  size: number; sha256: string; state: 'ready' | 'tombstoned' | 'deleting' | 'deleted'; creator: { issuer: string; sub: string }; createdAt: string;
+};
+export type FileReceipt = { file: FileMetadata; taskIds: string[]; version: number; operationId: string; removed?: boolean };
+type OperationRow = { id: string; file_id: string; generation: number; actor_issuer: string; actor_subject: string; operation: string; idempotency_key: string; fingerprint: string; status: 'reserved' | 'committed' | 'rejected'; receipt: string | null; error: AttachmentError | null };
+type PendingRow = { operation_id: string; file_id: string; generation: number; object_key: string; fence: number; created_at: number; expires_at: number; lease_expires_at: number; next_due_at: number | null; state: 'prepared' | 'pending' | 'uncertain' | 'resolved' | 'rejected' | 'deleting'; arguments: string };
+type FileRow = { id: string; object_key: string; generation: number; size: number; sha256: string; content_type: string; classification: FileMetadata['classification']; name: string; actor_issuer: string; actor_subject: string; created_at: string; updated_at: string; state: 'ready' | 'tombstoned' | 'deleting' | 'deleted'; retention_deadline: number | null };
+class AttachmentRejection extends Error { constructor(public code: AttachmentError) { super(code); } }
+const rejectAttachment = (code: AttachmentError): never => { throw new AttachmentRejection(code); };
+const attachmentFailure = (error: unknown): AttachmentFailure => error instanceof AttachmentRejection
+  ? { outcome: 'rejected', error: error.code, objectDisposition: 'retain' }
+  : error instanceof z.ZodError ? { outcome: 'rejected', error: 'invalid_arguments', objectDisposition: 'retain' } : { outcome: 'unknown', error: 'upload_pending', objectDisposition: 'retain' };
+const reservationView = (p: PendingRow): UploadReservation => ({ operationId: p.operation_id, fileId: p.file_id, generation: p.generation, objectKey: p.object_key, fence: p.fence, expiresAt: p.expires_at, leaseExpiresAt: p.lease_expires_at });
+const fileView = (f: FileRow): FileMetadata => ({ id: f.id, name: f.name, size: f.size, sha256: f.sha256, contentType: f.content_type, classification: f.classification, state: f.state, creator: { issuer: f.actor_issuer, sub: f.actor_subject }, createdAt: f.created_at });
 
 export type StoreEnv = {};
 export class SupervisorStore extends DurableObject<StoreEnv> {
@@ -33,6 +92,8 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       CHECK(kind <> 'relates_to' OR from_id COLLATE BINARY < to_id COLLATE BINARY));
       CREATE INDEX IF NOT EXISTS task_relationships_from ON task_relationships(from_id);
       CREATE INDEX IF NOT EXISTS task_relationships_to ON task_relationships(to_id);`);
+    // Old read-only unit fixtures omit storage transactions; real DO storage always supplies them.
+    ctx.storage.transactionSync?.(() => this.migrateAttachments());
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
     // Preserve historical audit attribution when adding optional columns.
     const columns = ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(audit)').toArray();
@@ -40,6 +101,302 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       if (!columns.some(column => column.name === name)) ctx.storage.sql.exec(`ALTER TABLE audit ADD COLUMN ${name} TEXT`);
     }
   }
+  private migrateAttachments() {
+    const sql = this.ctx.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`);
+    if (sql.exec("SELECT id FROM schema_migrations WHERE id='attachments-v1'").toArray().length) return;
+    sql.exec(`CREATE TABLE files (
+      id TEXT PRIMARY KEY, object_key TEXT NOT NULL UNIQUE, generation INTEGER NOT NULL CHECK(generation > 0),
+      size INTEGER NOT NULL CHECK(size BETWEEN 1 AND 2097152), sha256 TEXT NOT NULL CHECK(length(sha256)=64),
+      content_type TEXT NOT NULL, classification TEXT NOT NULL CHECK(classification IN ('download','png','jpeg','webp','eml')),
+      name TEXT NOT NULL, actor_issuer TEXT NOT NULL, actor_subject TEXT NOT NULL,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('ready','tombstoned','deleting','deleted')), retention_deadline INTEGER,
+      CHECK(object_key='files/v1/' || id || '/' || generation),
+      CHECK(state <> 'tombstoned' OR retention_deadline IS NOT NULL), CHECK(state <> 'ready' OR retention_deadline IS NULL));
+      CREATE TABLE task_files (
+      task_id TEXT NOT NULL REFERENCES records(id), file_id TEXT NOT NULL REFERENCES files(id),
+      actor_issuer TEXT NOT NULL, actor_subject TEXT NOT NULL, created_at TEXT NOT NULL,
+      PRIMARY KEY(task_id,file_id));
+      CREATE INDEX task_files_file ON task_files(file_id);
+      CREATE INDEX files_retention ON files(state,retention_deadline);
+      CREATE TABLE file_operations (
+      id TEXT PRIMARY KEY, file_id TEXT NOT NULL, generation INTEGER NOT NULL CHECK(generation > 0),
+      actor_issuer TEXT NOT NULL, actor_subject TEXT NOT NULL,
+      operation TEXT NOT NULL CHECK(operation IN ('upload_file','link_file','unlink_file')), idempotency_key TEXT NOT NULL,
+      fingerprint TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('reserved','committed','rejected')),
+      receipt JSON, error TEXT, created_at TEXT NOT NULL,
+      UNIQUE(actor_issuer,actor_subject,operation,idempotency_key), UNIQUE(id,file_id,generation),
+      CHECK((status='committed' AND receipt IS NOT NULL) OR (status<>'committed' AND receipt IS NULL)));
+      CREATE TABLE pending_uploads (
+      operation_id TEXT PRIMARY KEY, file_id TEXT NOT NULL UNIQUE,
+      generation INTEGER NOT NULL CHECK(generation > 0), object_key TEXT NOT NULL UNIQUE,
+      fence INTEGER NOT NULL CHECK(typeof(fence)='integer' AND fence > 0), created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+      lease_expires_at INTEGER NOT NULL, next_due_at INTEGER,
+      state TEXT NOT NULL CHECK(state IN ('prepared','pending','uncertain','resolved','rejected','deleting')),
+      arguments JSON NOT NULL, CHECK(lease_expires_at <= expires_at), CHECK(expires_at > created_at),
+      CHECK(object_key='files/v1/' || file_id || '/' || generation),
+      FOREIGN KEY(operation_id,file_id,generation) REFERENCES file_operations(id,file_id,generation));
+      CREATE INDEX pending_uploads_due ON pending_uploads(state,next_due_at);
+      CREATE TRIGGER operation_immutable_identity BEFORE UPDATE OF id,file_id,generation,actor_issuer,actor_subject,operation,idempotency_key,fingerprint ON file_operations
+      BEGIN SELECT RAISE(ABORT,'immutable operation'); END;
+      CREATE TRIGGER operation_immutable_receipt BEFORE UPDATE ON file_operations WHEN OLD.status='committed'
+      BEGIN SELECT RAISE(ABORT,'immutable receipt'); END;
+      CREATE TRIGGER files_immutable_generation BEFORE UPDATE OF id,object_key,generation ON files
+      BEGIN SELECT RAISE(ABORT,'immutable generation'); END;
+      CREATE TRIGGER pending_immutable_generation BEFORE UPDATE OF operation_id,file_id,object_key,generation,created_at,expires_at,arguments ON pending_uploads
+      BEGIN SELECT RAISE(ABORT,'immutable reservation'); END;
+      CREATE TRIGGER pending_lease_takeover BEFORE UPDATE OF fence,lease_expires_at ON pending_uploads
+      WHEN NEW.fence<>OLD.fence+1 OR NEW.lease_expires_at<=OLD.lease_expires_at
+        OR OLD.state NOT IN ('prepared','pending','uncertain')
+        OR NOT EXISTS (SELECT 1 FROM file_operations WHERE id=OLD.operation_id AND status='reserved')
+      BEGIN SELECT RAISE(ABORT,'invalid lease takeover'); END;`);
+    sql.exec("INSERT INTO schema_migrations (id,applied_at) VALUES ('attachments-v1', ?)", new Date().toISOString());
+  }
+  private attachmentActor(identity: Identity) {
+    if (!identity || typeof identity.issuer !== 'string' || !identity.issuer.trim() || typeof identity.sub !== 'string' || !identity.sub.trim()) rejectAttachment('invalid_arguments');
+    if (!Array.isArray(identity.capabilities) || !identity.capabilities.includes('supervisor:write')) rejectAttachment('insufficient_scope');
+  }
+  private attachmentOperation(identity: Identity, operation: string, key: string, fingerprint: string) {
+    const op = this.ctx.storage.sql.exec<OperationRow>('SELECT * FROM file_operations WHERE actor_issuer=? AND actor_subject=? AND operation=? AND idempotency_key=?', identity.issuer, identity.sub, operation, key).toArray()[0];
+    if (op && op.fingerprint !== fingerprint) rejectAttachment('idempotency_conflict');
+    return op;
+  }
+  private pending(operationId: string) {
+    return this.ctx.storage.sql.exec<PendingRow>('SELECT * FROM pending_uploads WHERE operation_id=?', operationId).toArray()[0];
+  }
+  private attachmentFile(fileId: string) {
+    return this.ctx.storage.sql.exec<FileRow>('SELECT * FROM files WHERE id=?', fileId).toArray()[0];
+  }
+  private fileTaskIds(fileId: string) {
+    return this.ctx.storage.sql.exec<{ task_id: string }>('SELECT task_id FROM task_files WHERE file_id=? ORDER BY task_id', fileId).toArray().map(row => row.task_id);
+  }
+  private attachmentAudit(operation: string, fileId: string, task: Row, identity: Identity, at: string) {
+    this.ctx.storage.sql.exec('INSERT INTO audit (at,actor,clientId,source,tool,recordId,fromRev,toRev,changedFields,note) VALUES (?,?,?,NULL,?,?,?,?,?,?)', at, identity.email, identity.clientId, operation, task.id, task.rev, task.rev, '["attachments"]', `${operation}:${fileId}`);
+  }
+  private saveAttachmentReceipt(operationId: string, receipt: FileReceipt) {
+    this.ctx.storage.sql.exec("UPDATE file_operations SET status='committed',receipt=? WHERE id=?", JSON.stringify(receipt), operationId);
+  }
+  // Scheduling and notifications happen after commit. Failure here cannot turn a
+  // committed mutation into a confirmed rejection; its durable receipt wins.
+  private async afterAttachment(version?: number, ids: string[] = []) {
+    try { await this.scheduleAttachments(); } catch { /* SQL inventory survives for reconciliation */ }
+    if (version !== undefined) try { await this.broadcast(version, ids); } catch { /* replay remains authoritative */ }
+  }
+  protected attachmentNow(): number { return Date.now(); }
+  /**
+   * A retry holding the current fence may replay an active lease; a caller
+   * without that proof gets lease_held (retryAfter is milliseconds). After lease
+   * expiry anyone with the same actor/key/fingerprint may take over atomically.
+   * Only the lease/fence renew: fixed grace and cleanup deadline never extend.
+   * Known pre-commit SQL/programming exceptions roll back and return internal_error,
+   * not unknown: the DO knows that no transaction committed. Transport/lost-answer
+   * uncertainty must still be reconciled by the caller, without deleting content.
+   */
+  async reserveUpload(raw: UploadArguments, identity: Identity, lease?: { fence: number }): Promise<UploadResult> {
+    try {
+      const result = this.ctx.storage.transactionSync(() => {
+        this.attachmentActor(identity);
+        const args = uploadArguments.parse(raw);
+        const fingerprint = canonical(args), now = this.attachmentNow();
+        const old = this.attachmentOperation(identity, 'upload_file', args.idempotencyKey, fingerprint);
+        if (old?.status === 'committed') return { outcome: 'committed' as const, receipt: JSON.parse(old.receipt!) as FileReceipt };
+        if (old) {
+          const p = this.pending(old.id);
+          if (!p) throw new Error('Missing reservation');
+          if (p.state === 'deleting') rejectAttachment('file_deleting');
+          if (old.status === 'rejected') rejectAttachment(old.error ?? 'reservation_expired');
+          if (p.expires_at <= now) rejectAttachment('reservation_expired');
+          if (p.lease_expires_at > now) {
+            if (lease?.fence !== p.fence) return { outcome: 'rejected' as const, error: 'lease_held' as const, objectDisposition: 'retain' as const, retryAfter: p.lease_expires_at - now };
+            return { outcome: 'reserved' as const, reservation: reservationView(p), replay: true, leaseState: 'in_progress' as const, verifyExistingObject: false };
+          }
+          // Same generation/key only. This is not complete recovery: slice 3
+          // verifies/reuses existing content and decides replacement if unusable;
+          // slice 4 collects an abandoned old key after its original fixed grace.
+          p.fence++;
+          p.lease_expires_at = Math.min(now + UPLOAD_LEASE_MS, p.expires_at);
+          this.ctx.storage.sql.exec('UPDATE pending_uploads SET fence=?,lease_expires_at=? WHERE operation_id=?', p.fence, p.lease_expires_at, p.operation_id);
+          return { outcome: 'reserved' as const, reservation: reservationView(p), replay: true, leaseState: 'takeover' as const, verifyExistingObject: true };
+        }
+        if (!this.row(args.taskId)) rejectAttachment('record_not_found');
+        const operationId = crypto.randomUUID(), fileId = crypto.randomUUID(), generation = 1;
+        const p: PendingRow = { operation_id: operationId, file_id: fileId, generation, object_key: `files/v1/${fileId}/${generation}`, fence: 1, created_at: now, expires_at: now + PENDING_UPLOAD_GRACE_MS, lease_expires_at: now + UPLOAD_LEASE_MS, next_due_at: now + PENDING_UPLOAD_GRACE_MS, state: 'prepared', arguments: JSON.stringify(args) };
+        this.ctx.storage.sql.exec("INSERT INTO file_operations (id,file_id,generation,actor_issuer,actor_subject,operation,idempotency_key,fingerprint,status,created_at) VALUES (?,?,?,?,?,'upload_file',?,?,'reserved',?)", operationId, fileId, generation, identity.issuer, identity.sub, args.idempotencyKey, fingerprint, new Date(now).toISOString());
+        this.ctx.storage.sql.exec('INSERT INTO pending_uploads (operation_id,file_id,generation,object_key,fence,created_at,expires_at,lease_expires_at,next_due_at,state,arguments) VALUES (?,?,?,?,?,?,?,?,?,?,?)', p.operation_id, p.file_id, p.generation, p.object_key, p.fence, p.created_at, p.expires_at, p.lease_expires_at, p.next_due_at, p.state, p.arguments);
+        return { outcome: 'reserved' as const, reservation: reservationView(p), replay: false, leaseState: 'acquired' as const, verifyExistingObject: false };
+      });
+      await this.afterAttachment();
+      return result;
+    } catch (error) { return this.attachmentTransactionFailure(error); }
+  }
+  private attachmentTransactionFailure(error: unknown): AttachmentFailure {
+    if (error instanceof AttachmentRejection || error instanceof z.ZodError) return attachmentFailure(error);
+    return { outcome: 'internal_error', error: 'internal_error', objectDisposition: 'retain' };
+  }
+  async publishUpload(raw: PublishArguments, identity: Identity): Promise<AttachmentFailure | { outcome: 'committed'; receipt: FileReceipt; replay: boolean }> {
+    try {
+      const result = this.ctx.storage.transactionSync(() => {
+        this.attachmentActor(identity);
+        // Parse the reservation separately so malformed verification can still
+        // fence the known attempt before returning a confirmed rejection.
+        const r = reservationSchema.parse(raw?.reservation);
+        const p = this.pending(r.operationId);
+        const op = this.ctx.storage.sql.exec<OperationRow>('SELECT * FROM file_operations WHERE id=?', r.operationId).toArray()[0];
+        if (!p || !op || op.actor_issuer !== identity.issuer || op.actor_subject !== identity.sub
+          || p.file_id !== r.fileId || p.object_key !== r.objectKey || p.generation !== r.generation) rejectAttachment('invalid_arguments');
+        // Check fence before receipt replay or any terminal mutation. An old
+        // holder shares the new holder's key and can NEVER authorize its deletion.
+        if (p.fence !== r.fence) rejectAttachment('fenced');
+        if (canonical(reservationView(p)) !== canonical(r)) rejectAttachment('invalid_arguments');
+        if (op.status === 'committed') return { outcome: 'committed' as const, receipt: JSON.parse(op.receipt!) as FileReceipt, replay: true };
+        const parsed = publishArguments.safeParse(raw);
+        const args: UploadArguments = JSON.parse(p.arguments);
+        const file = this.attachmentFile(p.file_id);
+        if (p.state === 'deleting' || file?.state === 'deleting' || file?.state === 'deleted') rejectAttachment('file_deleting');
+        if (op.status === 'rejected') rejectAttachment(op.error ?? 'reservation_expired');
+        const now = this.attachmentNow();
+        // Expiry belongs to the alarm; lease expiry is transient and leaves the
+        // operation/pending row available for a same-key takeover within grace.
+        if (p.expires_at <= now) rejectAttachment('reservation_expired');
+        if (p.lease_expires_at <= now) rejectAttachment('lease_expired');
+        let reason: AttachmentError | undefined;
+        if (!parsed.success) reason = 'invalid_arguments';
+        else if (parsed.data.verified.size !== args.size || parsed.data.verified.sha256 !== args.sha256 || parsed.data.verified.contentType !== args.contentType) reason = 'content_mismatch';
+        else if (!this.row(args.taskId)) reason = 'record_not_found';
+        if (reason) {
+          this.ctx.storage.sql.exec("UPDATE file_operations SET status='rejected',error=? WHERE id=?", reason, op.id);
+          this.ctx.storage.sql.exec("UPDATE pending_uploads SET state='rejected',next_due_at=expires_at WHERE operation_id=?", op.id);
+          return { outcome: 'rejected' as const, error: reason, objectDisposition: 'delete_reserved' as const, objectKey: p.object_key, generation: p.generation, fence: p.fence };
+        }
+        const at = new Date(now).toISOString();
+        const verified = parsed.success ? parsed.data.verified : rejectAttachment('invalid_arguments');
+        this.ctx.storage.sql.exec("INSERT INTO files (id,object_key,generation,size,sha256,content_type,classification,name,actor_issuer,actor_subject,created_at,updated_at,state,retention_deadline) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'ready',NULL)", p.file_id, p.object_key, p.generation, args.size, args.sha256, verified.contentType, verified.classification, args.name, identity.issuer, identity.sub, at, at);
+        this.ctx.storage.sql.exec('INSERT INTO task_files (task_id,file_id,actor_issuer,actor_subject,created_at) VALUES (?,?,?,?,?)', args.taskId, p.file_id, identity.issuer, identity.sub, at);
+        this.attachmentAudit('publishUpload', p.file_id, this.row(args.taskId)!, identity, at);
+        const receipt: FileReceipt = { file: fileView(this.attachmentFile(p.file_id)!), taskIds: [args.taskId], version: this.bump(), operationId: op.id };
+        this.saveAttachmentReceipt(op.id, receipt);
+        this.ctx.storage.sql.exec("UPDATE pending_uploads SET state='resolved',next_due_at=NULL WHERE operation_id=?", op.id);
+        return { outcome: 'committed' as const, receipt, replay: false };
+      });
+      await this.afterAttachment(result.outcome === 'committed' && !result.replay ? result.receipt.version : undefined, result.outcome === 'committed' ? result.receipt.taskIds : []);
+      return result;
+    } catch (error) {
+      // A transactionSync exception is a known rollback, never an ambiguous
+      // commit. Typed ownership/lease errors retain the shared reserved key.
+      return this.attachmentTransactionFailure(error);
+    }
+  }
+  async statusByObjectKey(raw: { objectKey: string; operationId: string; generation: number }, identity: Identity): Promise<AttachmentFailure | { outcome: 'absent' } | { outcome: 'known'; reservation: UploadReservation; pendingState: PendingRow['state']; fileState: FileRow['state'] | null; taskIds: string[]; operationStatus: OperationRow['status']; receipt: FileReceipt | null }> {
+    try {
+      this.attachmentActor(identity); // writers can reconcile without read scope
+      const args = z.object({ objectKey: z.string().min(1), operationId: z.string().uuid(), generation: z.number().int().positive() }).strict().parse(raw);
+      return this.ctx.storage.transactionSync(() => {
+        const p = this.ctx.storage.sql.exec<PendingRow>('SELECT * FROM pending_uploads WHERE object_key=?', args.objectKey).toArray()[0];
+        if (!p) {
+          if (this.ctx.storage.sql.exec('SELECT id FROM files WHERE object_key=?', args.objectKey).toArray().length) throw new Error('Missing cleanup inventory');
+          return { outcome: 'absent' as const };
+        }
+        const op = this.ctx.storage.sql.exec<OperationRow>('SELECT * FROM file_operations WHERE id=?', p.operation_id).toArray()[0];
+        if (!op) throw new Error('Missing operation');
+        if (op.actor_issuer !== identity.issuer || op.actor_subject !== identity.sub || p.operation_id !== args.operationId || p.generation !== args.generation) rejectAttachment('invalid_arguments');
+        return { outcome: 'known' as const, reservation: reservationView(p), pendingState: p.state, fileState: this.attachmentFile(p.file_id)?.state ?? null, taskIds: this.fileTaskIds(p.file_id), operationStatus: op.status, receipt: op.receipt ? JSON.parse(op.receipt) as FileReceipt : null };
+      });
+    } catch (error) { return attachmentFailure(error); }
+  }
+  async linkFile(raw: { fileId: string; taskIds: string[]; idempotencyKey: string }, identity: Identity) {
+    return this.mutateFileLinks('link_file', raw, identity);
+  }
+  async unlinkFile(raw: { fileId: string; taskId: string; idempotencyKey: string }, identity: Identity) {
+    return this.mutateFileLinks('unlink_file', raw, identity);
+  }
+  private async mutateFileLinks(operation: 'link_file' | 'unlink_file', raw: unknown, identity: Identity): Promise<AttachmentFailure | { outcome: 'committed'; receipt: FileReceipt; replay: boolean }> {
+    try {
+      const result = this.ctx.storage.transactionSync(() => {
+        this.attachmentActor(identity);
+        const base = { fileId: z.string().uuid(), idempotencyKey: operationKey };
+        const args = operation === 'link_file'
+          ? z.object({ ...base, taskIds: z.array(attachmentId).min(1).max(100).refine(ids => new Set(ids).size === ids.length) }).strict().parse(raw)
+          : z.object({ ...base, taskId: attachmentId }).strict().parse(raw);
+        const taskIds = 'taskIds' in args ? [...args.taskIds].sort() : [args.taskId];
+        const fingerprint = canonical({ ...args, ...('taskIds' in args ? { taskIds } : {}) });
+        const old = this.attachmentOperation(identity, operation, args.idempotencyKey, fingerprint);
+        if (old?.status === 'committed') return { outcome: 'committed' as const, receipt: JSON.parse(old.receipt!) as FileReceipt, replay: true, changed: false };
+        const file = this.attachmentFile(args.fileId);
+        if (!file) rejectAttachment('file_not_found');
+        if (file.state === 'deleting' || file.state === 'deleted') rejectAttachment('file_deleting');
+        const tasks = taskIds.map(id => this.row(id) ?? rejectAttachment('record_not_found'));
+        const at = new Date().toISOString(), operationId = crypto.randomUUID();
+        let changes = 0;
+        for (const task of tasks) {
+          const changed = operation === 'link_file'
+            ? this.ctx.storage.sql.exec('INSERT OR IGNORE INTO task_files (task_id,file_id,actor_issuer,actor_subject,created_at) VALUES (?,?,?,?,?)', task.id, file.id, identity.issuer, identity.sub, at).rowsWritten
+            : this.ctx.storage.sql.exec('DELETE FROM task_files WHERE task_id=? AND file_id=?', task.id, file.id).rowsWritten;
+          if (changed) { changes++; this.attachmentAudit(operation === 'link_file' ? 'linkFile' : 'unlinkFile', file.id, task, identity, at); }
+        }
+        if (changes) {
+          const linked = this.fileTaskIds(file.id).length > 0;
+          this.ctx.storage.sql.exec('UPDATE files SET state=?,retention_deadline=?,updated_at=? WHERE id=?', linked ? 'ready' : 'tombstoned', linked ? null : this.attachmentNow() + FILE_RETENTION_MS, at, file.id);
+        }
+        const receipt: FileReceipt = { file: fileView(this.attachmentFile(file.id)!), taskIds: this.fileTaskIds(file.id), version: changes ? this.bump() : this.state().version, operationId, ...(operation === 'unlink_file' ? { removed: changes > 0 } : {}) };
+        this.ctx.storage.sql.exec("INSERT INTO file_operations (id,file_id,generation,actor_issuer,actor_subject,operation,idempotency_key,fingerprint,status,receipt,created_at) VALUES (?,?,?,?,?,?,?,?,'committed',?,?)", operationId, file.id, file.generation, identity.issuer, identity.sub, operation, args.idempotencyKey, fingerprint, JSON.stringify(receipt), at);
+        return { outcome: 'committed' as const, receipt, replay: false, changed: changes > 0 };
+      });
+      await this.afterAttachment(result.changed ? result.receipt.version : undefined, result.receipt.taskIds);
+      return { outcome: result.outcome, receipt: result.receipt, replay: result.replay };
+    } catch (error) { return attachmentFailure(error); }
+  }
+  private async scheduleAttachments() {
+    const now = this.attachmentNow();
+    const due = this.ctx.storage.sql.exec<{ due: number | null }>(`SELECT min(due) AS due FROM (
+      SELECT CASE WHEN state='uncertain' THEN ? ELSE next_due_at END AS due FROM pending_uploads
+        WHERE state IN ('prepared','pending','uncertain','rejected')
+      UNION ALL SELECT retention_deadline AS due FROM files WHERE state='tombstoned')`, now + ATTACHMENT_ALARM_BACKOFF_MS).one().due;
+    const target = due === null ? null : due > now ? due : now + ATTACHMENT_ALARM_BACKOFF_MS;
+    if (target === null) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(target);
+    return target;
+  }
+  // Slice 2 stops at the durable deletion claim. No content executor or binding.
+  async alarm() {
+    const result = await this.attachmentAlarmStep();
+    if (result.outcome === 'unknown') await this.ctx.storage.setAlarm(this.attachmentNow() + ATTACHMENT_ALARM_BACKOFF_MS);
+  }
+  async attachmentAlarmStep(): Promise<{ outcome: 'processed'; claimed: number; writes: number; nextAlarmAt: number | null } | { outcome: 'unknown'; error: 'upload_pending' }> {
+    try {
+      const result = this.ctx.storage.transactionSync(() => {
+        const sql = this.ctx.storage.sql, now = this.attachmentNow();
+        let claimed = 0, writes = 0;
+        for (const p of sql.exec<PendingRow>("SELECT * FROM pending_uploads WHERE state IN ('prepared','pending','uncertain','rejected') AND ((state<>'uncertain' AND next_due_at<=?) OR EXISTS (SELECT 1 FROM files WHERE files.id=pending_uploads.file_id)) ORDER BY next_due_at,operation_id LIMIT 100", now).toArray()) {
+          // Published generations use file retention, never pending expiry.
+          const file = this.attachmentFile(p.file_id);
+          if (file?.state === 'deleting' || file?.state === 'deleted') {
+            writes += sql.exec("UPDATE pending_uploads SET state='deleting',next_due_at=NULL WHERE operation_id=?", p.operation_id).rowsWritten;
+            continue;
+          }
+          // Linked generations always win, including stale pending inventory.
+          if (file || this.fileTaskIds(p.file_id).length) {
+            writes += sql.exec("UPDATE pending_uploads SET state='resolved',next_due_at=NULL WHERE operation_id=?", p.operation_id).rowsWritten;
+            continue;
+          }
+          if (p.expires_at > now || p.state === 'uncertain') continue;
+          writes += sql.exec("UPDATE pending_uploads SET state='deleting',next_due_at=NULL WHERE operation_id=?", p.operation_id).rowsWritten;
+          writes += sql.exec("UPDATE file_operations SET status='rejected',error='upload_expired' WHERE id=? AND status='reserved'", p.operation_id).rowsWritten;
+          claimed++;
+        }
+        for (const file of sql.exec<FileRow>("SELECT * FROM files WHERE state='tombstoned' AND retention_deadline<=? ORDER BY retention_deadline,id LIMIT 100", now).toArray()) {
+          if (this.fileTaskIds(file.id).length) continue;
+          writes += sql.exec("UPDATE files SET state='deleting',updated_at=? WHERE id=?", new Date(now).toISOString(), file.id).rowsWritten;
+          writes += sql.exec("UPDATE pending_uploads SET state='deleting',next_due_at=NULL WHERE file_id=? AND state<>'deleting'", file.id).rowsWritten;
+          claimed++;
+        }
+        return { outcome: 'processed' as const, claimed, writes };
+      });
+      const nextAlarmAt = await this.scheduleAttachments();
+      return { ...result, nextAlarmAt };
+    } catch { return { outcome: 'unknown', error: 'upload_pending' }; }
+  }
+
   private state() {
     return this.ctx.storage.sql.exec<{ version: number }>('SELECT version FROM store_state WHERE singleton=1').one();
   }

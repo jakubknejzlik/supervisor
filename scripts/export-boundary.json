@@ -528,6 +528,10 @@
     {
       "from": "apps/worker/test/store.test.mjs",
       "to": "apps/worker/test/store.test.mjs"
+    },
+    {
+      "from": "apps/worker/test/attachments.test.mjs",
+      "to": "apps/worker/test/attachments.test.mjs"
     }
   ]
 }
