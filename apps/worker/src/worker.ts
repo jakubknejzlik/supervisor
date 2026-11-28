@@ -1,6 +1,8 @@
 import { negotiateLocale, translate, displayTimezone } from '@supervisor/core/i18n';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
+import { readRequestBody } from '@modelcontextprotocol/sdk/server/requestBody.js';
+import { isJsonContentType } from '@modelcontextprotocol/sdk/shared/mediaType.js';
 import type { JWTVerifyGetKey } from 'jose';
 import { authenticate, AuthError, type AuthEnv } from './auth';
 import { schemas, isWrite, type Tool } from '@supervisor/core/schema';
@@ -57,7 +59,19 @@ export function createWorker(testKey?: JWTVerifyGetKey): ExportedHandler<Env> {
         const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         await server.connect(transport);
         try {
-          const response = await transport.handleRequest(request);
+          let parsedBody: unknown;
+          const accept = request.headers.get('accept');
+          if (request.method === 'POST' && accept?.includes('application/json') && accept.includes('text/event-stream') && isJsonContentType(request.headers.get('content-type'))) {
+            try {
+              // Reuse the SDK's byte cap before parsedBody bypasses its reader.
+              // Keep the original bytes for SDK-owned size/read/parse errors.
+              const body = await readRequestBody(request.clone());
+              if (!body.tooLarge) parsedBody = JSON.parse(body.text);
+            } catch { /* Let the SDK produce its existing error from the original request. */ }
+          }
+          const response = parsedBody === undefined
+            ? await transport.handleRequest(request)
+            : await transport.handleRequest(request, { parsedBody });
           const wrapped = new Response(response.body, response);
           for (const [key, value] of Object.entries(headers)) wrapped.headers.set(key, value);
           return wrapped;

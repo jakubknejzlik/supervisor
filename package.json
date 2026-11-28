@@ -81,6 +81,7 @@
     "apps/worker/test/i18n.test.mjs",
     "apps/worker/test/live.test.mjs",
     "apps/worker/test/mcp.test.mjs",
+    "apps/worker/test/mcp-body.test.mjs",
     "apps/worker/test/releases.test.mjs",
     "apps/worker/test/remote.test.mjs",
     "apps/worker/test/routes.test.mjs",

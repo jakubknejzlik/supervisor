@@ -134,6 +134,10 @@
       "to": "apps/worker/test/mcp.test.mjs"
     },
     {
+      "from": "apps/worker/test/mcp-body.test.mjs",
+      "to": "apps/worker/test/mcp-body.test.mjs"
+    },
+    {
       "from": "apps/worker/test/remote.test.mjs",
       "to": "apps/worker/test/remote.test.mjs"
     },
