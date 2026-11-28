@@ -97,3 +97,55 @@ stored dates show no indicator. Date-only display never shifts with the timezone
 `sort=due-asc` keeps records waiting on the viewer first, then orders each group
 by earliest valid due date, with missing/invalid dates last. Ties use priority
 and then task name. Other sort options retain their existing behavior.
+
+## Named link groups and next-action evidence
+
+`upsert_record.patch.links` is an optional map from agent-provided group names to
+arrays of `{label, url}` items. Names are 1–64 characters; link labels are 1–200
+characters. Both must contain non-whitespace text and reject U+0000–U+001F and
+U+007F, using the category character rule. Existing longer stored link labels
+remain readable.
+Names are preserved verbatim. URLs must be absolute HTTPS without credentials;
+invalid writes are rejected. Extra item fields (such as `revisionVerified`) are
+preserved. Omitting `links` preserves the stored map; supplying it replaces the
+map under the existing shallow-merge semantics. Empty arrays explicitly record
+missing evidence. No instance setup or data migration is required.
+
+Existing groups retain their localized titles: `slack` (Slack threads), `changes`
+(PR / MR), `preview` (Preview / test), and `issues` / `other` (Other sources).
+Custom names are displayed as escaped text. The table shows only groups with
+usable HTTPS links: up to three compact first-link shortcuts, plus an overflow
+count opening the detail. Detail shows every supplied group, including empty
+ones marked Not recorded. Read normalization filters unsafe legacy URLs without
+rewriting stored data or adding absent groups.
+
+`nextAction.links` is a separate evidence map. Only entries explicitly supplied
+by the agent are rendered; record-level links never create next-action evidence.
+Records without `nextAction` have no next-action evidence block. Entry names are
+displayed verbatim except the legacy keys `issue`, `change`, `preview`, which
+retain their localized labels. A `linked` entry renders its usable `items`;
+`missing` explicitly shows Not recorded; `not_relevant` shows Not relevant.
+Other stored states remain visible as text. A linked entry without usable items
+shows Not recorded. Legacy preview items retain the revision-unverified note
+when `revisionVerified` is false or absent. All names and states are text, never
+HTML. Existing custom entries such as `Slack` continue to work.
+
+Example patch with an existing group and custom groups/evidence:
+
+```json
+{
+  "links": {
+    "slack": [{"label": "Discussion", "url": "https://example.com/thread"}],
+    "Test reports": [{"label": "Results", "url": "https://example.com/report"}],
+    "Deployment logs": []
+  },
+  "nextAction": {
+    "label": "Review results",
+    "links": {
+      "Slack": {"state": "linked", "items": [{"label": "Discussion", "url": "https://example.com/thread"}]},
+      "Test report": {"state": "missing"},
+      "preview": {"state": "not_relevant"}
+    }
+  }
+}
+```

@@ -62,6 +62,10 @@
       "to": "apps/dashboard/test/e2e/i18n.spec.mjs"
     },
     {
+      "from": "apps/dashboard/test/e2e/link-groups.spec.mjs",
+      "to": "apps/dashboard/test/e2e/link-groups.spec.mjs"
+    },
+    {
       "from": "apps/dashboard/test/e2e/live.spec.mjs",
       "to": "apps/dashboard/test/e2e/live.spec.mjs"
     },
@@ -228,6 +232,10 @@
     {
       "from": "packages/core/src/identity.ts",
       "to": "packages/core/src/identity.ts"
+    },
+    {
+      "from": "packages/core/src/links.ts",
+      "to": "packages/core/src/links.ts"
     },
     {
       "from": "packages/core/src/locales/cs.ts",

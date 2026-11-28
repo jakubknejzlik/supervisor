@@ -10,18 +10,19 @@ it('client reconnect backoff grows exponentially with jitter and caps at 30 seco
   expect(policy.reconnectDelay(1000, 0)).toBe(15000);
   expect(policy.reconnectDelay(2, .5)).toBe(3000);
 });
-it('client normalizes partial MCP links so every slot is an array (partial-link regression)', () => {
+it('client preserves named and explicitly empty groups, filters unusable links and preserves the full legacy shape', () => {
+  const link = { label: 'Legacy source '.repeat(20), url: 'https://example.com/source' };
+  const legacy = { slack: [link], changes: [], preview: [], issues: [], other: [] };
   const records = policy.normalizeRecords([
-    { id: 'a', links: { slack: [{ label: 'S', url: 'https://slack.example.invalid/a' }], changes: [] } },
-    { id: 'b', links: { slack: [] } },
-    { id: 'c', links: { slack: [], changes: [], preview: [], issues: [] } },
-    { id: 'd' }, { id: 'e', links: [] }, { id: 'f', links: { issues: 'x', other: [null, 1, { label: 'o', url: 'https://o' }] } }, null,
+    { links: legacy }, { links: { 'Test reports': [link], Empty: [], Unsafe: [
+      null, 1, [], {}, { ...link, url: 'http://example.com' }, { ...link, url: 'javascript:alert(1)' },
+      { ...link, url: 'https://example-owner@example.com' }, { ...link, url: '/relative' },
+    ], 'Bad\nname': [link], ['x'.repeat(65)]: [link] } },
+    {}, { links: [] }, { links: { issues: 'oops', other: [null, link] } }, null,
   ]);
-  expect(records).toHaveLength(6);
-  for (const r of records) for (const key of ['slack', 'changes', 'preview', 'issues', 'other']) expect(Array.isArray(r.links[key])).toBe(true);
-  expect(records[0].links.slack).toHaveLength(1);
-  expect(records[5].links.issues).toEqual([]);
-  expect(records[5].links.other).toHaveLength(1);
+  expect(records.map(record => record.links)).toEqual([
+    legacy, { 'Test reports': [link], Empty: [], Unsafe: [] }, {}, {}, { issues: [], other: [link] },
+  ]);
 });
 
 it('resolves only supported saved themes and defaults to System', () => {

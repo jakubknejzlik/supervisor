@@ -194,3 +194,7 @@ select{appearance:auto;background-image:none;padding-right:8px}
 .due-date time{color:var(--ink);font-variant-numeric:tabular-nums}
 .deadline-due-soon{background:var(--review-bg);color:var(--review-ink)}
 .deadline-overdue{background:var(--dependency-bg);color:var(--dependency-ink)}
+
+.record-link-groups{display:flex;align-items:center;gap:10px;min-width:0;overflow:hidden;font-size:.8125rem;white-space:nowrap}
+.record-link-groups a{flex:1 1 0;min-width:0;max-width:9rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.record-link-groups button{flex-shrink:0;padding:0}

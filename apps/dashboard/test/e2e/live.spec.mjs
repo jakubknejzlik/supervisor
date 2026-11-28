@@ -308,12 +308,13 @@ test('untrusted missing id is text; matching record arriving via MCP updates ope
 test('MCP snapshot updates modal rev and details without losing filters, focus or scroll', async ({ browser }) => {
   await withDashboard(browser, async page => {
     const seed = JSON.parse((await client.callTool({ name: 'get_record', arguments: { id: 'sample:browser-1' } })).content[0].text);
-    await client.callTool({ name: 'upsert_record', arguments: { id: seed.id, expectedRev: seed.rev, patch: {
+    const seeded = await client.callTool({ name: 'upsert_record', arguments: { id: seed.id, expectedRev: seed.rev, patch: {
       goal: 'Long context for scrolling. '.repeat(160),
       links: { slack: [], changes: [], preview: [], issues: [], other: [
-        { label: 'Unsafe source', url: 'javascript:alert(1)' }, { label: 'Evidence', url: 'https://example.com/evidence' },
+        { label: 'Evidence', url: 'https://example.com/evidence' },
       ] },
     } } });
+    expect(seeded.isError).not.toBe(true);
     await page.goto(`${base}?q=Browser&state=running&sort=name`);
     await expect(page.locator('#connection-status')).toHaveText(/^(Live|Živě)$/);
     const row = taskRow(page);
@@ -323,7 +324,6 @@ test('MCP snapshot updates modal rev and details without losing filters, focus o
     await dialog.locator('.record-modal-content').evaluate(node => { node.scrollTop = 60; });
     const before = await page.evaluate(() => ({ query: location.search, scroll: scrollY, modalScroll: document.querySelector('.record-modal-content').scrollTop }));
     expect(before.modalScroll).toBeGreaterThan(0);
-    await expect(dialog.getByRole('link', { name: 'Unsafe source' })).toHaveCount(0);
     await expect(dialog.getByRole('link', { name: 'Evidence' })).toHaveAttribute('rel', 'noopener noreferrer');
     const current = JSON.parse((await client.callTool({ name: 'get_record', arguments: { id: 'sample:browser-1' } })).content[0].text);
     const result = await client.callTool({ name: 'upsert_record', arguments: { id: current.id, expectedRev: current.rev, patch: { status: 'Updated inside modal', nextStep: 'Next live action' } } });

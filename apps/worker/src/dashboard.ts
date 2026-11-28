@@ -4,13 +4,8 @@ import type { Identity, RecordValue } from '@supervisor/core/schema';
 
 import { build } from './build';
 
-const LINK_KEYS = ['slack', 'changes', 'preview', 'issues', 'other'] as const;
-// Free-form MCP data may carry partial links (e.g. only slack/changes); always emit all slots.
-export function normalizeLinks(links: unknown) {
-  const source = links && typeof links === 'object' && !Array.isArray(links) ? links as Record<string, unknown> : {};
-  return Object.fromEntries(LINK_KEYS.map(key => [key, Array.isArray(source[key])
-    ? (source[key] as unknown[]).filter(item => item !== null && typeof item === 'object') : []])) as Record<typeof LINK_KEYS[number], unknown[]>;
-}
+import { normalizeLinks } from '@supervisor/core/links';
+export { normalizeLinks } from '@supervisor/core/links';
 
 export function dashboardData(snapshot: { version: number; records: RecordValue[] }, viewer?: Identity, locale: Locale = 'en', timezone = 'UTC') {
   const { records, version } = snapshot;

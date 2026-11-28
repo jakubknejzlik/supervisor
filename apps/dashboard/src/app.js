@@ -1,3 +1,4 @@
+import { normalizeLinks, usableLink, validLinkName } from '@supervisor/core/links';
 import { githubNotesUrl, parseStable } from '@supervisor/core/release-shared';
 import { parseDueDate, deadlineStatus } from '@supervisor/core/due-date';
 import { effectiveCategory } from '@supervisor/core/category';
@@ -54,16 +55,7 @@ export const SupervisorLive = Object.freeze({
     const ceiling = Math.min(30000, 1000 * 2 ** Math.min(16, Math.max(0, attempt)));
     return Math.round(ceiling * (0.5 + Math.min(1, Math.max(0, random)) * 0.5));
   },
-  // MCP/DO records may carry partial or malformed links (e.g. only slack/changes);
-  // every renderer expects all five slots as arrays of objects.
-  normalizeLinks(links) {
-    const source = links && typeof links === 'object' && !Array.isArray(links) ? links : {};
-    const out = {};
-    for (const key of ['slack', 'changes', 'preview', 'issues', 'other']) {
-      out[key] = Array.isArray(source[key]) ? source[key].filter(item => item && typeof item === 'object') : [];
-    }
-    return out;
-  },
+  normalizeLinks,
   normalizeRecords(records) {
     return (Array.isArray(records) ? records : []).filter(r => r && typeof r === 'object').map(r => ({ ...r, links: SupervisorLive.normalizeLinks(r.links) }));
   },
@@ -157,6 +149,7 @@ if (typeof document !== 'undefined') {
     return node;
   };
   function safeLink(item) {
+    if (!usableLink(item)) return null;
     let parsed;
     try { parsed = new URL(item.url); } catch { return null; }
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
@@ -206,7 +199,9 @@ if (typeof document !== 'undefined') {
   function cell(label, cls) {
     const td = el('td', undefined, cls); td.dataset.label = label; return td;
   }
-  const SLOTS = [['issue', 'issueSlot'], ['change', 'changeSlot'], ['preview', 'previewSlot']];
+  const evidenceLabels = { issue: 'issueSlot', change: 'changeSlot', preview: 'previewSlot' };
+  const groupLabels = { slack: 'slackThreads', changes: 'changes', preview: 'previews', issues: 'tickets', other: 'otherSources' };
+  const groupTitle = name => Object.hasOwn(groupLabels, name) ? t(groupLabels[name]) : name;
   const priorityLabels = { highest: 'priorityHighest', high: 'priorityHigh', medium: 'priorityMedium', low: 'priorityLow', lowest: 'priorityLowest' };
 
   function nextActionBlock(action) {
@@ -214,27 +209,42 @@ if (typeof document !== 'undefined') {
     // Action badge is shown with task metadata; links share one column.
     const list = el('ul', undefined, 'review-links');
     list.setAttribute('aria-label', t('linksFor', { label: action.label }));
-    SLOTS.forEach(([slot, label]) => {
-      const item = (action.links || {})[slot] || { state: 'missing' };
-      const li = el('li'); li.append(el('span', t(label) + ': ', 'slot-label'));
+    const entries = action.links && typeof action.links === 'object' && !Array.isArray(action.links) ? Object.entries(action.links) : [];
+    entries.forEach(([slot, item]) => {
+      if (!validLinkName(slot) || !item || typeof item !== 'object') return;
+      const label = Object.hasOwn(evidenceLabels, slot) ? t(evidenceLabels[slot]) : slot;
+      const li = el('li'); li.append(el('span', label + ': ', 'slot-label'));
       const links = item.state === 'linked' && Array.isArray(item.items) ? item.items.filter(entry => entry && typeof entry === 'object').map(entry => [entry, safeLink(entry)]).filter(([, link]) => link) : [];
       if (links.length) links.forEach(([entry, link], index) => {
         if (index) li.append(document.createTextNode(', '));
         li.append(link);
         if (slot === 'preview' && !entry.revisionVerified) li.append(el('span', t('unverifiedRevision'), 'missing'));
       });
-      else li.append(el('span', item.state === 'not_relevant' ? t('notRelevant') : t('missing'), 'missing'));
+      else li.append(el('span', item.state === 'not_relevant' ? t('notRelevant')
+        : item.state === 'missing' || item.state === 'linked' || !item.state ? t('missing') : String(item.state), 'missing'));
       list.append(li);
     });
     box.append(list);
     return box;
   }
-  function recordActionBlock(record) {
-    const fallback = { label: t('task'), links: {} };
-    [['issue', record.links.issues], ['change', record.links.changes], ['preview', record.links.preview]].forEach(([slot, items]) => {
-      fallback.links[slot] = { state: items.length ? 'linked' : 'missing', items };
+  function appendRecordAction(container, record) {
+    if (record.nextAction) container.append(nextActionBlock(record.nextAction));
+  }
+  function recordLinkGroups(record) {
+    const box = el('div', undefined, 'record-link-groups');
+    const groups = Object.entries(record.links).filter(([, items]) => items.length);
+    groups.slice(0, 3).forEach(([name, items]) => {
+      const link = safeLink({ ...items[0], label: groupTitle(name) });
+      link.title = items[0].label;
+      box.append(link);
     });
-    return nextActionBlock(record.nextAction || fallback);
+    if (groups.length > 3) {
+      const more = el('button', '+' + (groups.length - 3), 'text-button'); more.type = 'button';
+      more.setAttribute('aria-label', t('detail'));
+      more.addEventListener('click', () => openRecord(record.id, more));
+      box.append(more);
+    }
+    return box;
   }
   // The modal is the only detail view; keep its evidence layout in one builder.
   function detailContent(record) {
@@ -245,7 +255,7 @@ if (typeof document !== 'undefined') {
     const next = section(t('nextStep'), record.nextStep);
     next.className = 'modal-next-action';
     if (record.nextAction?.label || record.waitingOn) next.append(el('p', record.nextAction?.label || t('waitingOn', { who: record.waitingOn }), 'waiting'));
-    next.append(recordActionBlock(record));
+    appendRecordAction(next, record);
     section(t('lastResult'), record.status);
     const context = section(t('context'), record.goal);
     const metadata = el('dl', undefined, 'record-metadata');
@@ -255,11 +265,10 @@ if (typeof document !== 'undefined') {
     });
     context.append(metadata);
     const sources = el('section'); sources.append(el('h3', t('evidenceLinks')));
-    [[t('slackThreads'), record.links.slack], [t('changes'), record.links.changes], [t('previews'), record.links.preview], [t('otherSources'), [...record.links.issues, ...record.links.other]]].forEach(([label, items]) => {
-      if (!items.length) return;
-      sources.append(el('h4', label)); linkList(sources, items);
+    Object.entries(record.links).forEach(([name, items]) => {
+      sources.append(el('h4', groupTitle(name))); linkList(sources, items);
     });
-    if (record.links.preview.length) sources.append(el('p', t('previewNote'), 'preview-note'));
+    if (record.links.preview?.length) sources.append(el('p', t('previewNote'), 'preview-note'));
     if (record.relatedRecords && record.relatedRecords.length > 1) {
       const related = section(t('related'), ''); related.lastChild.remove();
       record.relatedRecords.forEach(item => related.append(el('p', item.name + ': ' + item.status)));
@@ -317,10 +326,8 @@ if (typeof document !== 'undefined') {
     if (record.checkedAt) time.dateTime = record.checkedAt;
     checked.append(time);
     const links = cell(t('links'), 'summary-links');
-    const shortLinks = [];
-    if (record.links.slack.length) shortLinks.push({ ...record.links.slack[0], label: t('slack') });
-    linkList(links, shortLinks, t('slackMissing'));
-    links.append(recordActionBlock(record));
+    links.append(recordLinkGroups(record));
+    appendRecordAction(links, record);
     const action = cell(t('link'), 'action-cell');
     action.append(copyLinkControl(record.id, record.name));
     tr.addEventListener('click', event => { if (!event.target.closest('a,button,input,select,label')) openRecord(record.id, titleButton); });

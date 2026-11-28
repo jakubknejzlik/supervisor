@@ -14,6 +14,25 @@ it('every statically referenced UI dictionary key exists in both locales', () =>
   });
   for (const key of keys) for (const locale of ['en', 'cs']) expect(dictionaries[locale], `${locale}.${key}`).toHaveProperty(key);
 });
+it.each(['en', 'cs'])('%s: known link groups have complete, distinct localized labels', locale => {
+  let groupLabels;
+  walk(tree, node => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(tree) === 'groupLabels') {
+      expect(ts.isObjectLiteralExpression(node.initializer)).toBe(true);
+      groupLabels = Object.fromEntries(node.initializer.properties.map(property => {
+        expect(ts.isPropertyAssignment(property) && ts.isStringLiteral(property.initializer)).toBe(true);
+        return [property.name.getText(tree), property.initializer.text];
+      }));
+    }
+  });
+  expect(Object.keys(groupLabels).sort()).toEqual(['changes', 'issues', 'other', 'preview', 'slack']);
+  const labels = Object.values(groupLabels).map(key => {
+    expect(dictionaries[locale], `${locale}.${key}`).toHaveProperty(key);
+    return dictionaries[locale][key].trim();
+  });
+  expect(labels.every(Boolean)).toBe(true);
+  expect(new Set(labels).size).toBe(labels.length);
+});
 it('has no literal words at dashboard text/accessible-label rendering sites', () => {
   const findings = [];
   function inspect(node) {

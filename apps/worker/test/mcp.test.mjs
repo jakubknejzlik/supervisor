@@ -34,6 +34,33 @@ describe('SQLite DO via real MCP SDK', () => {
     expect(client.getServerVersion()).toEqual({ name: 'supervisor-live', version: JSON.parse(readFileSync('package.json')).version });
   });
 
+  it('validates named link groups through MCP and preserves existing and custom data on readback', async () => {
+    const id = 'synthetic:link-groups';
+    const link = { label: 'Source', url: 'https://example.com/source', revisionVerified: true };
+    const links = { slack: [link], changes: [], preview: [], issues: [], other: [], 'Test reports': [link], Empty: [] };
+    const original = await create(id, { links });
+    expect(original.data.links).toEqual(links);
+    expect((await tool('get_record', { id })).value).toEqual(original);
+    for (const invalid of [
+      { Invalid: [{ ...link, url: 'http://example.com' }] },
+      { Invalid: [{ ...link, url: 'javascript:alert(1)' }] },
+      { Invalid: [{ ...link, url: 'https://example-owner@example.com' }] },
+      { Invalid: [{ ...link, url: '/relative' }] },
+      { Invalid: [{ ...link, label: 'a'.repeat(201) }] },
+      { Invalid: [{ ...link, label: 'Bad\nlabel' }] },
+      { Invalid: [null] }, { Invalid: 'text' }, [], null,
+      ...['', ' ', 'a'.repeat(65), 'Bad\nname', '\tName', 'A\u007fB'].map(name => ({ [name]: [] })),
+    ]) {
+      expect((await client.callTool({ name: 'upsert_record', arguments: { id, expectedRev: 1, patch: { links: invalid } } })).isError).toBe(true);
+    }
+    expect((await tool('get_record', { id })).value).toEqual(original);
+    expect(await audit(id)).toHaveLength(1);
+    const updated = await tool('upsert_record', { id, expectedRev: 1, patch: { status: 'Updated' } });
+    expect(updated.value.data.links).toEqual(links);
+    const { tools } = await client.listTools();
+    expect(tools.find(t => t.name === 'upsert_record').inputSchema.properties.patch.properties).toHaveProperty('links');
+  });
+
   it('sets, updates, preserves and clears due dates through MCP with durable readback', async () => {
     const id = 'synthetic:due-date';
     const original = await create(id, { name: 'Task', dueDate: '2026-03-10' });

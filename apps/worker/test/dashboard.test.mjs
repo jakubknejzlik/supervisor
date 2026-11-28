@@ -1,18 +1,24 @@
 import { expect, it } from 'vitest';
 import { dashboardData } from '../src/dashboard.ts';
-it('production projection always emits all five link slots for partial MCP links', () => {
+it('production projection preserves supplied groups, filters unsafe links and leaves legacy data unchanged', () => {
   const rec = (id, data) => ({ id, data, rev: 1, checkedAt: null, updatedAt: '2026-11-24T00:00:00Z' });
-  const out = dashboardData({ version: 3, records: [
-    rec('sample-c:partial-two-slots', { agent: 'Agent C', links: { slack: [{ label: 'S', url: 'https://s' }], changes: [] } }),
-    rec('sample-c:partial-one-slot', { agent: 'Agent C', links: { slack: [] } }),
-    rec('sample-c:partial-four-slots', { agent: 'Agent C', links: { slack: [], changes: [], preview: [], issues: [] } }),
-    rec('sample:no-links', { agent: 'Agent A' }),
-    rec('sample:bad-links', { agent: 'Agent A', links: 'oops' }),
-  ] });
-  expect(out.repository).toBeNull();
-  for (const r of out.records) expect(Object.keys(r.links).sort()).toEqual(['changes', 'issues', 'other', 'preview', 'slack']);
-  for (const r of out.records) for (const v of Object.values(r.links)) expect(Array.isArray(v)).toBe(true);
-  expect(out.records[0].links.slack).toEqual([{ label: 'S', url: 'https://s' }]);
+  const link = { label: 'Legacy source '.repeat(20), url: 'https://example.com/source' };
+  const legacy = { slack: [link], changes: [], preview: [], issues: [], other: [] };
+  const records = [
+    rec('sample:legacy', { links: legacy }),
+    rec('sample:custom', { links: { slack: [link], 'Test reports': [link], Empty: [], Unsafe: [
+      null, 1, [], {}, { ...link, url: 'http://example.com' }, { ...link, url: 'javascript:alert(1)' },
+      { ...link, url: 'https://example-owner@example.com' }, { ...link, url: '/relative' },
+    ], 'Bad\nname': [link], ['x'.repeat(65)]: [link] } }),
+    rec('sample:missing', {}), rec('sample:malformed', { links: 'oops' }),
+    rec('sample:partial', { links: { issues: 'oops', other: [null, link] } }),
+  ];
+  const before = JSON.stringify(records);
+  const out = dashboardData({ version: 3, records });
+  expect(out.records.map(record => record.links)).toEqual([
+    legacy, { slack: [link], 'Test reports': [link], Empty: [], Unsafe: [] }, {}, {}, { issues: [], other: [link] },
+  ]);
+  expect(JSON.stringify(records)).toBe(before);
 });
 
 it.each([

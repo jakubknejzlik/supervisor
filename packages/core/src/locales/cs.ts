@@ -82,6 +82,7 @@ const cs = {
   "slackThreads": "Slack vlákna",
   "changes": "PR / MR",
   "previews": "Preview / test",
+  "tickets": "Požadavky",
   "otherSources": "Další zdroje",
   "previewNote": "Vazba preview na aktuální revizi není tímto přehledem ověřena.",
   "related": "Související části",

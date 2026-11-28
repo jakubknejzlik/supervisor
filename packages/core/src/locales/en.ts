@@ -81,6 +81,7 @@ const en = {
   "slackThreads": "Slack threads",
   "changes": "PR / MR",
   "previews": "Preview / test",
+  "tickets": "Tickets",
   "otherSources": "Other sources",
   "previewNote": "This dashboard does not verify whether the preview matches the current revision.",
   "related": "Related parts",
