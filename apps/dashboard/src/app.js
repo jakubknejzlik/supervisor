@@ -519,7 +519,6 @@ if (typeof document !== 'undefined') {
     $('stat-review').textContent = String(records.filter(r => ['review', 'verification'].includes(r.state)).length);
     $('stat-done').textContent = String(records.filter(r => r.state === 'done').length);
     updateCategories(); updateStates();
-    $('revision').textContent = data.sourceRevision ? t('sourceRevision', { revision: data.sourceRevision.slice(0, 8) }) : '';
   }
   function setStatus(node, key) { node.dataset.i18n = key; node.textContent = t(key); }
   let refreshing = false, refreshAgain = false;

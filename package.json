@@ -57,6 +57,7 @@
     "apps/dashboard/src/browser.ts",
     "apps/dashboard/src/style.css",
     "apps/dashboard/test/client.test.mjs",
+    "apps/dashboard/test/e2e/footer.spec.mjs",
     "apps/dashboard/test/e2e/i18n.spec.mjs",
     "apps/dashboard/test/e2e/live.spec.mjs",
     "apps/dashboard/test/e2e/releases.spec.mjs",

@@ -59,7 +59,6 @@ const cs = {
   "supervisor": "SUPERVISOR",
   "dataError": "Data přehledu se nepodařilo načíst. Obnovte stránku.",
   "missing": "Nedoloženo",
-  "sourceRevision": " · Zdroj {revision}",
   "issueSlot": "Ticket",
   "changeSlot": "PR/MR",
   "previewSlot": "Preview",

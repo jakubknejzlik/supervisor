@@ -54,6 +54,10 @@
       "to": "apps/dashboard/test/client.test.mjs"
     },
     {
+      "from": "apps/dashboard/test/e2e/footer.spec.mjs",
+      "to": "apps/dashboard/test/e2e/footer.spec.mjs"
+    },
+    {
       "from": "apps/dashboard/test/e2e/i18n.spec.mjs",
       "to": "apps/dashboard/test/e2e/i18n.spec.mjs"
     },

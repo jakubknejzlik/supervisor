@@ -58,7 +58,6 @@ const en = {
   "supervisor": "SUPERVISOR",
   "dataError": "Dashboard data could not be loaded. Refresh the page.",
   "missing": "Not recorded",
-  "sourceRevision": " · Source {revision}",
   "issueSlot": "Issue",
   "changeSlot": "PR/MR",
   "previewSlot": "Preview",
