@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { SupervisorLive as policy, SupervisorTheme as theme } from '../src/app.js';
+import { SupervisorLive as policy, SupervisorTheme as theme, compareRecords } from '../src/app.js';
 it('client version gating ignores duplicates, stale and malformed changes', () => {
   for (const event of [{ type: 'changed', version: 4 }, { type: 'changed', version: 5 }, { type: 'other', version: 6 }, { type: 'changed', version: '6' }, { type: 'changed', version: NaN }, null]) expect(policy.needsRefresh(event, 5)).toBe(false);
   expect(policy.needsRefresh({ type: 'changed', version: 6, ids: [] }, 5)).toBe(true);
@@ -48,4 +48,37 @@ it('follows system appearance only for System', () => {
     expect(theme.effective('light', dark)).toBe('light');
     expect(theme.effective('dark', dark)).toBe('dark');
   }
+});
+
+it('sorts due dates within viewer pins, undated last, then priority and name', () => {
+  const records = [
+    { name: 'Unpinned early', dueDate: '2026-01-01', priority: 'highest' },
+    { name: 'Pinned missing', waitingOnYou: true },
+    { name: 'Pinned late', dueDate: '2026-12-31', waitingOnYou: true },
+    { name: 'Beta', dueDate: '2026-03-10', priority: { level: ' HIGH ' } },
+    { name: 'Alpha', dueDate: '2026-03-10', priority: 'high' },
+    { name: 'Low', dueDate: '2026-03-10', priority: 'low' },
+    { name: 'Invalid', dueDate: '2026-02-30', priority: 'highest' },
+    { name: 'Cleared', dueDate: null },
+    { name: 'Missing' },
+  ];
+  expect(records.toSorted((a, b) => compareRecords(a, b, 'due-asc', 'en')).map(r => r.name)).toEqual([
+    'Pinned late', 'Pinned missing', 'Unpinned early', 'Alpha', 'Beta', 'Low', 'Invalid', 'Cleared', 'Missing',
+  ]);
+});
+it.each([
+  ['checked-desc', ['Pinned', 'High', 'Beta', 'Alpha', 'Missing']],
+  ['checked-asc', ['Pinned', 'High', 'Missing', 'Alpha', 'Beta']],
+  ['name', ['Pinned', 'High', 'Alpha', 'Beta', 'Missing']],
+])('preserves existing %s ordering: pin, priority, chosen sort, name', (sort, names) => {
+  const records = [
+    { name: 'Beta', checkedAt: '2026-03-11T00:00:00Z', dueDate: '2026-01-01' },
+    { name: 'Missing', checkedAt: null, dueDate: '2026-01-02' },
+    { name: 'Alpha', checkedAt: '2026-03-10T00:00:00Z', dueDate: '2026-12-31' },
+    { name: 'High', priority: 'high', checkedAt: '2026-01-01T00:00:00Z' },
+    { name: 'Pinned', waitingOnYou: true, priority: 'low' },
+  ];
+  expect(records.toSorted((a, b) => compareRecords(a, b, sort, 'en')).map(r => r.name)).toEqual(names);
+  const tied = [{ name: 'Beta' }, { name: 'Alpha' }].map(r => ({ ...r, checkedAt: '2026-03-10T00:00:00Z' }));
+  expect(tied.toSorted((a, b) => compareRecords(a, b, sort, 'en')).map(r => r.name)).toEqual(['Alpha', 'Beta']);
 });

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseDueDate } from './due-date';
 import { CATEGORY_CHARACTERS, CATEGORY_MAX_LENGTH } from './category';
 
 const id = z.string().min(1).max(200);
@@ -14,7 +15,7 @@ export type RequestedPrincipal = z.infer<typeof requestedPrincipal>;
 // Check controls before trimming so leading/trailing control characters cannot disappear.
 export const category = z.string().regex(CATEGORY_CHARACTERS).trim().min(1).max(CATEGORY_MAX_LENGTH);
 // Other record fields remain extensible; known fields are validated on writes.
-export const recordPatch = z.object({ category: category.nullable().optional(), requestedFrom: requestedFrom.optional(), waitingOnYou: z.never().optional() }).catchall(z.unknown());
+export const recordPatch = z.object({ category: category.nullable().optional(), dueDate: z.string().refine(value => parseDueDate(value) !== null, 'Expected a real calendar date in YYYY-MM-DD format').nullable().optional(), requestedFrom: requestedFrom.optional(), waitingOnYou: z.never().optional() }).catchall(z.unknown());
 export const schemas = {
   list_records: z.object({ prefix: z.string().max(200).optional(), category: category.optional(), limit }).strict(),
   get_record: z.object({ id }).strict(),

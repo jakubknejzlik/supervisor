@@ -43,7 +43,7 @@ export function createWorker(testKey?: JWTVerifyGetKey): ExportedHandler<Env> {
         const server = new McpServer({ name: 'supervisor-live', version: build.version });
         for (const name of Object.keys(schemas) as Tool[]) {
           server.registerTool(name, {
-            description: `${name}: requires ${isWrite(name) ? 'supervisor:write' : 'supervisor:read'} application capability.`,
+            description: `${name}: requires ${isWrite(name) ? 'supervisor:write' : 'supervisor:read'} application capability.${name === 'upsert_record' ? ' Optional patch.dueDate: real calendar date YYYY-MM-DD; null clears it; omission preserves it.' : ''}`,
             inputSchema: schemas[name],
             annotations: { readOnlyHint: !isWrite(name), destructiveHint: false, idempotentHint: !isWrite(name), openWorldHint: false },
           }, async (args: Record<string, unknown>) => {

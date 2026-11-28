@@ -84,8 +84,8 @@ test('static build renders and polls without attempting a websocket', async ({ p
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 });
 
-async function filterFixture(page, records) {
-  const doc = { schemaVersion: 1, generatedAt: '2026-11-23T00:00:00Z', records };
+async function filterFixture(page, records, timezone = 'UTC', query = '') {
+  const doc = { schemaVersion: 1, generatedAt: '2026-11-23T00:00:00Z', records, timezone };
   await page.route('http://filters.test/**', route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: staticHtml() });
@@ -93,7 +93,7 @@ async function filterFixture(page, records) {
     if (path === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: readFileSync(new URL('../../dist/app.js', import.meta.url), 'utf8') });
     return route.fulfill({ body: '' });
   });
-  await page.goto('http://filters.test/');
+  await page.goto('http://filters.test/' + query);
 }
 
 test('literal agent all has distinct tab labels, counts, filtering and exact URL round-trip', async ({ page }) => {
@@ -551,4 +551,45 @@ test('category selection survives reload and live additions, resetting only afte
     await expect(page.locator('[data-category="Live agent"]')).toBeVisible();
     await expect(page.locator('[data-category="Other live agent"]')).toBeVisible();
   });
+});
+
+for (const timezone of ['Pacific/Auckland', 'America/Los_Angeles']) test(`due date rows, indicators, sorting and localization use ${timezone}`, async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-03-10T23:30:00Z') });
+  const row = { state: 'running', checkedAt: '2026-03-10T12:00:00Z' };
+  await filterFixture(page, [
+    { ...row, id: 'due:early', name: 'Early', dueDate: '2026-03-09' },
+    { ...row, id: 'due:today', name: 'Today', dueDate: '2026-03-10' },
+    { ...row, id: 'due:soon', name: 'Soon', dueDate: '2026-03-13' },
+    { ...row, id: 'due:later', name: 'Later', dueDate: '2026-03-14' },
+    { ...row, id: 'due:pinned', name: 'Pinned', waitingOnYou: true },
+    { ...row, id: 'due:invalid', name: 'Invalid', dueDate: '2026-02-30' },
+    { ...row, id: 'due:done', name: 'Done', state: 'done', dueDate: '2026-03-08' },
+  ], timezone, '?sort=due-asc&done=1');
+  await expect(page.locator('#sort')).toHaveValue('due-asc');
+  await expect(page.locator('#rows .record-title-button')).toHaveText(['Pinned', 'Done', 'Early', 'Today', 'Soon', 'Later', 'Invalid']);
+  const today = page.locator('[data-record-id="due:today"]');
+  await expect(today.locator('.due-date')).toContainText('Due date:');
+  await expect(today.locator('.due-date time')).toHaveText('3/10/2026');
+  await expect(today.locator('.due-date time')).toHaveAttribute('datetime', '2026-03-10');
+  await expect(today.locator('.checked-cell time')).toBeVisible();
+  await expect(page.locator('[data-record-id="due:early"] .deadline-overdue')).toHaveText('Overdue');
+  await expect(page.locator('[data-record-id="due:soon"] .deadline-due-soon')).toHaveCount(timezone === 'Pacific/Auckland' ? 1 : 0);
+  await expect(today.locator('.badge[class*="deadline-"]')).toHaveText(timezone === 'Pacific/Auckland' ? 'Overdue' : 'Due soon');
+  for (const id of ['done', 'invalid', 'pinned', 'later']) await expect(page.locator(`[data-record-id="due:${id}"] .badge[class*="deadline-"]`)).toHaveCount(0);
+  await page.locator('#locale').selectOption('cs');
+  await expect(page.locator('#sort option[value="due-asc"]')).toHaveText('Termín');
+  await expect(today.locator('.due-date')).toContainText('Termín:');
+  await expect(today.locator('.due-date time')).toHaveText('10. 3. 2026');
+  await expect(today.locator('.badge[class*="deadline-"]')).toHaveText(timezone === 'Pacific/Auckland' ? 'Po termínu' : 'Brzy termín');
+  await today.getByRole('button', { name: 'Today', exact: true }).click();
+  await expect(page.getByRole('dialog').locator('.record-metadata')).toContainText('Termín');
+  await expect(page.getByRole('dialog').locator('.record-metadata')).toContainText('10. 3. 2026');
+  await page.keyboard.press('Escape');
+  await page.locator('#sort').selectOption('name');
+  await expect(page.locator('#rows .record-title-button')).toHaveText(['Pinned', 'Done', 'Early', 'Invalid', 'Later', 'Soon', 'Today']);
+  await page.locator('#sort').selectOption('due-asc');
+  expect(new URL(page.url()).searchParams.get('sort')).toBe('due-asc');
+  await page.reload();
+  await expect(page.locator('#sort')).toHaveValue('due-asc');
+  await expect(page.locator('#rows .record-title-button')).toHaveText(['Pinned', 'Done', 'Early', 'Today', 'Soon', 'Later', 'Invalid']);
 });

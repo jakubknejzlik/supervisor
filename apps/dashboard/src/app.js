@@ -1,7 +1,27 @@
 import { githubNotesUrl, parseStable } from '@supervisor/core/release-shared';
+import { parseDueDate, deadlineStatus } from '@supervisor/core/due-date';
 import { effectiveCategory } from '@supervisor/core/category';
 import { resolveLocale, persistLocale, translate, formatTimestamp, stateKey } from '@supervisor/core/i18n';
 'use strict';
+const priorityRank = { highest: 5, high: 4, medium: 3, low: 2, lowest: 1 };
+const priorityLevelOf = record => String(typeof record.priority === 'string' ? record.priority : record.priority?.level || '').trim().toLowerCase();
+// All attention UI consumes the authenticated per-viewer server projection.
+const needsYou = record => record.waitingOnYou === true;
+export function compareRecords(a, b, sort, locale) {
+  const attentionOrder = Number(needsYou(b)) - Number(needsYou(a));
+  if (attentionOrder) return attentionOrder;
+  if (sort === 'due-asc') {
+    const ad = parseDueDate(a.dueDate), bd = parseDueDate(b.dueDate);
+    const dueOrder = ad === bd ? 0 : ad === null ? 1 : bd === null ? -1 : ad < bd ? -1 : 1;
+    if (dueOrder) return dueOrder;
+  }
+  const priorityOrder = (priorityRank[priorityLevelOf(b)] || 0) - (priorityRank[priorityLevelOf(a)] || 0);
+  if (priorityOrder) return priorityOrder;
+  if (sort === 'name' || sort === 'due-asc') return a.name.localeCompare(b.name, locale);
+  const at = Date.parse(a.checkedAt) || 0, bt = Date.parse(b.checkedAt) || 0;
+  return (sort === 'checked-asc' ? at - bt : bt - at) || a.name.localeCompare(b.name, locale);
+}
+
 // Pure policy functions shared with the Node unit tests.
 export const SupervisorLive = Object.freeze({
   needsRefresh(event, current) {
@@ -143,7 +163,7 @@ if (typeof document !== 'undefined') {
   controls.search.value = params.get('q') || '';
   controls.state.selectedIndex = Math.max(0, [...controls.state.options].findIndex((option, index) => index > 0 && option.value === params.get('state')));
   const selectedState = () => controls.state.selectedIndex > 0 ? controls.state.value : null;
-  controls.sort.value = ['checked-desc', 'checked-asc', 'name'].includes(params.get('sort')) ? params.get('sort') : 'checked-desc';
+  controls.sort.value = ['checked-desc', 'checked-asc', 'name', 'due-asc'].includes(params.get('sort')) ? params.get('sort') : 'checked-desc';
   controls.done.checked = params.get('done') === '1' || selectedState() === 'done';
   controls.you.checked = params.get('you') === '1';
   function updateCategories() {
@@ -165,7 +185,6 @@ if (typeof document !== 'undefined') {
   }
   const SLOTS = [['issue', 'issueSlot'], ['change', 'changeSlot'], ['preview', 'previewSlot']];
   const priorityLabels = { highest: 'priorityHighest', high: 'priorityHigh', medium: 'priorityMedium', low: 'priorityLow', lowest: 'priorityLowest' };
-  const priorityRank = { highest: 5, high: 4, medium: 3, low: 2, lowest: 1 };
 
   function nextActionBlock(action) {
     const box = el('div', undefined, 'owner-action');
@@ -187,9 +206,6 @@ if (typeof document !== 'undefined') {
     box.append(list);
     return box;
   }
-  const priorityLevelOf = record => String(typeof record.priority === 'string' ? record.priority : record.priority?.level || '').trim().toLowerCase();
-  // All attention UI consumes the authenticated per-viewer server projection.
-  const needsYou = record => record.waitingOnYou === true;
   function recordActionBlock(record) {
     const fallback = { label: t('task'), links: {} };
     [['issue', record.links.issues], ['change', record.links.changes], ['preview', record.links.preview]].forEach(([slot, items]) => {
@@ -211,7 +227,7 @@ if (typeof document !== 'undefined') {
     const context = section(t('context'), record.goal);
     const metadata = el('dl', undefined, 'record-metadata');
     [[t('owner'), record.owner || t('missing')], [t('checked'), formatDate(record.checkedAt)],
-      [t('evidenceDate'), formatDate(record.sourceAt)], [t('updated'), formatDate(record.updatedAt)]].forEach(([label, value]) => {
+      [t('dueDate'), formatDate(parseDueDate(record.dueDate))], [t('evidenceDate'), formatDate(record.sourceAt)], [t('updated'), formatDate(record.updatedAt)]].forEach(([label, value]) => {
       const item = el('div'); item.append(el('dt', label), el('dd', value)); metadata.append(item);
     });
     context.append(metadata);
@@ -253,6 +269,16 @@ if (typeof document !== 'undefined') {
       tags.prepend(attention);
     }
     name.append(title, tags);
+    const dueDate = parseDueDate(record.dueDate);
+    if (dueDate) {
+      const due = el('div', undefined, 'due-date');
+      due.append(el('span', t('dueDate') + ': '));
+      const date = el('time', formatDate(dueDate)); date.dateTime = dueDate;
+      due.append(date);
+      const deadline = deadlineStatus(dueDate, record.state, new Date(), data.timezone);
+      if (deadline) due.append(el('span', t(deadline === 'overdue' ? 'overdue' : 'dueSoon'), 'badge deadline-' + deadline));
+      name.append(due);
+    }
     const priorityLevel = priorityLevelOf(record);
     const priority = priorityLabels[priorityLevel] ? t(priorityLabels[priorityLevel]) : null;
     const priorityBadge = el('span', t('priority', { value: priority || t('unspecified') }), 'badge' + (priority ? '' : ' missing'));
@@ -288,15 +314,7 @@ if (typeof document !== 'undefined') {
       (!controls.you.checked || needsYou(record)) &&
       (!query || fold([record.nextAction ? record.nextAction.label : '', record.implementer, record.jiraAssignee, record.name, record.goal, effectiveCategory(record), record.agent, record.owner, record.status, record.nextStep, record.waitingOn, record.recordId].join(' ')).includes(query))
     );
-    filtered.sort((a, b) => {
-      const attentionOrder = Number(needsYou(b)) - Number(needsYou(a));
-      if (attentionOrder) return attentionOrder;
-      const priorityOrder = (priorityRank[priorityLevelOf(b)] || 0) - (priorityRank[priorityLevelOf(a)] || 0);
-      if (priorityOrder) return priorityOrder;
-      if (controls.sort.value === 'name') return a.name.localeCompare(b.name, locale);
-      const at = Date.parse(a.checkedAt) || 0, bt = Date.parse(b.checkedAt) || 0;
-      return (controls.sort.value === 'checked-asc' ? at - bt : bt - at) || a.name.localeCompare(b.name, locale);
-    });
+    filtered.sort((a, b) => compareRecords(a, b, controls.sort.value, locale));
     $('rows').replaceChildren(...filtered.map(recordRow));
     $('empty').hidden = filtered.length > 0;
     $('result-count').textContent = t('resultCount', { shown: filtered.length, total: records.length });

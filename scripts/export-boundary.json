@@ -210,6 +210,10 @@
       "to": "packages/core/src/category.ts"
     },
     {
+      "from": "packages/core/src/due-date.ts",
+      "to": "packages/core/src/due-date.ts"
+    },
+    {
       "from": "packages/core/src/i18n.ts",
       "to": "packages/core/src/i18n.ts"
     },
@@ -236,6 +240,10 @@
     {
       "from": "packages/core/test/category.test.mjs",
       "to": "packages/core/test/category.test.mjs"
+    },
+    {
+      "from": "packages/core/test/due-date.test.mjs",
+      "to": "packages/core/test/due-date.test.mjs"
     },
     {
       "from": "packages/core/test/i18n.test.mjs",

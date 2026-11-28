@@ -29,6 +29,30 @@ async function create(id, patch = {}) {
 async function audit(id) { return (await tool('get_audit', { recordId: id })).value; }
 
 describe('SQLite DO via real MCP SDK', () => {
+  it('sets, updates, preserves and clears due dates through MCP with durable readback', async () => {
+    const id = 'synthetic:due-date';
+    const original = await create(id, { name: 'Task', dueDate: '2026-03-10' });
+    expect(original.data.dueDate).toBe('2026-03-10');
+    const updated = await tool('upsert_record', { id, expectedRev: 1, patch: { dueDate: '2026-03-12' } });
+    expect(updated.failed).toBe(false);
+    expect((await tool('get_record', { id })).value.data.dueDate).toBe('2026-03-12');
+    await tool('upsert_record', { id, expectedRev: 2, patch: { status: 'Updated' } });
+    expect((await tool('get_record', { id })).value.data.dueDate).toBe('2026-03-12');
+    for (const dueDate of ['2026-02-30', '2026-13-01', '2026-1-5', '2026-03-10T12:00:00Z']) {
+      expect((await client.callTool({ name: 'upsert_record', arguments: { id, expectedRev: 3, patch: { dueDate } } })).isError).toBe(true);
+    }
+    expect((await tool('get_record', { id })).value.rev).toBe(3);
+    expect(await audit(id)).toHaveLength(3);
+    const cleared = await tool('upsert_record', { id, expectedRev: 3, patch: { dueDate: null } });
+    expect(cleared.failed).toBe(false);
+    expect((await tool('get_record', { id })).value.data).toEqual({ name: 'Task', status: 'Updated', dueDate: null });
+    expect((await tool('list_records', { prefix: id })).value).toEqual([cleared.value]);
+    expect((await audit(id))[0].changedFields).toEqual(['data.dueDate', 'rev', 'updatedAt']);
+    const { tools } = await client.listTools();
+    expect(tools.find(t => t.name === 'upsert_record').inputSchema.properties.patch.properties).toHaveProperty('dueDate');
+    expect(tools.find(t => t.name === 'upsert_record').description).toContain('dueDate');
+  });
+
   it('collects the first category match after earlier nonmatching IDs with limit 1', async () => {
     const prefix = 'synthetic:category-limit:';
     await create(prefix + '0', { category: 'Other', agent: 'Operations' });

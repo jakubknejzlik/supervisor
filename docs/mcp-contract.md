@@ -69,3 +69,20 @@ metadata. Distinct category tags accompany agent tags in rows and details.
 Selection uses only the `category` URL parameter.
 Reloads and live updates preserve selection while the category exists; when
 it disappears, selection resets to All.
+
+## Task due date
+
+`upsert_record.patch.dueDate` accepts an optional real calendar date in strict
+`YYYY-MM-DD` format. Impossible dates, datetimes and other formats are rejected.
+`null` clears the deadline by storing `dueDate: null`, like `category: null`;
+omitting the key preserves its current value. Existing undated records need no migration.
+
+The dashboard shows Due date separately from Last checked, in English and Czech.
+Deadline indicators use the deployment display timezone (`displayTimezone` /
+`DISPLAY_TIMEZONE`, default UTC): Due soon means today or the next two calendar
+days; Overdue starts the following day. Completed records and missing/invalid
+stored dates show no indicator. Date-only display never shifts with the timezone.
+
+`sort=due-asc` keeps records waiting on the viewer first, then orders each group
+by earliest valid due date, with missing/invalid dates last. Ties use priority
+and then task name. Other sort options retain their existing behavior.

@@ -189,3 +189,8 @@ select{appearance:auto;background-image:none;padding-right:8px}
 }
 
 #release-notice a{margin-top:0}
+
+.due-date{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 6px;margin-top:8px;font-size:.8125rem;color:var(--muted)}
+.due-date time{color:var(--ink);font-variant-numeric:tabular-nums}
+.deadline-due-soon{background:var(--review-bg);color:var(--review-ink)}
+.deadline-overdue{background:var(--dependency-bg);color:var(--dependency-ink)}
