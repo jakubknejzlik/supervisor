@@ -1,0 +1,328 @@
+import { it, expect, vi } from 'vitest';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { preflight, cloudflareClient } from '../../setup/preflight.mjs';
+import { readManifest } from '../../setup/manifest.mjs';
+import { releaseManifest } from '../release-manifest.mjs';
+import { setup, sourceRoot, parseOptions } from '../../setup/index.mjs';
+import { run } from '../../setup/runner.mjs';
+import { generateConfig, createProject, proveDeployment, requireCreateOnlyPlan, saveReceipt } from '../../setup/project.mjs';
+import { parseDeploymentConfig } from '../../infra/config.ts';
+
+const account = '0'.repeat(32), zoneId = '1'.repeat(32), otherAccount = '2'.repeat(32);
+const idp = '00000000-0000-4000-8000-000000000001';
+const manifest = releaseManifest('0.1.0', { GITHUB_REPOSITORY: 'example-owner/supervisor', RELEASE_TAG: 'v0.1.0', GITHUB_SHA: '0'.repeat(40) });
+const token = ['synthetic', 'private', 'setup', 'credential'].join('-');
+const hostname = 'tasks.sub.example.com';
+const zone = { id: zoneId, name: 'example.com', status: 'active', account: { id: account } };
+const ownRecord = { id: 'own-record', name: hostname, type: 'AAAA', content: '100::', proxied: true };
+function mockApi(overrides = {}) {
+  const calls = [];
+  const fetch = async (input, init) => {
+    const url = new URL(input); const path = url.pathname.replace('/client/v4', ''); calls.push(url);
+    expect(init.headers.Authorization).toBe(`Bearer ${token}`);
+    expect(init.method ?? 'GET').toBe('GET');
+    let result;
+    if (path === '/user/tokens/verify') result = { status: 'active' };
+    else if (path === '/zones') result = (overrides.zones ?? [zone]).filter(zone => zone.name === url.searchParams.get('name'));
+    else if (path.endsWith('/workers/domains/domain-id')) result = overrides.domain ?? { id: 'domain-id', hostname, zone_id: zoneId, service: 'generated-worker', environment: 'production' };
+    else if (path.endsWith('/dns_records')) result = overrides.records ?? [];
+    else if (path.endsWith('/organizations')) result = overrides.organization ?? { auth_domain: 'team-example.cloudflareaccess.com' };
+    else if (/^\/accounts\/[a-f0-9]{32}\/r2\/buckets$/.test(path)) return Response.json(
+      overrides.r2Response?.body ?? { success: true, result: { buckets: [] } },
+      { status: overrides.r2Response?.status ?? 200 });
+    else if (path.endsWith('/identity_providers')) result = overrides.idps ?? [{ id: idp }];
+    else throw new Error('Unexpected mock path');
+    if (path === '/user/tokens/verify' && overrides.badToken) return Response.json({ success: false }, { status: 403 });
+    if (path === '/user/tokens/verify' && overrides.inactiveToken) result = { status: 'disabled' };
+    return Response.json({ success: true, result });
+  };
+  return { fetch, calls };
+}
+const check = overrides => preflight({ hostname, token, ...mockApi(overrides), ...overrides });
+async function temporary(fn) {
+  const dir = await mkdtemp(join(tmpdir(), 'supervisor-setup-'));
+  try { return await fn(dir); } finally { await rm(dir, { recursive: true, force: true }); }
+}
+it('preflight: bad or inactive token stops with a clear message', async () => {
+  await expect(check({ badToken: true })).rejects.toThrow('token verification failed');
+  await expect(check({ inactiveToken: true })).rejects.toThrow('not active');
+});
+it('preflight: zero active zones stops; one account walks suffixes longest to shortest', async () => {
+  await expect(check({ zones: [] })).rejects.toThrow('No active parent');
+  const api = mockApi();
+  expect(await preflight({ hostname, token, ...api })).toMatchObject({ accountId: account, zoneId, idp });
+  expect(api.calls.filter(url => url.pathname.endsWith('/zones')).map(url => url.searchParams.get('name'))).toEqual([hostname, 'sub.example.com', 'example.com']);
+});
+it('preflight: nested zones select longest match; multiple accounts require explicit selection', async () => {
+  const nested = { ...zone, id: '3'.repeat(32), name: 'sub.example.com' };
+  expect((await check({ zones: [zone, nested] })).zoneName).toBe('sub.example.com');
+  const foreign = { ...nested, account: { id: otherAccount } };
+  await expect(check({ zones: [zone, foreign] })).rejects.toThrow('--account');
+  expect((await check({ zones: [zone, foreign], account })).zoneId).toBe(zoneId);
+  await expect(check({ account: '4'.repeat(32) })).rejects.toThrow('No active parent');
+});
+it('preflight: occupied hostname rejected; exact own records accepted; replacements rejected', async () => {
+  await expect(check({ records: [ownRecord] })).rejects.toThrow('already in use');
+  await expect(check({ records: [ownRecord], ownRecords: [ownRecord] })).resolves.toMatchObject({ zoneId });
+  await expect(check({ records: [{ ...ownRecord, id: 'foreign' }], ownRecords: [ownRecord] })).rejects.toThrow('already in use');
+  await expect(check({ records: [{ ...ownRecord, content: 'different' }], ownRecords: [ownRecord] })).rejects.toThrow('already in use');
+});
+it('preflight: missing Zero Trust organization stops without creating it', async () => {
+  await expect(check({ organization: {} })).rejects.toThrow('Zero Trust not enabled (prerequisite, setup does not create it)');
+});
+it('preflight: an empty R2 bucket list in the selected account is OK', async () => {
+  const api = mockApi({ zones: [{ ...zone, account: { id: otherAccount } }] });
+  await expect(preflight({ hostname, token, account: otherAccount, ...api })).resolves.toMatchObject({ accountId: otherAccount });
+  expect(api.calls.filter(url => url.pathname.endsWith('/r2/buckets')).map(url => url.pathname + url.search))
+    .toEqual([`/client/v4/accounts/${otherAccount}/r2/buckets`]);
+});
+for (const recovery of [false, true]) {
+  it.each([
+    ['missing domain', { zones: [] }, 'No active parent'],
+    ['missing Zero Trust', { organization: {} }, 'Zero Trust not enabled'],
+    ['R2 HTTP 403', { r2Response: { status: 403, body: { success: false } } }, 'R2 prerequisite check failed'],
+    ['R2 not enabled', { r2Response: { status: 409, body: { success: false, errors: [{ message: 'R2 not enabled' }] } } }, 'R2 prerequisite check failed'],
+    ['R2 success:false', { r2Response: { body: { success: false, errors: [{ message: 'Permission denied' }] } } }, 'R2 prerequisite check failed'],
+    ['R2 invalid result', { r2Response: { body: { success: true, result: {} } } }, 'R2 prerequisite check failed'],
+  ])(`setup ${recovery ? 'recovery' : 'first run'}: %s stops before ANY runner call`, async (_, overrides, message) => temporary(async dir => {
+    const options = { hostname, email: 'admin@example.invalid', repository: manifest.repository, tag: manifest.tag, dir: join(dir, 'project') };
+    if (recovery) {
+      const discovery = await check({});
+      const config = generateConfig(hostname, options.email, discovery, manifest);
+      await createProject(options.dir, sourceRoot, config, account, manifest);
+    }
+    const runner = vi.fn();
+    const api = mockApi({ records: recovery ? [ownRecord] : [], ...overrides });
+    const result = setup(options, { cwd: dir, env: { CLOUDFLARE_API_TOKEN: token }, interactive: false,
+      output: () => {}, runner, fetch: api.fetch });
+    await expect(result).rejects.toThrow(message);
+    if (overrides.r2Response) await expect(result).rejects.toThrow(/R2 is activated.*Workers R2 Storage permission/);
+    // Includes bun --version, install, and every SST command (especially state export).
+    expect(runner).not.toHaveBeenCalled();
+  }));
+}
+it('preflight: zero IdPs stop, one selects automatically, multiple require a flag or choice', async () => {
+  await expect(check({ idps: [] })).rejects.toThrow('No identity provider');
+  expect((await check({})).idp).toBe(idp);
+  const idps = [{ id: idp }, { id: 'onetimepin' }];
+  await expect(check({ idps })).rejects.toThrow('--idp');
+  expect((await check({ idps, idp: 'onetimepin' })).idp).toBe('onetimepin');
+  expect((await check({ idps, chooseIdp: async choices => choices[1].id })).idp).toBe('onetimepin');
+  await expect(check({ idp: 'unknown' })).rejects.toThrow('not configured');
+});
+it('preflight: pagination includes later records and uses injected API base only', async () => {
+  let calls = 0;
+  const get = cloudflareClient(token, { base: 'http://127.0.0.1:1234', fetch: async (url, init) => {
+    expect(url).toBe('http://127.0.0.1:1234/user/tokens/verify'); expect(init.redirect).toBe('error'); calls++;
+    return Response.json({ success: true, result: { status: 'active' } });
+  } });
+  await get('/user/tokens/verify'); expect(calls).toBe(1);
+  const api = mockApi();
+  await expect(preflight({ hostname, token, fetch: async (input, init) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith('/dns_records')) return Response.json({ success: true, result: url.searchParams.get('page') === '2' ? [ownRecord] : [], result_info: { total_pages: 2 } });
+    return api.fetch(input, init);
+  } })).rejects.toThrow('already in use');
+});
+it('manifest: environment generator validates repo, tag, version and commit', () => {
+  expect(manifest.repository).toBe('example-owner/supervisor');
+  for (const repository of ['', 'owner', 'owner/..', 'owner/repo?x', 'owner/repo\n']) expect(() => releaseManifest('0.1.0', { GITHUB_REPOSITORY: repository, RELEASE_TAG: 'v0.1.0', GITHUB_SHA: '0'.repeat(40) })).toThrow();
+  expect(() => releaseManifest('0.1.0', { GITHUB_REPOSITORY: manifest.repository, RELEASE_TAG: 'v9.0.0', GITHUB_SHA: manifest.commit })).toThrow();
+  expect(() => releaseManifest('0.1.0', { GITHUB_REPOSITORY: manifest.repository, RELEASE_TAG: manifest.tag, GITHUB_SHA: 'bad' })).toThrow();
+});
+it('manifest: missing manifest requires explicit validated dev flags; packed file takes precedence', async () => temporary(async dir => {
+  const root = pathToFileURL(dir + '/');
+  await expect(readManifest(root)).rejects.toThrow('--repository');
+  await expect(readManifest(root, { repository: 'bad/repo/path', tag: manifest.tag })).rejects.toThrow('Invalid release');
+  expect(await readManifest(root, { repository: manifest.repository, tag: manifest.tag })).toEqual(manifest);
+  await writeFile(join(dir, 'release-manifest.json'), JSON.stringify(manifest));
+  expect(await readManifest(root, { repository: 'ignored/value', tag: 'v9.0.0' })).toEqual(manifest);
+  await writeFile(join(dir, 'release-manifest.json'), '{}');
+  await expect(readManifest(root, { repository: manifest.repository, tag: manifest.tag })).rejects.toThrow('Invalid release');
+}));
+it('manifest: generator CLI reads environment provenance', async () => temporary(async dir => {
+  const destination = join(dir, 'manifest.json');
+  const version = JSON.parse(await readFile('package.json')).version;
+  const result = spawnSync('node', ['scripts/release-manifest.mjs', destination], { env: { ...process.env, GITHUB_REPOSITORY: manifest.repository, RELEASE_TAG: `v${version}`, GITHUB_SHA: manifest.commit }, encoding: 'utf8' });
+  expect(result.status).toBe(0); expect(JSON.parse(await readFile(destination))).toMatchObject({ repository: manifest.repository, tag: `v${version}` });
+}));
+it('config: generated SUPERVISOR_CONFIG validates infra schema, enables callback pattern and release source', async () => {
+  const config = generateConfig(hostname, 'admin@example.invalid', await check({}), manifest);
+  const parsed = parseDeploymentConfig(config, account, 'production');
+  expect(parsed.mcpClients[0].connectorCallbackPattern).toBe(true);
+  expect(parsed.updateCheck.repository).toBe(manifest.repository);
+});
+it('confirmation: diff before deploy, token only in child environment, project reused without overwrite', async () => temporary(async dir => {
+  const calls = [], output = [];
+  const options = { hostname, email: 'admin@example.invalid', repository: manifest.repository, tag: manifest.tag };
+  const apiState = {};
+  const api = mockApi(apiState);
+  const runner = async (command, args, context) => {
+    expect(api.calls.some(url => url.pathname === `/client/v4/accounts/${account}/r2/buckets`)).toBe(true);
+    calls.push({ command, args, context }); context.output('local command output\n');
+    if (args.includes('diff')) return createdPlan;
+    if (args.includes('export')) return JSON.stringify(ownState());
+    if (args.includes('deploy')) apiState.records = [ownRecord];
+  };
+  const dependencies = { cwd: dir, root: sourceRoot, env: { CLOUDFLARE_API_TOKEN: token }, interactive: false, runner, output: text => output.push(text), ...api };
+  const planned = await setup(options, dependencies);
+  expect(planned.deployed).toBe(false);
+  expect(calls.some(call => call.args.includes('diff'))).toBe(true);
+  expect(calls.some(call => call.args.includes('deploy'))).toBe(false);
+  const configPath = join(planned.dir, 'deploy.config.json'); const original = await readFile(configPath, 'utf8');
+  const rerun = await setup({ ...options, 'yes-plan-reviewed': true }, dependencies);
+  expect(rerun.deployed).toBe(true);
+  expect(await readFile(configPath, 'utf8')).toBe(original);
+  const diffIndex = calls.findLastIndex(call => call.args.includes('diff'));
+  expect(calls.findLastIndex(call => call.args.includes('deploy'))).toBeGreaterThan(diffIndex);
+  for (const call of calls) {
+    expect(JSON.stringify(call.args)).not.toContain(token);
+    if (call.args.includes('sst')) expect(call.context.env.CLOUDFLARE_API_TOKEN).toBe(token);
+    else expect(call.context.env.CLOUDFLARE_API_TOKEN).toBeUndefined();
+  }
+  async function scan(path) { for (const entry of await readdir(path, { withFileTypes: true })) { const file = join(path, entry.name); if (entry.isDirectory()) await scan(file); else expect(await readFile(file, 'utf8')).not.toContain(token); } }
+  await scan(planned.dir); expect(output.join('')).not.toContain(token);
+  expect(output.join('')).toContain(`https://${hostname}/mcp`);
+  await expect(setup({ ...options, dir: planned.dir, hostname: 'other.example.com' }, dependencies)).rejects.toThrow('conflict');
+}));
+it('confirmation: failed diff never deploys; interactive confirmation must be exact', async () => temporary(async dir => {
+  const calls = [];
+  const dependencies = { cwd: dir, env: { CLOUDFLARE_API_TOKEN: token }, interactive: false, output: () => {}, ...mockApi(), runner: async (_, args) => { calls.push(args); if (args.includes('diff')) throw new Error('diff failed'); } };
+  await expect(setup({ hostname, email: 'admin@example.invalid', repository: manifest.repository, tag: manifest.tag, 'yes-plan-reviewed': true }, dependencies)).rejects.toThrow('diff failed');
+  expect(calls.some(args => args.includes('deploy'))).toBe(false);
+  dependencies.runner = async (_, args) => { calls.push(args); if (args.includes('diff')) return createdPlan; };
+  dependencies.interactive = true; dependencies.ask = async () => 'yes';
+  expect((await setup({ dir: join(dir, `supervisor-${hostname}`), repository: manifest.repository, tag: manifest.tag }, dependencies)).deployed).toBe(false);
+}));
+it('token: runner redacts a credential split across child output chunks and stderr', async () => {
+  let output = '';
+  const code = "process.stdout.write(process.env.CLOUDFLARE_API_TOKEN.slice(0, 8)); setTimeout(() => { process.stdout.write(process.env.CLOUDFLARE_API_TOKEN.slice(8)); console.error(process.env.CLOUDFLARE_API_TOKEN); }, 20);";
+  await run(process.execPath, ['-e', code], { env: { ...process.env, CLOUDFLARE_API_TOKEN: token }, secret: token, output: text => { output += text; } });
+  expect(output).not.toContain(token); expect(output).toContain('[redacted]');
+});
+it('CLI rejects token argv and help does not create project files', async () => temporary(async dir => {
+  expect(() => parseOptions(['setup', '--token', token])).toThrow('Unknown');
+  const output = [];
+  await setup({ help: true, repository: manifest.repository, tag: manifest.tag }, { cwd: dir, output: text => output.push(text) });
+  expect(output.join('')).toContain(`${manifest.repository} ${manifest.tag}`); expect(await readdir(dir)).toEqual([]);
+}));
+it('release: workflow builds tgz and manifest, uploads both release assets, never deploys', async () => {
+  const workflow = await readFile('.github/workflows/release.yml', 'utf8');
+  for (const value of ['node scripts/release-manifest.mjs', 'npm pack --ignore-scripts', 'GITHUB_REPOSITORY: ${{ github.repository }}', 'RELEASE_TAG: ${{ github.ref_name }}', 'GITHUB_SHA: ${{ github.sha }}', 'name: release-package', 'latest.json supervisor-*.tgz --verify-tag']) expect(workflow).toContain(value);
+  expect(workflow).not.toMatch(/sst (deploy|diff)/);
+});
+
+const createdPlan = JSON.stringify([{ op: 'create', urn: 'urn:pulumi:production::supervisor::example::Resource' }]);
+function ownState() {
+  const scriptType = 'cloudflare:index/workersScript:WorkersScript';
+  const domainType = 'cloudflare:index/workersCustomDomain:WorkersCustomDomain';
+  const domainValues = { accountId: account, zoneId, hostname, service: 'generated-worker', environment: 'production' };
+  // Shape of SST 4.17.1 `sst state export` (verified on a live stage), not a Pulumi checkpoint.
+  return { stack: 'organization/supervisor/production', latest: { manifest: { time: 't', magic: 'm', version: 'v' }, resources: [
+    { type: scriptType, urn: `urn:pulumi:production::supervisor::sst:cloudflare:Worker$${scriptType}::SupervisorScript`, id: 'script-id', custom: true,
+      inputs: { accountId: account }, outputs: { accountId: account, scriptName: 'generated-worker' } },
+    { type: domainType, urn: `urn:pulumi:production::supervisor::${domainType}::DashboardDomain`, id: 'domain-id', custom: true,
+      inputs: { ...domainValues }, outputs: { ...domainValues } },
+  ] } };
+}
+it('first deployment requires a machine-readable plan containing only Created operations', () => {
+  expect(() => requireCreateOnlyPlan(createdPlan)).not.toThrow();
+  for (const op of ['update', 'delete', 'replace', 'import', 'same', 'read', 'create-replacement', 'unknown']) {
+    expect(() => requireCreateOnlyPlan(JSON.stringify([{ op, urn: 'example' }]))).toThrow('only Created');
+  }
+  for (const raw of ['', '[]', '{}', 'null']) expect(() => requireCreateOnlyPlan(raw)).toThrow();
+});
+for (const failure of ['receipt-save', 'dns-readback']) {
+  it(`partial deploy: deploy succeeds, ${failure} fails, empty receipt retries via SST state + live Custom Domain`, async () => temporary(async dir => {
+    const options = { hostname, email: 'admin@example.invalid', repository: manifest.repository, tag: manifest.tag, 'yes-plan-reviewed': true };
+    const apiState = {}, api = mockApi(apiState), calls = [], output = [];
+    let fail = true;
+    const dependencies = { cwd: dir, env: { CLOUDFLARE_API_TOKEN: token }, interactive: false,
+      output: text => output.push(text),
+      fetch: async (url, init) => {
+        if (fail && failure === 'dns-readback' && apiState.records && new URL(url).pathname.endsWith('/dns_records')) throw new Error('read failed');
+        return api.fetch(url, init);
+      },
+      persistReceipt: async (...args) => { if (fail && failure === 'receipt-save') throw new Error('disk failed'); await saveReceipt(...args); },
+      runner: async (_, args, context) => {
+        expect(api.calls.some(url => url.pathname === `/client/v4/accounts/${account}/r2/buckets`)).toBe(true);
+        calls.push(args);
+        if (args.includes('diff')) return createdPlan;
+        if (args.includes('deploy')) apiState.records = [ownRecord];
+        if (args.includes('export')) { expect(context.capture).toBe(true); return JSON.stringify(ownState()); }
+      },
+    };
+    await expect(setup(options, dependencies)).rejects.toThrow('Deployment completed');
+    const projectDir = join(dir, `supervisor-${hostname}`);
+    expect(JSON.parse(await readFile(join(projectDir, '.supervisor-project.json'))).records).toEqual([]);
+    fail = false; calls.length = 0; api.calls.length = 0;
+    expect((await setup({ ...options, dir: projectDir }, dependencies)).deployed).toBe(true);
+    expect(calls[0]).toContain('export'); // prerequisite reads, then recovery before any other command
+    expect(calls.findIndex(args => args.includes('install'))).toBeGreaterThan(0);
+    expect(output.join('')).toContain('Recovered deployment receipt');
+    expect(JSON.parse(await readFile(join(projectDir, '.supervisor-project.json'))).records).toEqual([{ id: ownRecord.id, name: hostname, type: 'AAAA', content: '100::' }]);
+    expect(api.calls.some(url => url.pathname.endsWith('/workers/domains/domain-id'))).toBe(true);
+    // Even a saved receipt cannot authorize a changed domain binding.
+    apiState.domain = { id: 'domain-id', hostname, zone_id: zoneId, service: 'foreign-worker', environment: 'production' };
+    calls.length = 0;
+    await expect(setup({ ...options, dir: projectDir }, dependencies)).rejects.toThrow('manual-recovery-after-a-partial-deploy');
+    expect(calls.some(args => args.includes('diff') || args.includes('deploy'))).toBe(false);
+    // Lost receipt + routing changed: recovery stops before any diff or deploy.
+    const receiptPath = join(projectDir, '.supervisor-project.json');
+    const receipt = JSON.parse(await readFile(receiptPath)); receipt.records = []; await saveReceipt(projectDir, receipt);
+    apiState.domain = { id: 'domain-id', hostname, zone_id: zoneId, service: 'foreign-worker', environment: 'production' };
+    calls.length = 0;
+    await expect(setup({ ...options, dir: projectDir }, dependencies)).rejects.toThrow('manual-recovery-after-a-partial-deploy');
+    expect(calls.some(args => args.includes('diff') || args.includes('deploy'))).toBe(false);
+    expect(JSON.parse(await readFile(receiptPath)).records).toEqual([]);
+  }));
+}
+it('recovery fails closed for missing/wrong/duplicate state, pending changes, foreign DNS and denied domain reads', async () => {
+  const config = generateConfig(hostname, 'admin@example.invalid', await check({}), manifest);
+  const evidence = { config, accountId: account, zoneId, records: [ownRecord], get: cloudflareClient(token, mockApi()), exportState: async () => JSON.stringify(ownState()) };
+  await expect(proveDeployment(evidence)).resolves.toBeUndefined();
+  const mutations = [
+    s => s.latest.resources.splice(0, 1),
+    s => s.latest.resources.push(s.latest.resources[1]),
+    s => s.latest.resources[0].urn = s.latest.resources[0].urn.replace('production', 'other'),
+    s => s.latest.resources[1].outputs.accountId = otherAccount,
+    s => s.latest.resources[1].inputs.service = 'other',
+    s => s.latest.pending_operations = [{}],
+    s => { s.stack = 'organization/supervisor/other'; },
+    s => { s.stack = 'organization/other/production'; },
+    s => { s.version = 3; s.deployment = s.latest; delete s.latest; delete s.stack; },
+    s => s.latest.resources[1].delete = true,
+  ];
+  for (const mutate of mutations) {
+    const state = ownState(); mutate(state);
+    await expect(proveDeployment({ ...evidence, exportState: async () => JSON.stringify(state) })).rejects.toThrow('Ownership is not unambiguous');
+  }
+  for (const records of [[], [ownRecord, { ...ownRecord, type: 'TXT' }], [{ ...ownRecord, content: 'other' }]]) {
+    await expect(proveDeployment({ ...evidence, records })).rejects.toThrow('Ownership is not unambiguous');
+  }
+  await expect(proveDeployment({ ...evidence, get: async () => { throw new Error('denied'); } })).rejects.toThrow('manual-recovery');
+});
+it('a non-create first plan stops setup before deploy even with consent', async () => temporary(async dir => {
+  const calls = [];
+  await expect(setup({ hostname, email: 'admin@example.invalid', repository: manifest.repository, tag: manifest.tag, 'yes-plan-reviewed': true }, {
+    cwd: dir, env: { CLOUDFLARE_API_TOKEN: token }, interactive: false, output: () => {}, ...mockApi(),
+    runner: async (_, args) => { calls.push(args); if (args.includes('diff')) return JSON.stringify([{ op: 'update', urn: 'example' }]); },
+  })).rejects.toThrow('only Created');
+  expect(calls.some(args => args.includes('deploy'))).toBe(false);
+}));
+it('state capture returns stdout privately while retaining redacted stderr diagnostics', async () => {
+  let output = '';
+  const state = JSON.stringify({ deployment: { resources: [{ private: token }] } });
+  const captured = await run(process.execPath, ['-e', 'process.stdout.write(process.env.TEST_STATE); console.error(process.env.CLOUDFLARE_API_TOKEN);'], {
+    env: { ...process.env, TEST_STATE: state, CLOUDFLARE_API_TOKEN: token }, capture: true, secret: token,
+    output: text => { output += text; },
+  });
+  expect(captured).toBe(state);
+  expect(output).toContain('[redacted]');
+  expect(output).not.toContain(token);
+  expect(output).not.toContain('deployment');
+});

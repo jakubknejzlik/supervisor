@@ -48,6 +48,8 @@ for compatibility evidence and verification boundaries. The root SST graph requi
 resources only. See [setup](docs/setup.md) for its schema, token permissions and
 OAuth callback rules. Real-account validation is a separate owner-authorized step.
 
+For a fresh self-hosted installation, use the [one-command release installer](docs/setup.md#one-command-self-hosted-setup). It checks existing Cloudflare prerequisites, keeps private local config and shows the SST plan before explicit deployment consent.
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).

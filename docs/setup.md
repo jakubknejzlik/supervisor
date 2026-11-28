@@ -1,4 +1,164 @@
-# Local setup and runtime configuration
+# Setup and runtime configuration
+
+## One-command self-hosted setup
+
+Install Node 22 or newer and **Bun 1.4.3**, with `bun` and `bunx` on PATH.
+Bun is required even when starting the installer with npx: the source workspace
+uses `bun.lock` and a frozen Bun install. There is no npm deployment fallback.
+Before starting, you must already have:
+
+- A Cloudflare account with Workers, SQLite Durable Objects and R2 enabled.
+- An active DNS zone delegated to Cloudflare in that account and an unused
+  hostname strictly below that zone.
+- An enrolled Zero Trust organization with its `.cloudflareaccess.com` team
+  domain and an existing, tested identity provider (email one-time PIN is enough).
+- A scoped API token with the [permissions below](#minimal-deployment-token).
+  In particular, DNS Read is required for hostname conflict checks.
+
+Setup verifies the domain, Zero Trust and R2 before `bun install` or any SST
+command, including `sst state export` during recovery. These checks are read-only;
+an empty R2 bucket list is valid. Setup then creates a local source project plus private
+configuration. After you review the plan and explicitly confirm deployment, SST
+creates the Worker, SQLite Durable Object, Access apps/policies, Managed OAuth
+configuration and Worker custom domain. SST bootstraps its state bucket in R2.
+Setup does not create accounts, zones, Zero Trust organizations or IdPs, or activate R2.
+
+Use the versioned **release asset**, substituting its owner, repository and version
+in the URL. The package's build-time `release-manifest.json` supplies repository,
+tag, version and commit; setup never asks for an owner or repository.
+These commands run the same dependency-free Node ESM entrypoint:
+
+```sh
+npx --yes --package 'https://github.com/example-owner/supervisor/releases/download/vX.Y.Z/supervisor-X.Y.Z.tgz' -- supervisor setup
+# Or:
+bunx --package 'https://github.com/example-owner/supervisor/releases/download/vX.Y.Z/supervisor-X.Y.Z.tgz' supervisor setup
+```
+
+Supply the hostname and the admin's actual IdP login email when prompted. Supply
+`CLOUDFLARE_API_TOKEN` using your secret manager/process environment, or enter it
+at the hidden terminal prompt. Never put it in command arguments or config files.
+The token is kept in process memory, used in authenticated prerequisite reads,
+and passed to SST only through its environment; child output is redacted.
+The CLI exposes no token argument or API-base override.
+
+Preflight verifies the token, walks hostname suffixes from longest to shortest,
+selects an active parent zone and its account, rejects occupied DNS names, reads
+the existing Zero Trust team domain, verifies R2 with
+`GET /accounts/{account_id}/r2/buckets` (List Buckets), and selects an existing IdP. Matches across
+multiple accounts require `--account <id>`; multiple IdPs require `--idp <id>`
+or an interactive numbered choice. HTTP/permission failures stop the setup.
+The API cannot prove that an IdP login works or that a token grants every later
+SST write, so test your login first and review failures without broadening scope
+indiscriminately.
+
+Default project directory: `./supervisor-<hostname>`; override with `--dir`.
+Default app/stage: `supervisor` / `production`; `--stage` selects another stage
+on the first run. Setup runs `bun install --frozen-lockfile`, validates the
+[config schema](#deployment-configuration-offline-checked-implementation), prepares
+the pinned SST SDK via typecheck, builds assets, and **always shows
+`sst diff --stage <stage>` before deploy**. The interactive confirmation requires
+typing `deploy`. Without confirmation, it leaves the project and plan for review.
+For automation, supply all inputs and explicit consent through flags:
+
+```sh
+# CLOUDFLARE_API_TOKEN is already in the private process environment.
+npx --yes --package 'https://github.com/example-owner/supervisor/releases/download/vX.Y.Z/supervisor-X.Y.Z.tgz' -- supervisor setup \
+  --hostname supervisor.example.com --email admin@example.invalid \
+  --dir ./supervisor-project --yes-plan-reviewed
+```
+
+`--yes-plan-reviewed` is explicit deployment authorization; omit it for a plan-only
+non-interactive run. A failed diff always prevents deployment. For the first
+deployment, setup checks
+`sst diff --stage <stage> --json` and requires a nonempty plan containing only
+Created (`create`) operations on a clean stage. Updates, deletes, imports,
+replacements, empty or unreadable plans stop before deployment, even with consent.
+The final output
+provides the dashboard and `/mcp` URLs plus the ChatGPT connector/OAuth steps.
+The generated ChatGPT entry enables `connectorCallbackPattern` by default.
+
+The project keeps the exact release source, its provenance manifest,
+`deploy.config.json` in the documented `SUPERVISOR_CONFIG` shape, and a private
+`.supervisor-project.json` receipt containing account selection, config digest
+and DNS IDs/content observed after successful deployment. It never saves the API
+token. Config and receipt use mode 0600; keep these and `.sst` state private and
+backed up. `updateCheck.repository` comes from the release manifest.
+
+Rerun the same release command with `--dir ./supervisor-project` (or run from
+that directory). It reuses source, hostname, admin, account, zone, IdP and stage
+without overwriting them. A matching local receipt allows the same deployment's
+exact DNS records on a re-run; setup also rechecks SST state and live domain
+ownership before planning. Changed/replaced records fail closed. If deployment
+succeeds but DNS readback or receipt saving fails, keep the same project and rerun
+with `--dir`. When its receipt has no records, setup reads the existing SST
+app/stage state using `sst state export --stage <stage>` and the live Worker
+Custom Domain by its state ID. It requires exactly one expected Worker script
+and domain in that app/stage, matching account, zone, hostname, service and
+production environment, plus the single proxied AAAA `100::` record generated
+for that domain. Pending operations, missing state, changed routing, additional
+DNS records or any ambiguity stop with the manual procedure below. The receipt
+is rebuilt atomically before planning another deployment. The same ownership
+check protects the initial post-deploy receipt. No DNS writes, markers, comments,
+tags, imports or ownership guesses are used.
+Changed private config requires deliberate manual operation; restore the matching
+receipt/config for automated re-runs. A new installer version never silently
+upgrades an existing source project: follow [manual upgrades](releases.md#upgrade).
+
+A development checkout without a manifest requires explicit
+`node bin/supervisor.mjs setup --repository example-owner/supervisor --tag v0.1.0`.
+Git-root package installs are not a supported distribution path.
+
+### Setup troubleshooting
+
+Missing domain, Zero Trust or R2 prerequisites stop setup before install and all
+SST commands, including recovery state export. For a missing domain, activate its
+parent Cloudflare zone in the selected account and use an unused subdomain. For
+Zero Trust failures, enroll the organization and check the token's Access:
+Organizations Read and Access: Identity Providers Read grants.
+
+For an R2 check failure (including HTTP 403, R2 not enabled, or `success:false`),
+check that R2 is activated in the selected Cloudflare account and that the token
+has **Workers R2 Storage Write (Edit)** permission scoped to that account. Activate
+R2 manually in Cloudflare if needed, correct the token scope, then rerun the same
+command (with `--dir` for an existing project). Setup never activates R2 or creates
+buckets during preflight; an empty bucket list needs no action. SST bootstraps its
+state bucket only after preflight passes.
+
+## Manual recovery after a partial deploy
+
+Use this only for a deployment you have independently verified as your own.
+An ownership error leaves DNS untouched and does not authorize adoption.
+
+1. Keep and privately back up the original project, `deploy.config.json`,
+   `.supervisor-project.json` and `.sst`. Check account, app, stage and zone against
+   your deployment records. Restore the matching receipt/config if damaged;
+   do not create a new empty project or edit record IDs to bypass preflight.
+2. In that original project, with the same scoped token in the process environment,
+   export `bunx --no-install sst state export --stage <stage>` into a private file
+   (use `umask 077`). Verify the `SupervisorScript` and `DashboardDomain` resources
+   belong to the exact app/stage and account. Compare the domain's hostname, zone,
+   service, environment and resource ID with Cloudflare's Worker Custom Domain
+   readback (`GET /accounts/<account>/workers/domains/<domain-id>`). Inspect the
+   exact hostname using `GET /zones/<zone>/dns_records?name=<hostname>` too.
+3. If the same deployment's remote state is intact, restore the original local
+   source/config/state access and rerun setup with `--dir`; automatic recovery
+   rebuilds the receipt once the two sources agree. Resolve read permission or
+   local disk failures and retry without broadening token scope blindly.
+4. If state is missing, operations are pending, routing differs or the DNS set is
+   unexpected, stop automated setup. Have the account owner reconcile the verified
+   original stack using SST's manual recovery tools, then review a manual
+   `sst diff --stage <stage>` before any explicitly authorized repair/deploy.
+   Keep that installation on the manual upgrade path if proof remains ambiguous.
+   Never delete, overwrite or import DNS records that cannot be proven yours.
+
+The installer does not rewrite state to manufacture ownership evidence. The
+[pinned SST state exporter](https://github.com/anomalyco/sst/blob/v4.17.1/cmd/sst/state.go)
+and [JSON plan format](https://github.com/anomalyco/sst/blob/v4.17.1/cmd/sst/diff.go)
+provide the state and operation metadata; the
+[Custom Domain read](https://developers.cloudflare.com/api/resources/workers/subresources/domains/methods/get/)
+independently confirms live routing. No extra token write permissions are needed.
+
+## Local development (advanced)
 
 Use Bun 1.4.3 and Node 22 or newer. From the repository root:
 
@@ -106,7 +266,7 @@ The projection is never a stored field and never grants write access.
 
 The resource graph is implemented and checked offline. An isolated test stage's
 [anonymous single-host results and pending signed-in checks](single-host.md#discovery-ownership-and-evidence)
-are recorded separately; minimal token permissions and real OAuth client flows
+are recorded separately; real token permission sufficiency and OAuth client flows
 remain unverified. Use an independent account with Workers, SQLite Durable
 Objects and R2 enabled, a delegated DNS zone in that account, and an enrolled Zero
 Trust team. Zone/team creation and external IdP setup are prerequisites outside
@@ -308,11 +468,12 @@ Scope account grants to the **new account only** and zone grants to the
 | --- | --- | --- |
 | Account | Workers Scripts Write (dashboard may say Edit), or Workers product Admin under the newer role model | New Worker creation/upload/read, SQLite DO binding/migration, secret binding, SST script migration reads and subdomain/preview controls. An existing-Worker editor cannot create a new Worker. |
 | Account | Access: Apps and Policies Write (Edit) | Policies/apps, Managed OAuth and AUD readback. |
-| Account | Access: Organizations Read | Proposed read-only preflight: discover the existing organization's `auth_domain`. |
-| Account | Access: Identity Providers Read | Proposed read-only preflight: list existing usable IdPs; existence does not prove login. |
-| Account | Workers R2 Storage Write (Edit) | SST home bucket bootstrap, state objects, locks and encryption metadata. |
+| Account | Access: Organizations Read | Read-only preflight: discover the existing organization's `auth_domain`. |
+| Account | Access: Identity Providers Read | Read-only preflight: list existing usable IdPs; existence does not prove login. |
+| Account | Workers R2 Storage Write (Edit) | Read-only R2 List Buckets preflight before install and all SST calls (domain and Zero Trust are checked too); later SST home bucket bootstrap, state objects, locks and encryption metadata. |
 | Zone | Workers Routes Write (Edit) | Worker custom domain(s). |
 | Zone | Zone Read | Selected-zone validation/provider resolution. |
+| Zone | DNS Read | Read-only `/zones/<zone>/dns_records` calls for preflight hostname conflicts and deployment/recovery receipt readback. |
 
 This list follows Cloudflare's
 [token permission definitions](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)
@@ -326,9 +487,7 @@ permission before claiming validation. Do not start with a broad Workers templat
 
 ## Manual provider and client steps
 
-The current graph consumes private config; an interactive installer and its
-read-only preflight are a proposal, not implemented automation. Before a later
-authorized deployment:
+The advanced manual path consumes private config. Before an authorized deployment:
 
 1. Activate the DNS zone on Cloudflare, including the registrar nameserver change
    if needed.
@@ -346,12 +505,12 @@ authorized deployment:
 7. Add the ChatGPT connector at `https://<host>/mcp` and approve consent. Verify a
    read and a revisioned sample write, then observe its dashboard update.
 
-Proposed preflight checks are read-only: exact active zone, free hostname, existing
-organization/team domain, usable IdP, token permission scope and SST home. They
-must fail before writes on missing prerequisites. A migration must instead
-recognize the existing resources owned by the same stack; a generic "hostname
-free" check is inappropriate there. API presence of an IdP cannot prove login.
-These checks and exact permission sufficiency remain separate-account work.
+Installer prerequisite checks are read-only. Zone and organization creation remain
+manual. A setup re-run recognizes exact DNS records in the same local project's
+receipt, or rebuilds an empty receipt using the strict SST state and Custom Domain
+proof above. Existing installations without that project use the manual flow. API
+presence of an IdP cannot prove login. Exact permission sufficiency remains
+separate-account verification work.
 
 ## Exact MCP callbacks
 
@@ -436,6 +595,6 @@ To enable update notices, merge `{"updateCheck":{"repository":"example-owner/sup
 into your private deployment config, using the repository you installed from.
 The value must match `^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$` exactly. Without it, the
 Worker makes no release requests and shows no notice; `updateCheck.enabled: false`
-also disables checks. The planned `supervisor setup` (issue #8) will fill the
+also disables checks. `supervisor setup` fills the
 repository from the installed release. See [release configuration and privacy](releases.md#update-check-and-privacy)
 for the derived URLs and optional HTTPS metadata URL override.

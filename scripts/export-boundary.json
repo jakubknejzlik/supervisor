@@ -424,6 +424,58 @@
     {
       "from": "scripts/build-info.d.mts",
       "to": "scripts/build-info.d.mts"
+    },
+    {
+      "from": "bin/supervisor.mjs",
+      "to": "bin/supervisor.mjs"
+    },
+    {
+      "from": "setup/index.mjs",
+      "to": "setup/index.mjs"
+    },
+    {
+      "from": "setup/manifest.mjs",
+      "to": "setup/manifest.mjs"
+    },
+    {
+      "from": "setup/preflight.mjs",
+      "to": "setup/preflight.mjs"
+    },
+    {
+      "from": "setup/project.mjs",
+      "to": "setup/project.mjs"
+    },
+    {
+      "from": "setup/prompt.mjs",
+      "to": "setup/prompt.mjs"
+    },
+    {
+      "from": "setup/runner.mjs",
+      "to": "setup/runner.mjs"
+    },
+    {
+      "from": "packages/core/src/repository.mjs",
+      "to": "packages/core/src/repository.mjs"
+    },
+    {
+      "from": "packages/core/src/repository.d.mts",
+      "to": "packages/core/src/repository.d.mts"
+    },
+    {
+      "from": "scripts/release-manifest.mjs",
+      "to": "scripts/release-manifest.mjs"
+    },
+    {
+      "from": "scripts/validate-setup.ts",
+      "to": "scripts/validate-setup.ts"
+    },
+    {
+      "from": "scripts/test/setup.test.mjs",
+      "to": "scripts/test/setup.test.mjs"
+    },
+    {
+      "from": "scripts/test-packaging.mjs",
+      "to": "scripts/test-packaging.mjs"
     }
   ]
 }

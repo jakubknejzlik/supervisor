@@ -25,3 +25,7 @@ playwright-report/
 test-results/
 *.tsbuildinfo
 deploy.config.json
+.supervisor-project.json
+.supervisor-project.*.pending
+release-manifest.json
+*.tgz

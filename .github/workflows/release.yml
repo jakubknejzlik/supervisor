@@ -70,6 +70,19 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: bun scripts/release-metadata.ts "$RELEASE_TAG" "$RUNNER_TEMP/latest.json"
+      - name: Build source distribution with release provenance
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          node scripts/release-manifest.mjs
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-package
+          path: ${{ runner.temp }}/supervisor-*.tgz
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: release-notes
@@ -94,6 +107,9 @@ jobs:
         if: needs.verify.outputs.kind == 'stable'
         with:
           name: release-metadata
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-package
       - name: Create release without deployment
         env:
           GH_TOKEN: ${{ github.token }}
@@ -102,7 +118,7 @@ jobs:
           RELEASE_KIND: ${{ needs.verify.outputs.kind }}
         run: |
           if [ "$RELEASE_KIND" = stable ]; then
-            gh release create "$RELEASE_TAG" latest.json --verify-tag --latest --title "$RELEASE_TAG" --notes-file release-notes.md
+            gh release create "$RELEASE_TAG" latest.json supervisor-*.tgz --verify-tag --latest --title "$RELEASE_TAG" --notes-file release-notes.md
           else
-            gh release create "$RELEASE_TAG" --verify-tag --prerelease --latest=false --title "$RELEASE_TAG" --notes-file release-notes.md
+            gh release create "$RELEASE_TAG" supervisor-*.tgz --verify-tag --prerelease --latest=false --title "$RELEASE_TAG" --notes-file release-notes.md
           fi
