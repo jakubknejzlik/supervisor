@@ -4,10 +4,61 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'nod
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { releaseKind, releaseMetadata } from '../release-metadata.ts';
+import { releaseKind, releaseMetadata, validateReleaseNotes } from '../release-metadata.ts';
 import { latestSchema } from '@supervisor/core/release';
 import { buildDefines } from '../build-info.mjs';
 import { build } from 'esbuild';
+
+it('requires substantive agent notes for stable releases, without borrowing the next section', () => {
+  const title = '# Supervisor v0.2.0\n';
+  for (const notes of ['', 'Changes', "## What's new for agents\n\n## Upgrade\nUpgrade first", "## What's new for agents\n<!-- TODO -->\n### Capability\n- "]) {
+    expect(() => validateReleaseNotes(title + notes, '0.2.0', 'v0.2.0')).toThrow("What's new for agents");
+  }
+  for (const notes of ["## What's new for agents\nOffer deadlines.", "## What's new for agents\r\nSet dueDate.\r\n## Upgrade\r\nNo migration."]) {
+    expect(() => validateReleaseNotes(title + notes, '0.2.0', 'v0.2.0')).not.toThrow();
+  }
+  // Already published notes are immutable; the new publication gate has no legacy bypass.
+  expect(() => validateReleaseNotes('# Supervisor v0.1.0\nOriginal notes.', '0.1.0', 'v0.1.0')).toThrow("What's new for agents");
+});
+
+it('requires the notes heading to match the package and tag for stable and preview releases', () => {
+  for (const version of ['0.2.0', '0.2.0-rc.1']) {
+    for (const heading of ['', '# Release', '# Supervisor v0.1.0', `<!-- # Supervisor v${version} -->`]) {
+      expect(() => validateReleaseNotes(heading + "\n## What's new for agents\nOffer deadlines.", version, `v${version}`)).toThrow('Release notes heading');
+    }
+    expect(() => validateReleaseNotes(`# Supervisor v${version}\r\n## What's new for agents\r\nOffer deadlines.`, version, `v${version}`)).not.toThrow();
+    expect(() => validateReleaseNotes(`# Supervisor v${version}`, version, 'v9.9.9')).toThrow('Release tag must equal');
+  }
+  expect(() => validateReleaseNotes('# Supervisor v0.2.0-rc.1\nExperimental only.', '0.2.0-rc.1', 'v0.2.0-rc.1')).not.toThrow();
+});
+
+it('notes CLI checks the supplied body, heading and tag before stable publication', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'release-notes-'));
+  try {
+    const notes = join(scratch, 'notes.md');
+    const version = JSON.parse(readFileSync('package.json')).version;
+    const tag = `v${version}`;
+    const run = (releaseTag = tag) => spawnSync('bun', ['scripts/release-metadata.ts', releaseTag, '--check-notes', notes], { encoding: 'utf8' });
+    writeFileSync(notes, `# Supervisor v${version}\nNo agent section.`);
+    const missing = run();
+    expect(missing.status === 0).toBe(releaseKind(version, tag) === 'prerelease');
+    if (releaseKind(version, tag) === 'stable') expect(missing.stderr).toContain("What's new for agents");
+    writeFileSync(notes, "# Supervisor v9.9.9\n## What's new for agents\nOffer deadlines.");
+    expect(run().stderr).toContain('Release notes heading');
+    expect(run().status).not.toBe(0);
+    writeFileSync(notes, `# Supervisor v${version}\n## What's new for agents\nOffer deadlines after upgrading.`);
+    expect(run().status).toBe(0);
+    expect(run('v9.9.9').stderr).toContain('Release tag must equal');
+    expect(run('v9.9.9').status).not.toBe(0);
+    // The default path also checks the repository's actual release body.
+    const checkedIn = spawnSync('bun', ['scripts/release-metadata.ts', tag, '--check-notes'], { encoding: 'utf8' });
+    let validationError;
+    try { validateReleaseNotes(readFileSync('docs/release-notes.md', 'utf8'), version, tag); }
+    catch (error) { validationError = error; }
+    expect(checkedIn.status === 0).toBe(!validationError);
+    if (validationError) expect(checkedIn.stderr).toContain(validationError.message);
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+});
 
 it('release metadata generator emits the complete stable schema from version and tag', () => {
   const value = releaseMetadata('0.1.0', 'v0.1.0', 'example-owner/supervisor', '2026-11-28T00:00:00Z');
@@ -69,6 +120,7 @@ it('release workflow audits all tag refs before publishing exactly the tagged no
   expect(verify).toContain('git cat-file -t HEAD:docs/release-notes.md');
   expect(verify).toContain('git show HEAD:docs/release-notes.md > "$RUNNER_TEMP/release-notes.md"');
   expect(verify).toContain('test -s "$RUNNER_TEMP/release-notes.md"');
+  expect(verify).toContain('bun scripts/release-metadata.ts "$RELEASE_TAG" --check-notes "$RUNNER_TEMP/release-notes.md"');
   expect(verify).not.toContain('continue-on-error');
   expect(publish).toContain('needs: verify');
   expect(publish).toContain('name: release-notes');

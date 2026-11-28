@@ -54,6 +54,7 @@ jobs:
           test "$(git cat-file -t HEAD:docs/release-notes.md)" = blob
           git show HEAD:docs/release-notes.md > "$RUNNER_TEMP/release-notes.md"
           test -s "$RUNNER_TEMP/release-notes.md"
+          bun scripts/release-metadata.ts "$RELEASE_TAG" --check-notes "$RUNNER_TEMP/release-notes.md"
           echo "kind=$(bun scripts/release-metadata.ts "$RELEASE_TAG" --classify)" >> "$GITHUB_OUTPUT"
       - run: bun run test
       - run: bun run typecheck

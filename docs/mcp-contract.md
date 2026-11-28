@@ -10,6 +10,15 @@ The streamable HTTP endpoint is `/mcp`. Tools are `list_records`, `get_record`,
 `upsert_record`, `check_record` and `get_audit`. There is no delete tool. Writes
 require `supervisor:write`; reads require `supervisor:read`.
 
+The MCP `initialize` response reports the connected instance's application build
+version in `serverInfo.version` (the SDK client exposes `getServerVersion()?.version`).
+This is `build.version` from the root package version at build time, not the store
+revision or the latest available release. No extra tool is needed. If a host hides
+initialization metadata, obtain it from the host before claiming a capability is
+deployed; an unknown or nonstable version cannot establish stable availability.
+The [public Supervisor skill](../skills/supervisor/SKILL.md) defines the agent
+workflow for comparing this version with GitHub Releases.
+
 A new record requires `expectedRev: 0`; subsequent writes require the current
 revision. A conflict returns `rev_conflict` and `currentRev` without mutation or
 audit. `upsert_record` shallow-merges the patch and cannot set `checkedAt` or

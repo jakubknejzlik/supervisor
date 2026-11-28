@@ -4,6 +4,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { fixture, actor } from './fixture.mjs';
 import { runtime } from './runtime.mjs';
+import { readFileSync } from 'node:fs';
 
 let keys, mf, base, token, client, otherKey;
 beforeAll(async () => {
@@ -29,6 +30,10 @@ async function create(id, patch = {}) {
 async function audit(id) { return (await tool('get_audit', { recordId: id })).value; }
 
 describe('SQLite DO via real MCP SDK', () => {
+  it('reports the connected application build version through MCP initialization', () => {
+    expect(client.getServerVersion()).toEqual({ name: 'supervisor-live', version: JSON.parse(readFileSync('package.json')).version });
+  });
+
   it('sets, updates, preserves and clears due dates through MCP with durable readback', async () => {
     const id = 'synthetic:due-date';
     const original = await create(id, { name: 'Task', dueDate: '2026-03-10' });

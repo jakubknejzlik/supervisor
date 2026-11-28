@@ -156,6 +156,7 @@
     "setup/project.mjs",
     "setup/prompt.mjs",
     "setup/runner.mjs",
+    "skills/supervisor/SKILL.md",
     "sst.config.ts",
     "tsconfig.dashboard.json",
     "tsconfig.infra.json",

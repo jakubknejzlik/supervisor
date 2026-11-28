@@ -14,6 +14,19 @@ snapshots, independently of application build version and Git commit.
    process in [export.md](export.md), including the exact main commit's checks.
    The notes file must be a nonempty regular text blob at that commit; changing
    notes for a later release does not change notes in an earlier tagged tree.
+   Each stable release must include a non-empty `## What's new for agents` section
+   explaining agent changes, a concrete user offer, workflow changes and upgrade
+   prerequisites (or explicitly that none apply). The release workflow validates
+   the exact extracted notes with `release-metadata.ts --check-notes` before
+   publication, and requires a `# Supervisor vX.Y.Z` heading matching both the
+   package version and tag. Prereleases must also have a matching heading but
+   may omit the agent section because the stable agent
+   announcement workflow ignores previews; they still require audited notes.
+   This is a publication gate, not a migration of historical releases. The already
+   published v0.1.0 tag and body remain unchanged and are not revalidated by normal
+   CI. Running the new check on its unchanged notes fails for the missing section;
+   there is no legacy-version bypass. The next release-prep change must bump the
+   version and provide matching notes with the agent section before publication.
 2. Create exactly one `vX.Y.Z` tag on that audited main commit. Before pushing,
    run the all-ref generic scan and the trusted local protected, policy-based scan
    with this exact tag present, using the commands in [export.md](export.md).
@@ -48,6 +61,11 @@ the root version to an explicit prerelease such as `0.2.0-rc.1` and tag that exa
 version. The workflow marks it as a prerelease and emits no stable metadata asset;
 GitHub's `releases/latest` endpoint ignores prereleases. Build suffixes are rejected.
 The shared schema and decision policy live in `packages/core/src/release.ts`. Dependency-free helpers (version parsing, URL and repository validation) live in `packages/core/src/release-shared.ts`; the dashboard imports only that module so Zod stays out of the browser bundle.
+
+Agents use the [public Supervisor skill](../skills/supervisor/SKILL.md) to read
+the exact release notes and compare stable availability with the connected
+instance's MCP `initialize.serverInfo.version`. The dashboard update endpoint is
+only a newer-version notice: no notice does not establish the latest release.
 
 The workflow generates `release-manifest.json` from `GITHUB_REPOSITORY`,
 `RELEASE_TAG` and `GITHUB_SHA`, validates it against the root version, then runs

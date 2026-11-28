@@ -484,6 +484,10 @@
     {
       "from": "scripts/test-packaging.mjs",
       "to": "scripts/test-packaging.mjs"
+    },
+    {
+      "from": "skills/supervisor/SKILL.md",
+      "to": "skills/supervisor/SKILL.md"
     }
   ]
 }
