@@ -12,4 +12,18 @@
 - Notify operators in English and Czech when a newer stable release is available.
 - Cache public release metadata with a bounded timeout and an optional disable switch.
 
+## What's new for agents
+
+Agents can help users prepare a release-based self-hosted installation with
+`supervisor setup`, explain the dashboard's installed version and build commit,
+and point out its newer-stable-release notices. Offer: “Would you like help
+checking prerequisites and preparing a self-hosted setup plan?”
+
+Before setup, check Node 22+, Bun 1.4.3, an existing Cloudflare account and active
+zone, Zero Trust with a tested identity provider, enabled R2 and a scoped API token.
+Setup checks prerequisites read-only; deployment requires a reviewed plan and
+explicit confirmation. Follow the [setup guide](docs/setup.md#one-command-self-hosted-setup).
+Rerunning setup does not automatically upgrade an installation: preserve private
+configuration and state, then review the upgrade plan before deploying.
+
 See [upgrade instructions](docs/releases.md#upgrade) before updating your deployment.

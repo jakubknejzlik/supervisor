@@ -59,7 +59,10 @@ release or a changed instance version:
    and the release is neither draft nor prerelease. Read its **What's new for
    agents** section and upgrade prerequisites. Do not use the current branch's
    notes, the `/releases/latest` page as a user link, or an arbitrary `notesUrl`
-   from remote metadata. If notes cannot be read, say so and defer the capability
+   from remote metadata. For a historical release whose published body lacks the
+   agent section, derive the offer from that exact body and its linked setup and
+   upgrade docs at the same tag; introduce only capabilities those sources confirm.
+   If notes cannot be read, say so and defer the capability
    introduction until they can be read.
 5. Let `X` be the latest stable version. Compare it with the reported deployed
    version numerically by major, minor, then patch, not lexicographically. Accept

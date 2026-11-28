@@ -81,6 +81,8 @@ it disappears, selection resets to All.
 
 ## Task due date
 
+These are changes on main, not yet in a stable release.
+
 `upsert_record.patch.dueDate` accepts an optional real calendar date in strict
 `YYYY-MM-DD` format. Impossible dates, datetimes and other formats are rejected.
 `null` clears the deadline by storing `dueDate: null`, like `category: null`;

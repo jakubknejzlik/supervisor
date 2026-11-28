@@ -52,11 +52,8 @@ it('notes CLI checks the supplied body, heading and tag before stable publicatio
     expect(run('v9.9.9').status).not.toBe(0);
     // The default path also checks the repository's actual release body.
     const checkedIn = spawnSync('bun', ['scripts/release-metadata.ts', tag, '--check-notes'], { encoding: 'utf8' });
-    let validationError;
-    try { validateReleaseNotes(readFileSync('docs/release-notes.md', 'utf8'), version, tag); }
-    catch (error) { validationError = error; }
-    expect(checkedIn.status === 0).toBe(!validationError);
-    if (validationError) expect(checkedIn.stderr).toContain(validationError.message);
+    expect(checkedIn.stderr).toBe('');
+    expect(checkedIn.status).toBe(0);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 });
 
