@@ -120,39 +120,49 @@ from HEAD, on another branch, and from a tag-only commit. Additional tests plant
 synthetic denylist markers in historical content, another branch, an annotated tag,
 commit metadata and a ref name. No real secret is used.
 
-## Future repository CI and trusted review
+## Public CI and local protected audit
 
 The exported checks workflow runs on every push (including tags) and PR. It quietly
 initializes/fetches/checks out the exact candidate, suppressing both
 Git output streams (including failure diagnostics) before scanning. It fetches all
 branches/tags with full history and retains the exact candidate. Frozen root
 install/test/typecheck/build/bundle checks, dev smoke, E2E, the fixture failures and
-a generic all-ref scan run without the private policy. The source repository's
-integration CI remains separate; export-only workflows are inert here as templates.
+a generic all-ref scan run without the private policy in **Export checks**. Generic
+findings fail CI; a green generic precheck does not certify the protected boundary.
 
-Before accepting changes, configure the new repository with a protected
-`boundary-review` environment whose required reviewers approve only the reviewed
-default-branch workflow, and an environment secret `BOUNDARY_POLICY` containing the
-custodian policy. Require both `precheck` and the **public-boundary** commit status
-in branch protection. The boundary workflow automatically follows every checks run through
-`workflow_run`, using the trusted default-branch workflow and the triggering run's
-exact head SHA (including fork PRs). Environment reviewers approve that trusted
-scan before accepting a candidate. An owner can also run workflow_dispatch
-**from the trusted default branch**, supplying an exact candidate SHA, to repeat
-the scan before a later visibility review. The trusted job checks out default-branch
-scanner/config/manifest code separately, fetches all candidate refs and scans the
-candidate as data. It never installs or executes candidate code with the policy.
-It posts pending then success/failure for that exact candidate SHA. A missing policy
-fails the complete check; generic PR checks cannot satisfy it. Review workflow and
-manifest changes on the trusted branch before using them for a candidate scan.
+The protected policy normally stays local, outside Git. **Export boundary** follows
+Export checks using the trusted default-branch workflow. With `BOUNDARY_POLICY`
+unset or empty, it emits a log notice and step summary: **Protected scan NOT RUN
+(local audit)**. It creates neither a `public-boundary` commit status nor a protected
+evidence artifact. A green workflow in this state means only that the notice was
+recorded; no protected scan passed. Do not require `public-boundary` in branch
+protection when using local-only audits; require the generic `precheck` instead.
 
-This two-workflow setup keeps untrusted PR code away from protected values.
-The trusted job does not download or execute artifacts from the triggering run. Protect
-the environment and default branch before storing the policy; a candidate-controlled
-workflow must never receive environment approval. Repeat the complete scan with a
-fresh recorded ref manifest immediately before any future visibility decision:
-a successful scan is a statement about those refs at that time, not future refs.
-CI configuration/branch protection and real account validation remain owner steps.
+Run both protected commands locally from the reviewed checkout against the **exact
+candidate commit or release tag**, with that tag present for release audits:
+
+```sh
+SOURCE_REF='exact-reviewed-commit-or-release-tag'
+POLICY='/absolute/protected/policy-outside-the-repository.json'
+SCRATCH='/absolute/scratch/directory'
+git checkout --detach "$SOURCE_REF"
+SOURCE_SHA=$(git rev-parse --verify 'HEAD^{commit}')
+node scripts/scan-public-history.mjs --all-refs --policy "$POLICY" --scratch "$SCRATCH" --report "$SCRATCH/protected-history.json"
+bun scripts/clean-export.ts --commit "$SOURCE_SHA" --policy "$POLICY" --output "$SCRATCH"
+```
+
+Require both local protected results and generic CI for the same candidate before
+publication. Retain the source SHA, exported tree and redacted ref evidence; a
+changed candidate or tag requires a fresh audit. Never upload the policy or its contents.
+
+If protected CI is explicitly configured, protect the `boundary-review` environment
+and default branch before storing `BOUNDARY_POLICY`. Only reviewed default-branch
+tools scan candidate data; candidate code and triggering artifacts are never executed
+with the policy. A nonempty policy runs the protected all-ref scan, posts pending
+then success/failure on the exact candidate SHA, and uploads only the redacted scan
+report. Malformed/unreadable policies and real findings fail closed. Only a completed,
+successful scan can set `public-boundary` to success; generic checks cannot satisfy it.
+Review workflow and manifest changes on the trusted branch before using them.
 
 ## Owner commands: publish the clean export
 
@@ -178,8 +188,8 @@ git remote add origin "https://github.com/$NEW_OWNER/$NEW_REPO.git"
 git push --set-upstream origin main
 ```
 
-After the push, install the protected CI policy and required checks as above,
-fetch all remote refs and rerun both scans on the pushed `main`. Only then may
+After the push, configure the required checks as above, fetch all remote refs and
+rerun the generic and local protected scans on the pushed `main`. Only then may
 the owner change visibility of this same repository to public:
 
 ```sh

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { afterAll, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, copyFileSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, copyFileSync, symlinkSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { boundary, inspectText, loadPolicy, scanBoundary, validateBoundary } from '../boundary-lib.mjs';
 
@@ -53,25 +53,100 @@ it('fails closed on missing/incomplete policy, missing scanner and shallow histo
   expect(noScanner.status).not.toBe(0);
 });
 
-it.each(['history', 'branch', 'tag'])('gitleaks rejects a synthetic secret reachable only through %s', mode => {
-  const repo = fixture(`secret-${mode}`);
-  if (mode !== 'history') git(repo, 'checkout', '-qb', 'side');
-  // This exact synthetic value is allowed only at its reviewed fixture path.
-  copyFileSync('scripts/test/fixtures/synthetic-secret.txt', join(repo, 'README.md'));
-  commit(repo, 'Synthetic planted fixture');
-  if (mode === 'history') {
-    writeFileSync(join(repo, 'README.md'), 'Clean current content\n'); commit(repo, 'Remove fixture');
-  } else {
-    if (mode === 'tag') git(repo, '-c', 'tag.gpgsign=false', 'tag', '-a', 'synthetic-tag', '-m', 'Retained fixture');
-    git(repo, 'checkout', '-q', 'main');
-    if (mode === 'tag') git(repo, 'branch', '-D', 'side');
+it.each(['generic', 'complete'].flatMap(scanMode => ['history', 'branch', 'tag'].map(mode => ({ scanMode, mode }))))(
+  '$scanMode scan rejects a synthetic secret reachable only through $mode', ({ scanMode, mode }) => {
+    const repo = fixture(`secret-${scanMode}-${mode}`);
+    if (mode !== 'history') git(repo, 'checkout', '-qb', 'side');
+    // This exact synthetic value is allowed only at its reviewed fixture path.
+    copyFileSync('scripts/test/fixtures/synthetic-secret.txt', join(repo, 'README.md'));
+    commit(repo, 'Synthetic planted fixture');
+    if (mode === 'history') {
+      writeFileSync(join(repo, 'README.md'), 'Clean current content\n'); commit(repo, 'Remove fixture');
+    } else {
+      if (mode === 'tag') git(repo, '-c', 'tag.gpgsign=false', 'tag', '-a', 'synthetic-tag', '-m', 'Retained fixture');
+      git(repo, 'checkout', '-q', 'main');
+      if (mode === 'tag') git(repo, 'branch', '-D', 'side');
+    }
+    const result = spawnSync(process.execPath, ['scripts/scan-public-history.mjs', '--repo', repo,
+      '--all-refs', ...(scanMode === 'generic' ? ['--generic'] : ['--policy', policy]), '--scratch', scratch], { env, encoding: 'utf8' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Gitleaks git failed');
+    expect(result.stdout + result.stderr).not.toContain(readFileSync('scripts/test/fixtures/synthetic-secret.txt', 'utf8').trim());
+    console.log(`synthetic-${mode}: ${scanMode} boundary exit ${result.status} (gitleaks history rejection)`);
+  },
+);
+
+const boundaryWorkflow = readFileSync('.github/workflows/boundary.yml', 'utf8');
+const protectedSteps = boundaryWorkflow.split(/^      - /m).slice(1);
+const protectedStep = name => protectedSteps.find(step => step.startsWith(`name: ${name}\n`));
+function workflowBlock(step, key) {
+  const indent = key === 'script' ? 12 : 10;
+  const inline = new RegExp(`^ {${indent - 2}}${key}: (?!\\|)(.+)$`, 'm').exec(step);
+  if (inline) return inline[1];
+  return new RegExp(`^ {${indent - 2}}${key}: \\|\\n((?: {${indent}}.*\\n|\\n)*)`, 'm').exec(step)[1]
+    .split('\n').map(line => line.slice(indent)).join('\n');
+}
+it('keeps the exported workflow identical and guards every protected action on policy availability', () => {
+  expect(readFileSync('scripts/export-templates/boundary.yml', 'utf8')).toBe(boundaryWorkflow);
+  for (const step of protectedSteps.slice(1)) {
+    const condition = /        if: (.+)/.exec(step)[1];
+    expect(condition).toBe(`${step.includes('always()') ? 'always() && ' : ''}steps.policy.outputs.configured == 'true'`);
   }
-  const result = spawnSync(process.execPath, ['scripts/scan-public-history.mjs', '--repo', repo,
-    '--policy', policy, '--scratch', scratch], { env, encoding: 'utf8' });
-  expect(result.status).toBe(1);
-  expect(result.stderr).toContain('Gitleaks git failed');
-  console.log(`synthetic-${mode}: complete boundary exit ${result.status} (gitleaks history rejection)`);
+  expect(boundaryWorkflow).not.toContain('continue-on-error');
+  expect(protectedStep('Record exact-candidate result')).toContain('RESULT: ${{ steps.protected_scan.outcome }}');
 });
+
+it.each(['unset', 'empty', 'valid', 'malformed', 'whitespace', 'incomplete', 'finding'])(
+  'protected workflow handles %s policy without leaking values or inventing a pass', async kind => {
+    const cwd = join(scratch, `protected-workflow-${kind}`); mkdirSync(cwd);
+    const temp = join(cwd, 'temp'); mkdirSync(temp);
+    const outputs = join(temp, 'outputs'); const summary = join(temp, 'summary');
+    const input = { empty: '', valid: readFileSync(policy, 'utf8'), malformed: '{synthetic-invalid-policy',
+      whitespace: ' ', incomplete: '{}', finding: readFileSync(policy, 'utf8') }[kind];
+    const workflowEnv = { ...env, RUNNER_TEMP: temp, GITHUB_OUTPUT: outputs, GITHUB_STEP_SUMMARY: summary };
+    if (input !== undefined) workflowEnv.BOUNDARY_POLICY = input;
+    const run = name => spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c',
+      workflowBlock(protectedStep(name), 'run')], { cwd, env: workflowEnv, encoding: 'utf8' });
+    const availability = run('Check protected policy availability');
+    expect(availability.status).toBe(0);
+    const configured = kind !== 'unset' && kind !== 'empty';
+    expect(readFileSync(outputs, 'utf8')).toBe(`configured=${configured}\n`);
+    if (!configured) {
+      expect(availability.stdout).toContain('::notice::Protected scan not run (local audit)');
+      expect(readFileSync(summary, 'utf8')).toContain('NOT RUN (local audit)');
+      expect(availability.stdout + readFileSync(summary, 'utf8')).not.toMatch(/PASS|success/);
+      expect(existsSync(join(temp, 'policy.json'))).toBe(false);
+      expect(existsSync(join(temp, 'complete.json'))).toBe(false);
+      return;
+    }
+    const candidate = fixture(`protected-candidate-${kind}`);
+    if (kind === 'finding') { writeFileSync(join(candidate, 'README.md'), literals.A[0]); commit(candidate, 'Synthetic finding'); }
+    symlinkSync(candidate, join(cwd, 'candidate'));
+    symlinkSync(resolve('.'), join(cwd, 'trusted'));
+    const result = run('Complete protected all-ref scan');
+    const passed = kind === 'valid';
+    expect(result.status).toBe(passed ? 0 : 1);
+    if (!passed) expect(result.stderr).toContain(kind === 'finding' ? 'Boundary failed' :
+      kind === 'incomplete' ? 'Protected policy incomplete' : 'Protected policy unreadable');
+    const statuses = []; let resultSummary = '';
+    const core = { summary: { addRaw(value) { resultSummary += value; return this; }, async write() {} } };
+    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+    await new AsyncFunction('github', 'context', 'core', 'process', workflowBlock(protectedStep('Record exact-candidate result'), 'script'))(
+      { rest: { repos: { createCommitStatus: async status => statuses.push(status) } } },
+      { repo: { owner: 'example-owner', repo: 'example-repo' }, serverUrl: 'https://github.com', runId: 1 }, core,
+      { env: { SCAN_SHA: git(candidate, 'rev-parse', 'HEAD'), RESULT: passed ? 'success' : 'failure' } },
+    );
+    expect(statuses).toMatchObject([{ state: passed ? 'success' : 'failure', context: 'public-boundary' }]);
+    expect(resultSummary.includes('PASS')).toBe(passed);
+    const publicOutput = availability.stdout + availability.stderr + result.stdout + result.stderr + resultSummary +
+      (existsSync(join(temp, 'complete.json')) ? readFileSync(join(temp, 'complete.json'), 'utf8') : '');
+    for (const literal of Object.values(literals).flat()) expect(publicOutput).not.toContain(literal);
+    if (!passed) expect(publicOutput).not.toContain('PASS');
+    expect(run('Remove protected input').status).toBe(0);
+    expect(existsSync(join(temp, 'policy.json'))).toBe(false);
+    console.log(`protected-workflow-${kind}: scan exit ${result.status}, status ${statuses[0].state}`);
+  },
+);
 
 it.each(['history', 'branch', 'tag-metadata', 'commit-metadata', 'ref', 'path'])('exact policy rejects %s markers', mode => {
   const repo = fixture(`marker-${mode}`);
