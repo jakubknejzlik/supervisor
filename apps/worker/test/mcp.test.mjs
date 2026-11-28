@@ -30,6 +30,28 @@ async function create(id, patch = {}) {
 async function audit(id) { return (await tool('get_audit', { recordId: id })).value; }
 
 describe('SQLite DO via real MCP SDK', () => {
+  it('keeps stored null and numeric names in raw MCP get/list after dashboard and relationship projection', async () => {
+    const prefix = 'synthetic:raw-name-';
+    const original = [];
+    for (const [suffix, value] of [['null', null], ['number', 42]]) {
+      original.push(await create(prefix + suffix, { name: value, state: value }));
+    }
+    expect((await tool('add_task_relationship', { type: 'relates_to', fromTaskId: original[0].id, toTaskId: original[1].id })).failed).toBe(false);
+    const snapshot = await mf.dispatchFetch(new URL('/api/data.json', base), { headers: { 'Cf-Access-Jwt-Assertion': token } }).then(r => r.json());
+    for (const record of original) {
+      const other = original.find(r => r.id !== record.id);
+      expect(snapshot.records.find(r => r.id === record.id)).toMatchObject({ name: record.id, state: 'verification' });
+      expect((await tool('list_task_relationships', { taskId: record.id })).value).toEqual([
+        { type: 'relates_to', perspective: 'relates_to', otherTask: { id: other.id, name: other.id, state: 'verification' } },
+      ]);
+      expect((await tool('get_record', { id: record.id })).value).toEqual(record);
+    }
+    const listed = (await tool('list_records', { prefix })).value;
+    expect(listed).toEqual(original);
+    expect(listed.map(r => r.data.name)).toEqual([null, 42]);
+    expect(listed.map(r => r.data.state)).toEqual([null, 42]);
+  });
+
   it('reports the connected application build version through MCP initialization', () => {
     expect(client.getServerVersion()).toEqual({ name: 'supervisor-live', version: JSON.parse(readFileSync('package.json')).version });
   });
@@ -229,18 +251,42 @@ describe('SQLite DO via real MCP SDK', () => {
       for (const [name, extra] of [['upsert_record', { patch: {} }], ['check_record', { result: 'x', source: 'manual' }]]) {
         expect((await tool(name, { id: 'synthetic:reader', expectedRev: 0, ...extra }, reader)).value.error).toBe('insufficient_scope');
       }
+      await create('synthetic:reader-endpoint');
+      expect((await tool('list_task_relationships', { taskId: 'synthetic:reader-endpoint' }, reader)).value).toEqual([]);
+      for (const name of ['add_task_relationship', 'remove_task_relationship']) {
+        expect((await tool(name, { type: 'blocks', fromTaskId: 'synthetic:reader-endpoint', toTaskId: 'synthetic:reader' }, reader)).value.error).toBe('insufficient_scope');
+      }
       expect(await audit('synthetic:reader')).toEqual([]);
     } finally { await reader.close(); }
   });
-  it('discovers JSON Schemas and annotations for all five tools; no delete', async () => {
+  it('discovers strict JSON Schemas and annotations for all eight tools; no record delete', async () => {
     const { tools } = await client.listTools();
-    expect(tools.map(t => t.name).sort()).toEqual(['check_record', 'get_audit', 'get_record', 'list_records', 'upsert_record']);
+    expect(tools.map(t => t.name).sort()).toEqual(['add_task_relationship', 'check_record', 'get_audit', 'get_record', 'list_records', 'list_task_relationships', 'remove_task_relationship', 'upsert_record']);
     for (const t of tools) {
-      const write = ['upsert_record', 'check_record'].includes(t.name);
-      expect(t.annotations).toMatchObject({ readOnlyHint: !write, destructiveHint: false, idempotentHint: !write, openWorldHint: false });
+      const relationshipWrite = ['add_task_relationship', 'remove_task_relationship'].includes(t.name);
+      const recordWrite = ['upsert_record', 'check_record'].includes(t.name);
+      const write = recordWrite || relationshipWrite;
+      expect(t.annotations).toMatchObject({ readOnlyHint: !write, destructiveHint: false, idempotentHint: !recordWrite, openWorldHint: false });
       expect(t.inputSchema.type).toBe('object');
-      if (write) expect(t.inputSchema.required).toContain('expectedRev');
+      expect(t.inputSchema.additionalProperties).toBe(false);
+      if (recordWrite) expect(t.inputSchema.required).toContain('expectedRev');
+      if (relationshipWrite) {
+        expect(t.inputSchema.required).toEqual(['type', 'fromTaskId', 'toTaskId']);
+        expect(t.inputSchema.properties.type.enum).toEqual(['relates_to', 'blocks']);
+      }
     }
+  });
+  it('write-only identity can mutate relationships but cannot list them', async () => {
+    const instance = await runtime(keys.jwks, { permissions: ['supervisor:write'] });
+    const c = new Client({ name: 'writer', version: '1' });
+    try {
+      await c.connect(new StreamableHTTPClientTransport(new URL('/mcp', await instance.ready), { requestInit: { headers: { 'Cf-Access-Jwt-Assertion': token } } }));
+      for (const id of ['synthetic:writer-a', 'synthetic:writer-b']) expect((await tool('upsert_record', { id, expectedRev: 0, patch: {} }, c)).failed).toBe(false);
+      const args = { type: 'blocks', fromTaskId: 'synthetic:writer-a', toTaskId: 'synthetic:writer-b' };
+      expect((await tool('add_task_relationship', args, c)).value.created).toBe(true);
+      expect((await tool('list_task_relationships', { taskId: args.fromTaskId }, c)).value.error).toBe('insufficient_scope');
+      expect((await tool('remove_task_relationship', args, c)).value).toEqual({ removed: true });
+    } finally { await c.close(); await instance.dispose(); }
   });
   it('literal prefix + limit filtering and dashboard data show synthetic rows live', async () => {
     await create('synthetic:percent%'); await create('synthetic:percent-other');

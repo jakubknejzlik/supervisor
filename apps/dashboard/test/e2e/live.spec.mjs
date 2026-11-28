@@ -20,6 +20,45 @@ test.beforeAll(async () => {
   for (let i = 0; i < 35; i++) await client.callTool({ name: 'upsert_record', arguments: { id: `sample:browser-${i}`, expectedRev: 0, patch: { name: `Browser ${String(i).padStart(2, '0')}`, status: 'Before update', agent: 'Agent A', state: 'running', stateLabel: 'Rozpracováno' } } });
 });
 test.afterAll(async () => { await client?.close(); await mf?.dispose(); });
+test('legacy names render ID fallbacks in sorted rows and task details', async ({ browser }) => {
+  const category = 'Legacy projection';
+  const fixtures = [
+    ['null', { name: null, state: null }],
+    ['number', { name: 42, state: 17 }],
+    ['missing', {}],
+    ['empty', { name: '', state: '' }],
+    ['normal', { name: 'Alpha normal', state: 'review' }],
+  ];
+  for (const [suffix, data] of fixtures) {
+    const result = await client.callTool({ name: 'upsert_record', arguments: { id: `legacy-projection:${suffix}`, expectedRev: 0, patch: { ...data, category } } });
+    expect(result.isError).not.toBe(true);
+  }
+  await withDashboard(browser, async page => {
+    const errors = []; page.on('pageerror', error => errors.push(error.message));
+    await page.goto(new URL('/?category=Legacy+projection&sort=name', base).href);
+    const titles = ['Alpha normal', 'legacy-projection:empty', 'legacy-projection:missing', 'legacy-projection:null', 'legacy-projection:number'];
+    await expect(page.locator('#rows .record-title-button')).toHaveText(titles);
+    for (const [locale, review, verification] of [['en', 'Review', 'Verification'], ['cs', 'Ke kontrole', 'K ověření']]) {
+      await page.locator('#locale').selectOption(locale);
+      for (const sort of ['checked-asc', 'checked-desc', 'due-asc', 'name']) {
+        await page.locator('#sort').selectOption(sort);
+        await expect(page.locator('#rows .record-title-button')).toHaveText(titles);
+      }
+      for (const [suffix] of fixtures) {
+        const title = suffix === 'normal' ? 'Alpha normal' : `legacy-projection:${suffix}`;
+        const row = page.locator(`[data-record-id="legacy-projection:${suffix}"]`);
+        await expect(row.locator('.status-cell')).toHaveText(suffix === 'normal' ? review : verification);
+        await row.getByRole('button', { name: title, exact: true }).click();
+        await expect(page.getByRole('dialog').getByRole('heading', { name: title, exact: true })).toBeVisible();
+        await page.keyboard.press('Escape');
+      }
+    }
+    await page.reload();
+    await expect(page.locator('#rows .record-title-button')).toHaveText(titles);
+    expect(errors).toEqual([]);
+  });
+});
+
 test('two pages: MCP write pushes without reload, preserving filters, open modal and scroll', async ({ browser }) => {
   const project = test.info().project.use;
   const authContext = await browser.newContext({ ...project, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion } });

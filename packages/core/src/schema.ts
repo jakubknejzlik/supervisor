@@ -20,8 +20,12 @@ const linkLabel = z.string().min(1).max(200).regex(CATEGORY_CHARACTERS).refine(v
 const linkItem = z.object({ label: linkLabel, url: z.string().url() }).catchall(z.unknown()).refine(usableLink, 'Expected an HTTPS URL without credentials');
 export const linkGroups = z.record(linkName, z.array(linkItem));
 // Other record fields remain extensible; known fields are validated on writes.
-export const recordPatch = z.object({ links: linkGroups.optional(), category: category.nullable().optional(), dueDate: z.string().refine(value => parseDueDate(value) !== null, 'Expected a real calendar date in YYYY-MM-DD format').nullable().optional(), requestedFrom: requestedFrom.optional(), waitingOnYou: z.never().optional() }).catchall(z.unknown());
+export const recordPatch = z.object({ links: linkGroups.optional(), category: category.nullable().optional(), dueDate: z.string().refine(value => parseDueDate(value) !== null, 'Expected a real calendar date in YYYY-MM-DD format').nullable().optional(), requestedFrom: requestedFrom.optional(), waitingOnYou: z.never().optional(), relationships: z.never().optional() }).catchall(z.unknown());
+const relationship = z.object({ type: z.enum(['relates_to', 'blocks']), fromTaskId: id, toTaskId: id }).strict();
 export const schemas = {
+  list_task_relationships: z.object({ taskId: id }).strict(),
+  add_task_relationship: relationship,
+  remove_task_relationship: relationship,
   list_records: z.object({ prefix: z.string().max(200).optional(), category: category.optional(), limit }).strict(),
   get_record: z.object({ id }).strict(),
   upsert_record: z.object({ id, expectedRev, patch: recordPatch }).strict(),
@@ -37,8 +41,18 @@ export const schemas = {
 export type Tool = keyof typeof schemas;
 export type Capability = 'supervisor:read' | 'supervisor:write';
 export type Identity = { issuer: string; sub: string; email: string; clientId: string | null; capabilities: Capability[] };
-export const isWrite = (tool: Tool) => tool === 'upsert_record' || tool === 'check_record';
+export const isWrite = (tool: Tool) => tool === 'upsert_record' || tool === 'check_record' || tool === 'add_task_relationship' || tool === 'remove_task_relationship';
 export class StoreError extends Error {
   constructor(public code: string, public currentRev?: number) { super(code); }
 }
 export type RecordValue = { id: string; data: Record<string, unknown>; rev: number; checkedAt: string | null; updatedAt: string };
+// Display defaults only; never rewrite the stored data returned by MCP.
+export function taskSummary(record: Pick<RecordValue, 'id' | 'data'>) {
+  const { name, state } = record.data;
+  return {
+    id: record.id,
+    name: typeof name === 'string' && name.length > 0 ? name : record.id,
+    state: typeof state === 'string' && state.length > 0 ? state : 'verification',
+  };
+}
+export type RelationshipView = { type: 'relates_to' | 'blocks'; perspective: 'relates_to' | 'blocks' | 'is_blocked_by'; otherTask: ReturnType<typeof taskSummary> };

@@ -7,7 +7,8 @@ uses the same authentication boundary. The production entrypoint never reads tes
 JWKS or accepts local synthetic assertions.
 
 The streamable HTTP endpoint is `/mcp`. Tools are `list_records`, `get_record`,
-`upsert_record`, `check_record` and `get_audit`. There is no delete tool. Writes
+`upsert_record`, `check_record`, `get_audit`, `list_task_relationships`,
+`add_task_relationship` and `remove_task_relationship`. There is no record delete tool. Writes
 require `supervisor:write`; reads require `supervisor:read`.
 
 The MCP `initialize` response reports the connected instance's application build
@@ -149,3 +150,79 @@ Example patch with an existing group and custom groups/evidence:
   }
 }
 ```
+
+## Typed task relationships
+
+These backend tools are additive changes on main, not yet in a stable release.
+All inputs are strict objects: unknown keys, empty/overlong IDs and invalid types
+are rejected. IDs use the same 1–200 character rule as record tools.
+
+- `list_task_relationships {taskId}` requires `supervisor:read` and returns all
+  relationships of an existing task without pagination.
+- `add_task_relationship {type, fromTaskId, toTaskId}` requires `supervisor:write`
+  and returns `{created, relationship: {type, fromTaskId, toTaskId}}`.
+- `remove_task_relationship {type, fromTaskId, toTaskId}` requires
+  `supervisor:write` and returns `{removed}`.
+
+`type` is `relates_to` (symmetric) or `blocks` (directed). Symmetric endpoints
+are stored and returned in SQLite BINARY order (UTF-8 byte order); either input
+order addresses the same edge. `blocks` from A to B and from B to A are distinct.
+Both endpoints must exist; a missing endpoint returns `record_not_found` and a
+self-link returns `self_relationship`. Invalid input returns an MCP validation
+error (`invalid_arguments` at the store RPC boundary). Validation and mutation
+run in one synchronous transaction. Failures leave storage, audit, version and
+WebSocket messages unchanged.
+
+Example add (both `sample:a` and `sample:b` already exist):
+
+```json
+{"type":"blocks","fromTaskId":"sample:a","toTaskId":"sample:b"}
+```
+
+```json
+{"created":true,"relationship":{"type":"blocks","fromTaskId":"sample:a","toTaskId":"sample:b"}}
+```
+
+Listing `{"taskId":"sample:a"}` returns the same view used in each snapshot
+task's `relationships` array:
+
+```json
+[{"type":"blocks","perspective":"blocks","otherTask":{"id":"sample:b","name":"Sample B","state":"running"}}]
+```
+
+Listing `{"taskId":"sample:b"}` returns:
+
+```json
+[{"type":"blocks","perspective":"is_blocked_by","otherTask":{"id":"sample:a","name":"Sample A","state":"review"}}]
+```
+
+Symmetric edges have perspective `relates_to` from either endpoint. Names and
+states are read from the current other record. Both task detail and `otherTask`
+use non-empty strings, falling back to the record ID for name and `verification`
+for state when missing, null, empty or non-string. These are display projections
+only: stored data and raw MCP get/list responses stay unchanged. Names and states
+are never copied into the relationship table. Lists are ordered
+by type and stored endpoint IDs. Tasks with no edges have `relationships: []`.
+Snapshot schema version remains 1. `relationships` is a reserved projection:
+`upsert_record.patch` cannot set it, and legacy stored values cannot override it.
+`relatedRecords` keeps its existing meaning and is never rewritten.
+
+Remove using the same input as add:
+
+```json
+{"type":"blocks","fromTaskId":"sample:a","toTaskId":"sample:b"}
+```
+
+```json
+{"removed":true}
+```
+
+Retrying add returns `created: false` with the same natural-key relationship;
+retrying remove returns `removed: false`. These no-ops write no audit, increment
+no version and send no invalidation. Each real change increments the store
+version once and broadcasts `{type: "changed", version, ids: [A, B]}` after commit.
+It appends one existing-table audit row per endpoint with the tool name,
+`fromRev = toRev = current task rev`, `changedFields: ["relationships"]`, and
+`note: "<type>:<other task id>"`. No relationship operation changes task data,
+revision, updatedAt, checkedAt or check fields. An unrelated `upsert_record` with
+that task's `expectedRev` therefore remains valid.

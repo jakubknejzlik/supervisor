@@ -1,13 +1,13 @@
 import { translate, stateKey, lifecycleLabel, type Locale } from '@supervisor/core/i18n';
 import { waitingOnYou } from '@supervisor/core/identity';
-import type { Identity, RecordValue } from '@supervisor/core/schema';
+import { taskSummary, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
 
 import { build } from './build';
 
 import { normalizeLinks } from '@supervisor/core/links';
 export { normalizeLinks } from '@supervisor/core/links';
 
-export function dashboardData(snapshot: { version: number; records: RecordValue[] }, viewer?: Identity, locale: Locale = 'en', timezone = 'UTC') {
+export function dashboardData(snapshot: { version: number; records: (RecordValue & { relationships?: RelationshipView[] })[] }, viewer?: Identity, locale: Locale = 'en', timezone = 'UTC') {
   const { records, version } = snapshot;
   return {
     schemaVersion: 1, version, build, title: translate(locale, 'appTitle'), locale, timezone,
@@ -16,14 +16,15 @@ export function dashboardData(snapshot: { version: number; records: RecordValue[
     records: records.map(r => {
       const claim = r.data.lastCheck as Record<string, unknown> | undefined;
       const claimed = claim && typeof claim === 'object' && 'actor' in claim;
-      const state = stateKey(r.data.state ?? 'verification');
+      const summary = taskSummary(r);
+      const state = stateKey(summary.state);
       const kind = typeof r.data.kind === 'string' && r.data.kind ? null : 'task';
       return {
-        recordId: r.id, project: '', agent: '', kind: translate(locale, 'task'), name: r.id,
-        goal: '', owner: '', state: 'verification', status: '', nextStep: '', waitingOn: '',
+        recordId: r.id, project: '', agent: '', kind: translate(locale, 'task'),
+        goal: '', owner: '', status: '', nextStep: '', waitingOn: '',
         sourceAt: null, evidenceType: 'recorded_evidence', independentFunctionalTest: false,
-        ...r.data, links: normalizeLinks(r.data.links), id: r.id, checkedAt: r.checkedAt, rev: r.rev, updatedAt: r.updatedAt,
-        stateLabel: lifecycleLabel(locale, r.data.state ?? 'verification'),
+        ...r.data, ...summary, links: normalizeLinks(r.data.links), checkedAt: r.checkedAt, rev: r.rev, updatedAt: r.updatedAt,
+        stateLabel: lifecycleLabel(locale, summary.state),
         // Preserve stored check wording separately; no migration of existing records.
         checkLabel: typeof r.data.stateLabel === 'string' ? r.data.stateLabel : null,
         ...(claimed ? { evidenceType: 'client_claim', independentFunctionalTest: false } : {}),
@@ -31,6 +32,7 @@ export function dashboardData(snapshot: { version: number; records: RecordValue[
         generatedLabels: { state, kind },
         // Always overwrite any stored/client-supplied projection.
         waitingOnYou: waitingOnYou(r.data, viewer),
+        relationships: r.relationships ?? [],
       };
     }),
   };

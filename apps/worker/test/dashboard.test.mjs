@@ -39,3 +39,14 @@ it.each([
   }
   expect(JSON.stringify(records)).toBe(before);
 });
+
+
+it('overwrites legacy relationship payloads with the computed projection without rewriting records or relatedRecords', () => {
+  const data = { relationships: [{ spoofed: true }], relatedRecords: ['sample:legacy'] };
+  const record = { id: 'sample:projection', data, rev: 2, checkedAt: null, updatedAt: '2026-11-28T00:00:00Z' };
+  const before = JSON.stringify(record);
+  expect(dashboardData({ version: 1, records: [record] }).records[0]).toMatchObject({ relationships: [], relatedRecords: ['sample:legacy'] });
+  const relationships = [{ type: 'blocks', perspective: 'blocks', otherTask: { id: 'sample:b', name: 'B', state: 'running' } }];
+  expect(dashboardData({ version: 1, records: [{ ...record, relationships }] }).records[0].relationships).toEqual(relationships);
+  expect(JSON.stringify(record)).toBe(before);
+});

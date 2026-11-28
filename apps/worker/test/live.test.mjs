@@ -72,11 +72,11 @@ it('removed import route is unavailable and cannot change data', async () => {
   expect(response.status).toBe(404);
   expect((await read()).version).toBe(before.version);
 });
-it('records, revisions, checks, audit and version survive a SQLite restart', async () => {
-  const { mkdtempSync, rmSync, mkdirSync } = await import('node:fs');
-  const { resolve } = await import('node:path');
-  mkdirSync('.local', { recursive: true });
-  const persist = mkdtempSync(resolve('.local/persist-'));
+it('migrates a pre-relationship SQLite store without changing records/audit/version and persists edges across restarts', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const persist = mkdtempSync(join(tmpdir(), 'sv32-persist-'));
   let instance;
   const rpc = async (name, args) => {
     const res = await instance.dispatchFetch('http://127.0.0.1/mcp', { method: 'POST', headers: { ...headers(owner), 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
@@ -87,13 +87,34 @@ it('records, revisions, checks, audit and version survive a SQLite restart', asy
     const id = 'sample:persistent';
     await rpc('upsert_record', { id, expectedRev: 0, patch: { name: 'Persistent', requestedFrom: [{ issuer, sub: 'test-subject' }] } });
     const checked = await rpc('check_record', { id, expectedRev: 1, source: 'manual', result: 'Persisted check' });
+    const legacy = await storage(instance);
+    const originalRows = await legacy.exec('SELECT * FROM records ORDER BY id');
+    const originalAudit = await legacy.exec('SELECT * FROM audit ORDER BY seq');
+    const originalColumns = await legacy.exec('PRAGMA table_info(audit)');
+    await legacy.exec('DROP TABLE task_relationships');
+    expect(await legacy.exec("SELECT name FROM sqlite_master WHERE name = 'task_relationships'")).toEqual([]);
     await instance.dispose(); instance = await runtime(keys.jwks, { persist });
     expect(await rpc('get_record', { id })).toEqual(checked);
     expect(await rpc('get_audit', { recordId: id })).toHaveLength(2);
     const data = await instance.dispatchFetch('http://127.0.0.1/api/data.json', { headers: headers(owner) }).then(r => r.json());
     expect(data.version).toBe(2);
-    expect(data.records[0]).toMatchObject({ id, rev: 2, checkedAt: checked.checkedAt, waitingOnYou: true });
+    expect(data.records[0]).toMatchObject({ id, rev: 2, checkedAt: checked.checkedAt, waitingOnYou: true, relationships: [] });
+    const migrated = await storage(instance);
+    expect(await migrated.exec('SELECT * FROM records ORDER BY id')).toEqual(originalRows);
+    expect(await migrated.exec('SELECT * FROM audit ORDER BY seq')).toEqual(originalAudit);
+    expect(await migrated.exec('PRAGMA table_info(audit)')).toEqual(originalColumns);
+    expect(await migrated.exec('SELECT * FROM task_relationships')).toEqual([]);
     expect(await rpc('upsert_record', { id, expectedRev: 0, patch: {} })).toEqual({ error: 'rev_conflict', currentRev: 2 });
+    const other = `${id}-other`;
+    await rpc('upsert_record', { id: other, expectedRev: 0, patch: {} });
+    await rpc('add_task_relationship', relate(id, other));
+    const linkedAudit = await migrated.exec('SELECT * FROM audit ORDER BY seq');
+    await instance.dispose(); instance = await runtime(keys.jwks, { persist });
+    expect(await rpc('get_record', { id })).toEqual(checked);
+    expect(await rpc('list_task_relationships', { taskId: id })).toEqual([view('relates_to', 'relates_to', other)]);
+    const restarted = await storage(instance);
+    expect(await restarted.exec('SELECT * FROM audit ORDER BY seq')).toEqual(linkedAudit);
+    expect(await restarted.exec('SELECT version FROM store_state')).toEqual([{ version: 4 }]);
   } finally { await instance?.dispose(); rmSync(persist, { recursive: true, force: true }); }
 });
 it('two independent verified viewers receive private projections of the same store', async () => {
@@ -135,4 +156,172 @@ it('absent and malformed host configuration fail closed without a fallback', asy
     try { expect((await instance.dispatchFetch('http://127.0.0.1/api/data.json', { headers: headers(owner) })).status).toBe(403); }
     finally { await instance.dispose(); }
   }
+});
+
+const storage = instance => instance.unsafeGetDurableObjectStorage('', 'SupervisorStore', { name: 'supervisor-store-v1' });
+const relate = (fromTaskId, toTaskId, type = 'relates_to') => ({ type, fromTaskId, toTaskId });
+const listRelationships = taskId => call('list_task_relationships', { taskId });
+const view = (type, perspective, id, name = id, state = 'verification') => ({ type, perspective, otherTask: { id, name, state } });
+
+it('parallel symmetric adds canonicalize by binary order with one row, version, audit pair and committed invalidation', async () => {
+  // UTF-16 order differs from SQLite UTF-8 BINARY order for these two IDs.
+  const a = 'relationship:parallel:\ue000', b = 'relationship:parallel:\u{10000}';
+  const original = [];
+  for (const id of [a, b]) {
+    await call('upsert_record', { id, expectedRev: 0, patch: { name: id, state: 'review', relatedRecords: ['legacy'], extra: true } });
+    original.push(await call('check_record', { id, expectedRev: 1, result: 'Existing check', source: 'api' }));
+  }
+  const sql = await storage(mf);
+  const auditBefore = await sql.exec('SELECT * FROM audit ORDER BY seq');
+  const auditColumns = await sql.exec('PRAGMA table_info(audit)');
+  const version = (await read()).version;
+  const { socket, events } = await ws();
+  try {
+    const results = await Promise.all([call('add_task_relationship', relate(b, a)), call('add_task_relationship', relate(a, b))]);
+    expect(results.map(r => r.created).sort()).toEqual([false, true]);
+    for (const result of results) expect(result.relationship).toEqual(relate(a, b));
+    expect(await sql.exec('SELECT * FROM task_relationships WHERE from_id = ? OR to_id = ?', a, a)).toEqual([
+      { kind: 'relates_to', from_id: a, to_id: b, created_by: actor, created_at: expect.any(String) },
+    ]);
+    expect((await read()).version).toBe(version + 1);
+    const audits = (await sql.exec('SELECT * FROM audit ORDER BY seq')).slice(auditBefore.length);
+    expect(audits).toHaveLength(2);
+    for (const [id, other] of [[a, b], [b, a]]) {
+      expect(audits.find(row => row.recordId === id)).toMatchObject({ actor, clientId: null, source: null, tool: 'add_task_relationship', fromRev: 2, toRev: 2, changedFields: '["relationships"]', note: `relates_to:${other}` });
+    }
+    expect(await sql.exec('PRAGMA table_info(audit)')).toEqual(auditColumns);
+    for (const [index, id] of [a, b].entries()) expect(await call('get_record', { id })).toEqual(original[index]);
+    const snapshot = await read();
+    expect(snapshot.schemaVersion).toBe(1);
+    expect(snapshot.records.find(r => r.id === a).relationships).toEqual([view('relates_to', 'relates_to', b, b, 'review')]);
+    expect(await listRelationships(b)).toEqual([view('relates_to', 'relates_to', a, a, 'review')]);
+    await tick();
+    expect(events.filter(e => e.version > version)).toEqual([{ type: 'changed', version: version + 1, ids: [a, b] }]);
+  } finally { socket.close(); }
+});
+
+it('repeated add/remove are silent no-ops; removal is immediately visible from both endpoints and snapshot', async () => {
+  const a = 'relationship:retry:a', b = 'relationship:retry:b';
+  for (const id of [a, b]) await call('upsert_record', { id, expectedRev: 0, patch: {} });
+  const sql = await storage(mf);
+  const { socket, events } = await ws();
+  const initial = (await read()).version;
+  const baseline = (await sql.exec('SELECT * FROM audit')).length;
+  try {
+    expect((await call('add_task_relationship', relate(a, b))).created).toBe(true);
+    await tick();
+    const count = events.length;
+    for (const args of [relate(a, b), relate(b, a)]) expect((await call('add_task_relationship', args)).created).toBe(false);
+    await tick();
+    expect(events).toHaveLength(count);
+    expect((await read()).version).toBe(initial + 1);
+    expect(await sql.exec('SELECT * FROM audit')).toHaveLength(baseline + 2);
+    expect(await call('remove_task_relationship', relate(b, a))).toEqual({ removed: true });
+    expect(await listRelationships(a)).toEqual([]);
+    expect(await listRelationships(b)).toEqual([]);
+    const snapshot = await read();
+    for (const id of [a, b]) expect(snapshot.records.find(r => r.id === id).relationships).toEqual([]);
+    expect(await sql.exec('SELECT * FROM task_relationships WHERE from_id = ? OR to_id = ?', a, a)).toEqual([]);
+    await tick();
+    const afterRemove = events.length;
+    for (const args of [relate(a, b), relate(b, a)]) expect(await call('remove_task_relationship', args)).toEqual({ removed: false });
+    await tick();
+    expect(events).toHaveLength(afterRemove);
+    expect((await read()).version).toBe(initial + 2);
+    const audit = await sql.exec('SELECT * FROM audit ORDER BY seq');
+    expect(audit).toHaveLength(baseline + 4);
+    expect(audit.slice(-2).map(row => [row.tool, row.recordId, row.fromRev, row.toRev, row.changedFields, row.note])).toEqual([
+      ['remove_task_relationship', b, 1, 1, '["relationships"]', `relates_to:${a}`],
+      ['remove_task_relationship', a, 1, 1, '["relationships"]', `relates_to:${b}`],
+    ]);
+    expect(events.filter(e => e.version > initial)).toEqual([
+      { type: 'changed', version: initial + 1, ids: [a, b] },
+      { type: 'changed', version: initial + 2, ids: [a, b] },
+    ]);
+  } finally { socket.close(); }
+});
+
+it('directed blocks show inverse perspectives, preserve reverse edges and project current names/states', async () => {
+  const [a, b, c, zero] = ['a', 'b', 'c', 'zero'].map(id => `relationship:directed:${id}`);
+  const originals = [];
+  for (const id of [a, b, c, zero]) originals.push(await call('upsert_record', { id, expectedRev: 0, patch: { name: id, state: 'running' } }));
+  await call('add_task_relationship', relate(a, b, 'blocks'));
+  expect(await listRelationships(a)).toEqual([view('blocks', 'blocks', b, b, 'running')]);
+  expect(await listRelationships(b)).toEqual([view('blocks', 'is_blocked_by', a, a, 'running')]);
+  await call('add_task_relationship', relate(b, a, 'blocks'));
+  await call('add_task_relationship', relate(a, c));
+  const sql = await storage(mf);
+  expect(await sql.exec('SELECT * FROM task_relationships WHERE kind = ? AND (from_id = ? OR to_id = ?)', 'blocks', a, a)).toHaveLength(2);
+  let snapshot = await read();
+  expect(snapshot.records.find(r => r.id === a).relationships).toHaveLength(3);
+  expect(snapshot.records.find(r => r.id === c).relationships).toEqual([view('relates_to', 'relates_to', a, a, 'running')]);
+  expect(snapshot.records.find(r => r.id === zero).relationships).toEqual([]);
+  for (const original of originals) expect(await call('get_record', { id: original.id })).toEqual(original);
+  await call('upsert_record', { id: b, expectedRev: 1, patch: { name: 'Renamed B', state: 'done' } });
+  const expected = [view('blocks', 'blocks', b, 'Renamed B', 'done'), view('blocks', 'is_blocked_by', b, 'Renamed B', 'done'), view('relates_to', 'relates_to', c, c, 'running')];
+  expect(await listRelationships(a)).toEqual(expected);
+  snapshot = await read();
+  expect(snapshot.records.find(r => r.id === a).relationships).toEqual(expected);
+  expect(await call('remove_task_relationship', relate(a, b, 'blocks'))).toEqual({ removed: true });
+  expect(await listRelationships(a)).toEqual(expected.slice(1));
+  expect(await listRelationships(b)).toEqual([view('blocks', 'blocks', a, a, 'running')]);
+});
+
+it('invalid relationship inputs and reserved patches reject without writes, audit, version or live messages', async () => {
+  const a = 'relationship:invalid:a', b = 'relationship:invalid:b', missing = 'relationship:missing';
+  for (const id of [a, b]) await call('upsert_record', { id, expectedRev: 0, patch: {} });
+  const sql = await storage(mf);
+  const before = await read();
+  const audits = await sql.exec('SELECT * FROM audit ORDER BY seq');
+  const records = await sql.exec('SELECT * FROM records ORDER BY id');
+  const edges = await sql.exec('SELECT * FROM task_relationships ORDER BY kind, from_id, to_id');
+  const { socket, events } = await ws();
+  const count = events.length;
+  try {
+    for (const name of ['add_task_relationship', 'remove_task_relationship']) {
+      for (const args of [relate(missing, b), relate(a, missing)]) expect(await call(name, args)).toEqual({ error: 'record_not_found' });
+      expect(await call(name, relate(a, a))).toEqual({ error: 'self_relationship' });
+      for (const args of [relate(a, b, 'is_blocked_by'), relate(a, b, 'unknown'), { ...relate(a, b), extra: true }, { ...relate(a, b), fromTaskId: '' }, { ...relate(a, b), toTaskId: 'a'.repeat(201) }, { fromTaskId: a, toTaskId: b }]) {
+        expect(await call(name, args)).toHaveProperty('error');
+      }
+    }
+    expect(await listRelationships(missing)).toEqual({ error: 'record_not_found' });
+    expect(await call('list_task_relationships', { taskId: a, extra: true })).toHaveProperty('error');
+    for (const relationships of [[], null, [{ type: 'blocks' }]]) expect(await call('upsert_record', { id: a, expectedRev: 1, patch: { relationships } })).toHaveProperty('error');
+    expect(await call('upsert_record', { id: 'relationship:reserved-new', expectedRev: 0, patch: { relationships: [] } })).toHaveProperty('error');
+    await tick();
+    expect(events).toHaveLength(count);
+    expect((await read()).version).toBe(before.version);
+    expect(await sql.exec('SELECT * FROM records ORDER BY id')).toEqual(records);
+    expect(await sql.exec('SELECT * FROM audit ORDER BY seq')).toEqual(audits);
+    expect(await sql.exec('SELECT * FROM task_relationships ORDER BY kind, from_id, to_id')).toEqual(edges);
+    // The store RPC independently rejects invalid types inside its transaction.
+    const ns = await mf.getDurableObjectNamespace('STORE');
+    const stub = ns.get(ns.idFromName('supervisor-store-v1'));
+    expect(JSON.parse(await stub.call('add_task_relationship', relate(a, b, 'invalid'), { issuer, sub: 'test-subject', email: actor, clientId: null, capabilities: ['supervisor:write'] }))).toEqual({ error: { error: 'invalid_arguments' } });
+    expect(await sql.exec('SELECT * FROM audit ORDER BY seq')).toEqual(audits);
+    expect((await read()).version).toBe(before.version);
+    await tick(); expect(events).toHaveLength(count);
+  } finally { socket.close(); }
+});
+
+it('relationship add concurrent with expectedRev upsert succeeds without changing task revision or check fields', async () => {
+  const a = 'relationship:revision:a', b = 'relationship:revision:b';
+  for (const id of [a, b]) await call('upsert_record', { id, expectedRev: 0, patch: { preserved: true } });
+  const checked = await call('check_record', { id: a, expectedRev: 1, result: 'Keep check', source: 'manual' });
+  const other = await call('get_record', { id: b });
+  const version = (await read()).version;
+  const [edge, updated] = await Promise.all([
+    call('add_task_relationship', relate(a, b)),
+    call('upsert_record', { id: a, expectedRev: checked.rev, patch: { name: 'Updated A' } }),
+  ]);
+  expect(edge.created).toBe(true);
+  expect(updated).toEqual({ ...checked, data: { ...checked.data, name: 'Updated A' }, rev: checked.rev + 1, updatedAt: expect.any(String) });
+  expect(await call('get_record', { id: a })).toEqual(updated);
+  expect(await call('get_record', { id: b })).toEqual(other);
+  expect((await read()).version).toBe(version + 2);
+  const audit = await call('get_audit', { recordId: a });
+  const edgeAudit = audit.find(row => row.tool === 'add_task_relationship');
+  expect(edgeAudit.fromRev).toBe(edgeAudit.toRev);
+  expect([checked.rev, updated.rev]).toContain(edgeAudit.toRev);
 });

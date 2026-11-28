@@ -13,9 +13,9 @@ export async function exercise(baseUrl, headers, label) {
   try {
     await client.connect(transport); console.log(`${label}: initialize OK`);
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 5);
+    assert.equal(tools.length, 8);
     assert.ok(tools.every(t => typeof t.annotations.readOnlyHint === 'boolean' && t.annotations.destructiveHint === false));
-    console.log(`${label}: tools/list OK (5 tools, annotations, JSON Schemas)`);
+    console.log(`${label}: tools/list OK (8 tools, annotations, JSON Schemas)`);
     let record = await call('upsert_record', { id, expectedRev: 0, patch: { name: `Synthetic E2E ${id}`, status: 'Written live via MCP' } });
     assert.equal(record.rev, 1); assert.equal(record.checkedAt, null);
     console.log(`${label}: upsert_record OK rev=1 checkedAt=null`);

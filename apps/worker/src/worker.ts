@@ -45,7 +45,7 @@ export function createWorker(testKey?: JWTVerifyGetKey): ExportedHandler<Env> {
           server.registerTool(name, {
             description: `${name}: requires ${isWrite(name) ? 'supervisor:write' : 'supervisor:read'} application capability.${name === 'upsert_record' ? ' Optional patch.dueDate: real calendar date YYYY-MM-DD; null clears it; omission preserves it.' : ''}`,
             inputSchema: schemas[name],
-            annotations: { readOnlyHint: !isWrite(name), destructiveHint: false, idempotentHint: !isWrite(name), openWorldHint: false },
+            annotations: { readOnlyHint: !isWrite(name), destructiveHint: false, idempotentHint: !isWrite(name) || name === 'add_task_relationship' || name === 'remove_task_relationship', openWorldHint: false },
           }, async (args: Record<string, unknown>) => {
             try {
               // RPC errors do not preserve custom properties: serialize inside DO boundary below.

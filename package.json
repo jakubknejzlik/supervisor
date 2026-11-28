@@ -167,7 +167,8 @@
     "tsconfig.json",
     "tsconfig.tools.json",
     "vitest.config.ts",
-    "release-manifest.json"
+    "release-manifest.json",
+    "apps/worker/test/store.test.mjs"
   ],
   "engines": {
     "node": ">=22"
