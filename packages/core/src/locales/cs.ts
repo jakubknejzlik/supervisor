@@ -45,6 +45,7 @@ const cs = {
   "copy": "Kopírovat odkaz",
   "emptyTitle": "Žádný odpovídající záznam",
   "emptyHelp": "Zkuste jiné hledání nebo zrušte filtry.",
+  "signOut": "Odhlásit se",
   "footerChecked": "Poslední kontrola je čas kontroly konkrétního záznamu. Nové vydání stránky ostatní záznamy nepřeznačuje.",
   "footerEvidence": "Stavy vycházejí z datované evidence; „rozpracováno“ samo nepotvrzuje právě běžící proces. Dostupné preview nemusí obsahovat poslední změnu.",
   "noscript": "Pro filtrování přehledu zapněte JavaScript.",

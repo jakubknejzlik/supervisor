@@ -212,6 +212,15 @@ are rejected as human viewers. Configure the trusted edge to supply
 and unsigned JWT payloads cannot select a viewer. Tests generate signing keys at
 runtime; the production bundle excludes test/local assertion injection.
 
+The footer's **Sign out** link opens `/cdn-cgi/access/logout` on the current
+origin, ending the dashboard's Access session; the next visit requires Access
+authentication. Cloudflare can also revoke sessions across other Access apps;
+this does not sign out of the identity provider. To verify on a deployed,
+Access-protected instance, sign in, activate the footer link, then reopen the
+dashboard and confirm that Access authentication is required (an active identity
+provider session may authenticate automatically). Local tests verify navigation
+only, not real session revocation. See [Cloudflare session management](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/).
+
 ## Interface language
 
 The EN / CZ control uses locale codes `en` and `cs`. A valid saved

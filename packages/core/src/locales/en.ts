@@ -44,6 +44,7 @@ const en = {
   "copy": "Copy link",
   "emptyTitle": "No matching records",
   "emptyHelp": "Try another search or clear the filters.",
+  "signOut": "Sign out",
   "footerChecked": "Last checked is the check time of each record. Generating a new page does not mark other records as checked.",
   "footerEvidence": "States reflect dated evidence; “running” alone does not confirm a live process. Available previews may not contain the latest change.",
   "noscript": "Enable JavaScript to filter the dashboard.",

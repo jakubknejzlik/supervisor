@@ -49,6 +49,12 @@ for (const locale of ['en', 'cs']) for (const populated of [false, true]) {
         await expect(notice).toBeVisible();
         await expect(notice).toContainText(locale === 'en' ? `Supervisor v${newer} is available (installed v${installed})` : `Je dostupný Supervisor v${newer} (nainstalováno v${installed})`);
         await expect(notice.getByRole('link')).toHaveCount(2);
+        const signOut = footer.getByRole('link', { name: locale === 'en' ? 'Sign out' : 'Odhlásit se', exact: true });
+        await expect(signOut).toBeVisible();
+        await expect(signOut).toHaveAttribute('href', '/cdn-cgi/access/logout');
+        const noticeBox = await notice.boundingBox();
+        const linkBox = await signOut.boundingBox();
+        expect(linkBox.y).toBeGreaterThanOrEqual(noticeBox.y + noticeBox.height + 8);
       };
       await assertFooter();
       await page.screenshot({ path: test.info().outputPath(`footer-${locale}-${populated ? 'data' : 'empty'}.png`), fullPage: true });
@@ -68,5 +74,53 @@ for (const locale of ['en', 'cs']) for (const populated of [false, true]) {
       expect(await page.evaluate(() => window.__footerDocument)).toBe('same-document');
       expect(navigations).toBe(1);
     } finally { await context.close(); await client.close(); await mf.dispose(); }
+  });
+}
+
+for (const locale of ['en', 'cs']) {
+  test(`${locale}: sign out switches language without reload and supports keyboard and pointer activation`, async ({ browser }) => {
+    const mf = await runtime(keys.jwks);
+    const context = await browser.newContext({ ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion } });
+    try {
+      const base = String(await mf.ready);
+      await context.addInitScript(locale => localStorage.setItem('supervisor.locale', locale), locale);
+      const page = await context.newPage();
+      let navigations = 0;
+      page.on('request', request => { if (request.isNavigationRequest()) navigations++; });
+      await page.goto(base);
+      const signOut = page.locator('footer a[data-i18n="signOut"]');
+      const label = value => value === 'en' ? 'Sign out' : 'Odhlásit se';
+      await expect(signOut).toBeVisible();
+      await expect(signOut).toHaveText(label(locale));
+      await expect(signOut).toHaveAttribute('href', '/cdn-cgi/access/logout');
+      await page.locator('#locale').selectOption(locale === 'en' ? 'cs' : 'en');
+      await expect(signOut).toHaveText(label(locale === 'en' ? 'cs' : 'en'));
+      await page.locator('#locale').selectOption(locale);
+      await expect(signOut).toHaveText(label(locale));
+      expect(navigations).toBe(1);
+      await signOut.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: test.info().outputPath(`sign-out-${locale}.png`) });
+
+      await page.locator('#reset').focus();
+      for (let tabs = 0; tabs < 10 && !await signOut.evaluate(node => node === document.activeElement); tabs++) await page.keyboard.press('Tab');
+      await expect(signOut).toBeFocused();
+      const ring = await signOut.evaluate(node => {
+        const css = getComputedStyle(node);
+        return { visible: node.matches(':focus-visible'), style: css.outlineStyle, width: css.outlineWidth };
+      });
+      expect(ring).toEqual({ visible: true, style: 'solid', width: '3px' });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.screenshot({ path: test.info().outputPath(`sign-out-${locale}-focused.png`) });
+
+      // Prove native navigation only: the local Worker does not emulate Access logout.
+      const target = new URL('/cdn-cgi/access/logout', base).href;
+      const navigation = () => page.waitForRequest(request => request.isNavigationRequest() && request.url() === target);
+      await Promise.all([navigation(), page.keyboard.press('Enter')]);
+      await page.waitForURL(target);
+      await page.goto(base);
+      await expect(signOut).toHaveText(label(locale));
+      await Promise.all([navigation(), signOut.click()]);
+      await page.waitForURL(target);
+    } finally { await context.close(); await mf.dispose(); }
   });
 }
