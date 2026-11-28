@@ -1,3 +1,4 @@
+<!-- Published as the GitHub release body. Relative links such as docs/setup.md resolve against the repository root at the release tag, not against this docs/ directory. -->
 # Supervisor v0.1.0
 
 - #8: Add `supervisor setup` for release-based self-hosted installation with
