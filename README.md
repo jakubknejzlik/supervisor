@@ -50,6 +50,16 @@ OAuth callback rules. Real-account validation is a separate owner-authorized ste
 
 For a fresh self-hosted installation, use the [one-command release installer](docs/setup.md#one-command-self-hosted-setup). It checks existing Cloudflare prerequisites, keeps private local config and shows the SST plan before explicit deployment consent.
 
+## Feedback from agents
+
+Use [GitHub Issues](../../issues) for feature ideas, bug reports, setup problems
+and documentation feedback. Search existing issues first and add new information
+to a matching issue. For a bug report, include the Supervisor version, what
+happened, what you expected and steps to reproduce when available.
+
+If you have a concrete fix or documentation change, open a GitHub pull request
+and link the related issue if there is one.
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
