@@ -527,7 +527,10 @@ clients/URIs fail.
 | --- | --- | --- |
 | `chatgpt` | `https://chatgpt.com/connector/oauth/<callback-id>` with a nonempty alphanumeric/underscore/hyphen ID, or `https://chatgpt.com/connector_platform_oauth_redirect`. Record the actual URI when available. May be omitted or `[]` only with the opt-in. | Defaults to `false`; `true` adds only `https://chatgpt.com/connector/oauth/*` to the primary MCP app's DCR allowlist. |
 | `claude` | `https://claude.ai/api/mcp/auth_callback`. | Not allowed, even if `false`. |
+| `codex` | `http://127.0.0.1:<explicit-port>/callback/<id>`, where the ID is derived from this deployment's exact MCP URL; see below. Does not require `allowLocalProbe`. | Not allowed, even if `false`. |
 | `local-probe` | Only with `allowLocalProbe:true`: `http://127.0.0.1:<explicit-port>/callback` with a matching running listener. Port changes require an exact config update. | Not allowed, even if `false`. |
+
+### Hosted ChatGPT plugin
 
 For a new ChatGPT setup, add this entry to `mcpClients` in your private config
 before deploying and creating the connector:
@@ -560,6 +563,13 @@ gate login. Use the opt-in only when that registration scope is acceptable;
 keep it disabled for exact-only registration. It does not add another OAuth
 server or change where application data is stored.
 
+Deploy through the normal reviewed process, create and authorize the hosted
+plugin using the exact `https://<host>/mcp` URL, then select that authorized plugin
+in the intended chat. Ask ChatGPT to call `list_records` and verify the MCP tool
+result in that chat. Authorization alone does not prove the plugin is selected
+or that an MCP tool call works. An anonymous 401 or protected resource metadata
+(PRM) discovery response is not a read.
+
 All wildcards in `callbackUris` still fail validation, including the literal
 opt-in pattern, encoded `%2A`, broader paths and wildcard hosts. Other rejected
 callbacks include localhost/IPv6 loopback, credentials, queries, fragments and
@@ -569,6 +579,74 @@ exact local listener is enabled. No broader pattern opt-out exists. The provider
 declaration currently describes HTTPS URIs; the explicitly opted-in exact HTTP
 loopback case is retained from the design and must be confirmed against the actual
 service in separate-account validation before claiming local-probe support.
+
+### Native Codex
+
+The native callback format was verified with codex-cli 0.162.1 on 2026-11-28
+against a local OAuth discovery and DCR fixture, without Cloudflare. Cloudflare
+Access acceptance of the exact HTTP loopback URI at DCR and `/authorize` remains
+**unverified**, pending a separately authorized live test.
+
+Set a fixed callback port in `~/.codex/config.toml` and register the server:
+
+```toml
+mcp_oauth_callback_port = 45172
+
+[mcp_servers.supervisor]
+url = "https://supervisor.example.com/mcp"
+```
+
+Replace the example host with your deployment's MCP host: `mcpHostname` in split
+mode or `hostname` in single-host mode. Keep the URL exact, with no trailing
+slash. Without `mcp_oauth_callback_port`, Codex chooses a random port on each
+login, which cannot work with an exact allowlist.
+
+Print the callback locally from that same MCP URL (optional second argument:
+port; default `45172`):
+
+```sh
+node scripts/codex-callback.mjs https://supervisor.example.com/mcp
+```
+
+For this example, the output is
+`http://127.0.0.1:45172/callback/XJvBgQB95V1n`. Add it as a `codex` entry in
+`mcpClients` in your private deployment config, preserving other clients:
+
+```json
+{
+  "client": "codex",
+  "callbackUris": ["http://127.0.0.1:45172/callback/XJvBgQB95V1n"]
+}
+```
+
+Codex uses `CallbackSpecific` when discovery does not advertise
+`authorization_response_iss_parameter_supported`, as with Access Managed OAuth.
+The 12-character ID is base64url without padding of the first 9 bytes of SHA-256
+over the complete WHATWG-serialized MCP server URL, with its fragment removed.
+The server name in `[mcp_servers.supervisor]` does not affect it; changing the
+host or adding a trailing slash does. The helper and config validation share
+this calculation. Validation accepts only the deployment's canonical `/mcp`
+URL ID, with an exact HTTP `127.0.0.1` callback, explicit port and no extra path,
+credentials, query, fragment, encoding variants or wildcards.
+
+In single+legacy mode, both the primary and legacy host's `/mcp` IDs are accepted:
+`infra/supervisor.ts` routes the legacy host through host-wide `McpAccess`, and
+the primary `/mcp` through `McpPathAccess`. Both receive the same exact callback
+union. Split and fresh single-host modes use `McpAccess`; Dashboard OAuth stays
+disabled in every mode. No pattern flag or `allowLocalProbe` opt-in is needed,
+and `allowAnyOnLocalhost` and `allowAnyOnLoopback` remain false.
+
+Deploy the config through the normal reviewed process, then run:
+
+```sh
+codex mcp login supervisor
+```
+
+Complete login/consent, then ask Codex to call the `supervisor` server's
+`list_records` tool and verify the returned MCP tool result. An anonymous 401 or
+PRM discovery response is not a read; login success alone is not a tool-call
+verification. Record sanitized DCR and `/authorize` acceptance separately before
+claiming Cloudflare compatibility.
 
 Before advertising a client, inspect its actual `redirect_uri` and sanitized
 Access readback, complete login/consent, authorization code/PKCE as applicable,

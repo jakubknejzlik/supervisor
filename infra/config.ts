@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
+import { codexCallbackId } from '../scripts/codex-callback.mjs';
 import { isIP } from 'node:net';
 import { z } from 'zod';
 import { validReleaseRepository, validUpdateUrl } from '@supervisor/core/release';
 import { emailAddress } from '@supervisor/core/schema';
+export { codexCallbackId } from '../scripts/codex-callback.mjs';
 
 const name = z.string().regex(/^[a-z][a-z0-9-]{0,19}$/);
 const id = z.string().regex(/^[a-f0-9]{32}$/);
@@ -48,7 +50,7 @@ const common = z.object({
       connectorCallbackPattern: z.boolean().default(false),
     }).strict().refine(client => client.connectorCallbackPattern || client.callbackUris.length > 0, 'Exact callbacks required without pattern opt-in'),
     z.object({
-      client: z.enum(['claude', 'local-probe']),
+      client: z.enum(['claude', 'local-probe', 'codex']),
       callbackUris: z.array(z.string().min(1)).min(1),
     }).strict(),
   ])).min(1).refine(values => unique(values.map(value => value.client)), 'Duplicate client'),
@@ -75,6 +77,9 @@ const schema = z.union([
     if (host !== undefined && !host.endsWith('.' + config.zoneName)) reject(key);
   }
   if (seconds(config.oauthAccessTokenLifetime) > seconds(config.oauthSessionDuration)) reject('oauthAccessTokenLifetime');
+  const codexHosts = 'hostname' in config
+    ? [config.hostname, config.legacyMcpHostname].filter((host): host is string => !!host)
+    : [config.mcpHostname];
   const seen = new Set<string>();
   for (const client of config.mcpClients) for (const uri of client.callbackUris) {
     let valid = false;
@@ -83,6 +88,10 @@ const schema = z.union([
       const exact = url.href === uri && !url.username && !url.password && !url.search && !url.hash && !/[\\*]/.test(decodeURIComponent(uri));
       if (exact && client.client === 'chatgpt') valid = /^https:\/\/chatgpt\.com\/(connector\/oauth\/[A-Za-z0-9_-]+|connector_platform_oauth_redirect)$/.test(uri);
       if (exact && client.client === 'claude') valid = uri === 'https://claude.ai/api/mcp/auth_callback';
+      if (exact && client.client === 'codex') {
+        valid = !/[?#]/.test(uri) && url.protocol === 'http:' && url.hostname === '127.0.0.1' && !!url.port &&
+          codexHosts.some(host => url.pathname === `/callback/${codexCallbackId(`https://${host}/mcp`)}`);
+      }
       if (exact && client.client === 'local-probe' && config.allowLocalProbe) {
         valid = url.protocol === 'http:' && url.hostname === '127.0.0.1' && !!url.port && url.pathname === '/callback';
       }

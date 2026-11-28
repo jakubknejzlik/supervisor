@@ -282,6 +282,14 @@
       "to": "scripts/clean-export.ts"
     },
     {
+      "from": "scripts/codex-callback.d.mts",
+      "to": "scripts/codex-callback.d.mts"
+    },
+    {
+      "from": "scripts/codex-callback.mjs",
+      "to": "scripts/codex-callback.mjs"
+    },
+    {
       "from": "scripts/dev.ts",
       "to": "scripts/dev.ts"
     },

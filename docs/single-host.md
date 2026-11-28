@@ -225,7 +225,11 @@ at least one exact URI. Literal or encoded wildcards in `callbackUris` still fai
 The opt-in allows **any ChatGPT connector** callback ID to register. Access policy
 and configured principals still gate login; enable it only if this registration
 scope is acceptable. With the flag disabled, record and list each actual callback
-URI. Exact loopback callback support remains unverified against the provider.
+URI. The native Codex callback format was verified with codex-cli 0.162.1 against
+a local OAuth discovery and DCR fixture on 2026-11-28, without Cloudflare.
+**Unverified:** Cloudflare Access acceptance of that exact loopback URI at DCR
+and `/authorize` is pending live verification. See the
+[native Codex setup](setup.md#native-codex) for the fixed port and exact callback.
 
 ## Remaining deployment acceptance
 
