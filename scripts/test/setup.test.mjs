@@ -197,6 +197,48 @@ it('confirmation: diff before deploy, token only in child environment, project r
   expect(output.join('')).toContain(`https://${hostname}/mcp`);
   await expect(setup({ ...options, dir: planned.dir, hostname: 'other.example.com' }, dependencies)).rejects.toThrow('conflict');
 }));
+it('replans the original stage after an interruption between Access and domain attachment', async () => temporary(async dir => {
+  const stage = 'recovery', calls = [], output = [];
+  const release = { repository: manifest.repository, tag: manifest.tag };
+  const options = { ...release, hostname, email: 'admin@example.invalid', stage, 'yes-plan-reviewed': true };
+  const projectDir = join(dir, `supervisor-${hostname}`);
+  const configPath = join(projectDir, 'deploy.config.json');
+  const step = name => ({ op: 'create', urn: `urn:pulumi:${stage}::supervisor::example::${name}` });
+  const access = step('DashboardAccess'), domain = step('DashboardDomain');
+  const plans = [];
+  let accessCreated = false;
+  const runner = async (command, args, context) => {
+    calls.push({ command, args, cwd: context.cwd });
+    if (args.includes('diff')) {
+      const plan = accessCreated ? [domain] : [access, domain];
+      plans.push(plan);
+      return JSON.stringify(plan);
+    }
+    if (args.includes('deploy')) {
+      accessCreated = true;
+      throw new Error('Interrupted after Access setup and before custom domain attachment');
+    }
+  };
+  const dependencies = { cwd: dir, env: { CLOUDFLARE_API_TOKEN: token }, interactive: false,
+    runner, output: text => output.push(text), ...mockApi() };
+
+  await expect(setup(options, dependencies)).rejects.toThrow('Interrupted after Access setup');
+  const originalConfig = await readFile(configPath, 'utf8');
+  expect(JSON.parse(originalConfig)).toMatchObject({ stage, hostname });
+  expect(JSON.parse(await readFile(join(projectDir, '.supervisor-project.json'), 'utf8')).records).toEqual([]);
+  calls.length = 0;
+  output.length = 0;
+
+  const retried = await setup({ ...release, dir: projectDir }, dependencies);
+  expect(retried).toEqual({ deployed: false, dir: projectDir });
+  expect(await readFile(configPath, 'utf8')).toBe(originalConfig);
+  expect(plans).toEqual([[access, domain], [domain]]);
+  expect(calls.filter(call => call.args.includes('sst'))).toEqual([
+    { command: 'bunx', args: ['--no-install', 'sst', 'diff', '--stage', stage, '--json'], cwd: projectDir },
+  ]);
+  expect(output.join('')).toContain('DashboardDomain');
+  expect(output.join('')).not.toContain('DashboardAccess');
+}));
 it('confirmation: failed diff never deploys; interactive confirmation must be exact', async () => temporary(async dir => {
   const calls = [];
   const dependencies = { cwd: dir, env: { CLOUDFLARE_API_TOKEN: token }, interactive: false, output: () => {}, ...mockApi(), runner: async (_, args) => { calls.push(args); if (args.includes('diff')) throw new Error('diff failed'); } };
