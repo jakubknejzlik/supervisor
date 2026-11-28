@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { codexCallbackId } from '../scripts/codex-callback.mjs';
+import { codexCallbackId } from '../scripts/lib/codex-callback.mjs';
 import { isIP } from 'node:net';
 import { z } from 'zod';
 import { validReleaseRepository, validUpdateUrl } from '@supervisor/core/release';
 import { emailAddress } from '@supervisor/core/schema';
-export { codexCallbackId } from '../scripts/codex-callback.mjs';
+export { codexCallbackId } from '../scripts/lib/codex-callback.mjs';
 
 const name = z.string().regex(/^[a-z][a-z0-9-]{0,19}$/);
 const id = z.string().regex(/^[a-f0-9]{32}$/);

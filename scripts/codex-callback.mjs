@@ -1,12 +1,7 @@
-import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { codexCallbackId } from './lib/codex-callback.mjs';
 
-// Codex CallbackSpecific: hash the serialized server URL without its fragment.
-export function codexCallbackId(mcpUrl) {
-  const url = new URL(mcpUrl);
-  url.hash = '';
-  return createHash('sha256').update(url.href).digest().subarray(0, 9).toString('base64url');
-}
+export { codexCallbackId } from './lib/codex-callback.mjs';
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {

@@ -302,6 +302,14 @@
       "to": "scripts/codex-callback.mjs"
     },
     {
+      "from": "scripts/lib/codex-callback.d.mts",
+      "to": "scripts/lib/codex-callback.d.mts"
+    },
+    {
+      "from": "scripts/lib/codex-callback.mjs",
+      "to": "scripts/lib/codex-callback.mjs"
+    },
+    {
       "from": "scripts/dev.ts",
       "to": "scripts/dev.ts"
     },

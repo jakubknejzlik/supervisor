@@ -1,1 +1,1 @@
-export function codexCallbackId(mcpUrl: string): string;
+export { codexCallbackId } from './lib/codex-callback.mjs';

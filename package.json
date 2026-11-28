@@ -145,6 +145,8 @@
     "scripts/export-boundary.json",
     "scripts/export-templates/boundary.yml",
     "scripts/export-templates/checks.yml",
+    "scripts/lib/codex-callback.d.mts",
+    "scripts/lib/codex-callback.mjs",
     "scripts/prepare-sst.ts",
     "scripts/release-manifest.mjs",
     "scripts/release-metadata.ts",

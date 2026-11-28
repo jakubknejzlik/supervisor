@@ -1,12 +1,44 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { build } from 'esbuild';
 import { parseDeploymentConfig, loadDeploymentConfig, codexCallbackId } from '../config.ts';
 const single = () => JSON.parse(readFileSync('examples/deploy.config.example.json', 'utf8'));
 const example = () => { const input = single(); delete input.hostname; return { ...input, dashboardHostname: 'dashboard.example.invalid', mcpHostname: 'mcp.example.invalid' }; };
 const account = '00000000000000000000000000000000';
 const parse = value => parseDeploymentConfig(value, account, 'test');
 afterEach(() => vi.unstubAllEnvs());
+it('evaluates a bundled infra config as the entry point without running the callback CLI', async () => {
+  // Resolve temporary-directory symlinks so Node uses the same URL as argv[1].
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'infra-config-')));
+  try {
+    const outfile = join(scratch, 'config.mjs');
+    await build({
+      entryPoints: ['infra/config.ts'], outfile, bundle: true, platform: 'node', format: 'esm',
+      footer: { js: `
+        (await import('node:assert/strict')).equal(
+          import.meta.url, (await import('node:url')).pathToFileURL(process.argv[1]).href);
+      ` },
+    });
+    const result = spawnSync(process.execPath, [outfile, 'diff', '--stage', 'test'], { encoding: 'utf8' });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('');
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+});
+it.each([undefined, 7])('importing infra config preserves process.exitCode %s', async exitCode => {
+  const previous = process.exitCode;
+  try {
+    process.exitCode = exitCode;
+    vi.resetModules();
+    const config = await import('../config.ts');
+    expect(typeof config.loadDeploymentConfig).toBe('function');
+    expect(process.exitCode).toBe(exitCode);
+  } finally { process.exitCode = previous; }
+});
 it('accepts the documented example, normalizes humans and applies secure defaults', () => {
   const input = example();
   input.principals[0].email = 'REVIEWER@example.invalid';
