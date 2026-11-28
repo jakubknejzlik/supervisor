@@ -112,6 +112,8 @@ const en = {
   "reconnecting": "Reconnecting",
   "offline": "Offline",
   "clientClaim": "Checked — claimed by {actor} via {source}",
+  "checkResult": "Result: {result}",
+  "checkSourceManual": "manual check",
   "claimMissing": "Client claim not recorded",
   "notFoundPage": "Not found",
   "state_dependency": "Dependency",

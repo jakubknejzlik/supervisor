@@ -113,6 +113,8 @@ const cs = {
   "reconnecting": "Obnovuji spojení",
   "offline": "Bez připojení",
   "clientClaim": "Zkontrolováno — tvrzení od {actor} přes {source}",
+  "checkResult": "Výsledek: {result}",
+  "checkSourceManual": "ruční kontrolu",
   "claimMissing": "Tvrzení klienta není zaznamenáno",
   "notFoundPage": "Nenalezeno",
   "state_dependency": "Závislost",

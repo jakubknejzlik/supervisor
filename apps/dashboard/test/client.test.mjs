@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { SupervisorLive as policy, SupervisorTheme as theme, compareRecords } from '../src/app.js';
+import { SupervisorLive as policy, SupervisorTheme as theme, compareRecords, recordStateLabel, recordCheckDetails } from '../src/app.js';
 it('client version gating ignores duplicates, stale and malformed changes', () => {
   for (const event of [{ type: 'changed', version: 4 }, { type: 'changed', version: 5 }, { type: 'other', version: 6 }, { type: 'changed', version: '6' }, { type: 'changed', version: NaN }, null]) expect(policy.needsRefresh(event, 5)).toBe(false);
   expect(policy.needsRefresh({ type: 'changed', version: 6, ids: [] }, 5)).toBe(true);
@@ -81,4 +81,25 @@ it.each([
   expect(records.toSorted((a, b) => compareRecords(a, b, sort, 'en')).map(r => r.name)).toEqual(names);
   const tied = [{ name: 'Beta' }, { name: 'Alpha' }].map(r => ({ ...r, checkedAt: '2026-03-10T00:00:00Z' }));
   expect(tied.toSorted((a, b) => compareRecords(a, b, sort, 'en')).map(r => r.name)).toEqual(['Alpha', 'Beta']);
+});
+
+it.each([
+  ['en', 'Running', 'Review', 'Checked — claimed by alice@example.com via slack', 'Result: Sample result'],
+  ['cs', 'Rozpracováno', 'Ke kontrole', 'Zkontrolováno — tvrzení od alice@example.com přes slack', 'Výsledek: Sample result'],
+])('derives %s lifecycle badges and separate check details for current and legacy records', (locale, running, review, claim, result) => {
+  const metadata = { stateLabel: 'Same legacy check text', lastCheck: { actor: 'alice@example.com', source: 'slack', result: 'Sample result' }, generatedLabels: { state: 'clientClaim', values: { actor: 'alice@example.com', source: 'slack' } } };
+  expect(recordStateLabel({ ...metadata, state: 'running' }, locale)).toBe(running);
+  expect(recordStateLabel({ ...metadata, state: 'review' }, locale)).toBe(review);
+  expect(recordStateLabel({ ...metadata, state: 'awaiting_external_review' }, locale)).toBe('Awaiting external review');
+  expect(recordStateLabel({ ...metadata, state: 'awaitingExternalReview' }, locale)).toBe('Awaiting External Review');
+  expect(recordCheckDetails({ ...metadata, checkLabel: 'Legacy wording' }, locale)).toEqual([claim, result, 'Legacy wording']);
+  expect(recordCheckDetails({ state: 'running', stateLabel: 'Legacy wording' }, locale)).toEqual(['Legacy wording']);
+  expect(recordCheckDetails({ state: 'running', stateLabel: running }, locale)).toEqual([]);
+  expect(recordCheckDetails({ stateLabel: running, checkLabel: null, lastCheck: metadata.lastCheck }, locale)).toEqual([claim, result]);
+  expect(recordCheckDetails({ generatedLabels: metadata.generatedLabels }, locale)).toEqual([claim]);
+  expect(recordCheckDetails({ lastCheck: { actor: null } }, locale)).toEqual([locale === 'en' ? 'Client claim not recorded' : 'Tvrzení klienta není zaznamenáno']);
+  expect(recordCheckDetails({ lastCheck: { source: 'manual', result: '<script>sample</script>' } }, locale)).toEqual([
+    locale === 'en' ? 'Checked — claimed by Not recorded via manual check' : 'Zkontrolováno — tvrzení od Nedoloženo přes ruční kontrolu',
+    locale === 'en' ? 'Result: <script>sample</script>' : 'Výsledek: <script>sample</script>',
+  ]);
 });

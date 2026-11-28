@@ -223,7 +223,7 @@ describe('SQLite DO via real MCP SDK', () => {
     expect((await tool('list_records', { prefix: 'synthetic:💡' })).value.map(r => r.id)).toEqual(['synthetic:💡-unicode']);
     const data = await fetch(new URL('/api/data.json', base), { headers: { 'Cf-Access-Jwt-Assertion': token } }).then(r => r.json());
     expect(data.schemaVersion).toBe(1);
-    expect(data.records.find(r => r.id === 'synthetic:check')).toMatchObject({ rev: 3, evidenceType: 'client_claim', independentFunctionalTest: false, stateLabel: `Checked — claimed by ${actor} via slack`, lastCheck: { actor, source: 'slack', clientId: null } });
+    expect(data.records.find(r => r.id === 'synthetic:check')).toMatchObject({ rev: 3, evidenceType: 'client_claim', independentFunctionalTest: false, stateLabel: 'Verification', lastCheck: { actor, source: 'slack', clientId: null } });
     expect(data.records.every(r => r.id.startsWith('synthetic:'))).toBe(true);
     const html = await fetch(base, { headers: { 'Cf-Access-Jwt-Assertion': token } }).then(r => r.text());
     expect(html).toContain('name="supervisor-data-url" content="/api/data.json"');

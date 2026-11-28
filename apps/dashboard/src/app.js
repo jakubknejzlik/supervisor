@@ -1,7 +1,7 @@
 import { githubNotesUrl, parseStable } from '@supervisor/core/release-shared';
 import { parseDueDate, deadlineStatus } from '@supervisor/core/due-date';
 import { effectiveCategory } from '@supervisor/core/category';
-import { resolveLocale, persistLocale, translate, formatTimestamp, stateKey } from '@supervisor/core/i18n';
+import { resolveLocale, persistLocale, translate, formatTimestamp, lifecycleLabel } from '@supervisor/core/i18n';
 'use strict';
 const priorityRank = { highest: 5, high: 4, medium: 3, low: 2, lowest: 1 };
 const priorityLevelOf = record => String(typeof record.priority === 'string' ? record.priority : record.priority?.level || '').trim().toLowerCase();
@@ -20,6 +20,29 @@ export function compareRecords(a, b, sort, locale) {
   if (sort === 'name' || sort === 'due-asc') return a.name.localeCompare(b.name, locale);
   const at = Date.parse(a.checkedAt) || 0, bt = Date.parse(b.checkedAt) || 0;
   return (sort === 'checked-asc' ? at - bt : bt - at) || a.name.localeCompare(b.name, locale);
+}
+
+export const recordStateLabel = (record, locale) => lifecycleLabel(locale, record.state);
+
+// Older snapshots may contain a check in stateLabel or generatedLabels.state.
+export function recordCheckDetails(record, locale) {
+  const details = [];
+  const check = record.lastCheck;
+  const text = value => typeof value === 'string' && value.trim() ? value : '';
+  if (check && typeof check === 'object') {
+    if (text(check.actor) || text(check.source)) details.push(translate(locale, 'clientClaim', {
+      actor: text(check.actor) || translate(locale, 'missing'),
+      source: check.source === 'manual' ? translate(locale, 'checkSourceManual') : text(check.source) || translate(locale, 'missing'),
+    }));
+    else if ('actor' in check) details.push(translate(locale, 'claimMissing'));
+    if (text(check.result)) details.push(translate(locale, 'checkResult', { result: check.result }));
+  } else if (record.generatedLabels?.state === 'clientClaim' || record.generatedLabels?.state === 'claimMissing') {
+    details.push(translate(locale, record.generatedLabels.state, record.generatedLabels.values));
+  }
+  const legacy = Object.hasOwn(record, 'checkLabel') ? text(record.checkLabel)
+    : record.generatedLabels?.state ? '' : text(record.stateLabel);
+  if (legacy && !['en', 'cs'].some(language => legacy === recordStateLabel(record, language)) && !details.includes(legacy)) details.push(legacy);
+  return details;
 }
 
 // Pure policy functions shared with the Node unit tests.
@@ -125,7 +148,7 @@ if (typeof document !== 'undefined') {
   let category = params.get('category');
   const fold = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const formatDate = value => formatTimestamp(value, locale, data.timezone || 'UTC');
-  const stateLabel = record => record.generatedLabels?.state ? t(record.generatedLabels.state, record.generatedLabels.values) : record.stateLabel || t(stateKey(record.state));
+  const stateLabel = record => recordStateLabel(record, locale);
   const kindLabel = record => record.generatedLabels?.kind ? t(record.generatedLabels.kind) : record.kind;
   const el = (tag, text, cls) => {
     const node = document.createElement(tag);
@@ -226,7 +249,7 @@ if (typeof document !== 'undefined') {
     section(t('lastResult'), record.status);
     const context = section(t('context'), record.goal);
     const metadata = el('dl', undefined, 'record-metadata');
-    [[t('owner'), record.owner || t('missing')], [t('checked'), formatDate(record.checkedAt)],
+    [[t('owner'), record.owner || t('missing')], [t('checked'), [formatDate(record.checkedAt), ...recordCheckDetails(record, locale)].join(' · ')],
       [t('dueDate'), formatDate(parseDueDate(record.dueDate))], [t('evidenceDate'), formatDate(record.sourceAt)], [t('updated'), formatDate(record.updatedAt)]].forEach(([label, value]) => {
       const item = el('div'); item.append(el('dt', label), el('dd', value)); metadata.append(item);
     });

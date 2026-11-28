@@ -32,11 +32,12 @@ it('localizes generated labels and preserves record text, identity projection an
   const cs = dashboardData({ version: 2, records }, undefined, 'cs');
   expect(en.records[0].stateLabel).toBe('Running'); expect(cs.records[0].stateLabel).toBe('Rozpracováno');
   expect(cs.records[0].kind).toBe('Úkol'); expect(en.records[0].kind).toBe('Task');
-  expect(cs.records[1].stateLabel).toBe('Zkontrolováno — tvrzení od Sample actor přes manual');
-  expect(en.records[1].stateLabel).toBe('Checked — claimed by Sample actor via manual');
+  expect(cs.records[1].stateLabel).toBe('K ověření');
+  expect(en.records[1].stateLabel).toBe('Verification');
   for (const snapshot of [en, cs]) {
     expect(snapshot.records[0].name).toBe('Původní text');
-    expect(snapshot.records[2].stateLabel).toBe('Custom state text');
+    expect(snapshot.records[2].checkLabel).toBe('Custom state text');
+    expect(snapshot.records[1].lastCheck).toEqual(records[1].data.lastCheck);
     expect(snapshot.records[2].kind).toBe('Custom kind');
     expect(snapshot.records[2].status).toBe('Původní výsledek');
     expect(snapshot.records.every(record => record.waitingOnYou === false)).toBe(true);

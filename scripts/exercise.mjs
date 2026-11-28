@@ -35,7 +35,9 @@ export async function exercise(baseUrl, headers, label) {
     const data = await response.json();
     const row = data.records.find(row => row.id === id);
     assert.equal(row.rev, 2); assert.equal(row.checkedAt, record.checkedAt); assert.equal(data.schemaVersion, 1);
-    assert.equal(row.stateLabel, `Checked — claimed by ${record.data.lastCheck.actor} via manual`);
+    assert.equal(row.stateLabel, 'Verification');
+    assert.deepEqual(row.lastCheck, record.data.lastCheck);
+    assert.equal(row.checkLabel, null);
     console.log(`${label}: GET /api/data.json OK (synthetic row rev=2 visible, no Git/publish)`);
     const html = await fetch(new URL('/', baseUrl), { headers, redirect: 'error' }).then(r => r.text());
     assert.ok(html.includes('name="supervisor-data-url" content="/api/data.json"'));

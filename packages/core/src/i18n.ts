@@ -34,6 +34,13 @@ export function stateKey(state: unknown): string {
   const key = 'state_' + String(state);
   return Object.hasOwn(en, key) ? key : 'state_unknown';
 }
+// Lifecycle labels depend only on the state key, including for legacy records.
+export function lifecycleLabel(locale: Locale, state: unknown): string {
+  const key = stateKey(state);
+  if (key !== 'state_unknown' || state === 'unknown') return translate(locale, key);
+  const readable = String(state ?? '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim();
+  return readable ? readable.charAt(0).toUpperCase() + readable.slice(1) : translate(locale, key);
+}
 export function displayTimezone(value?: string): string {
   try { if (value) { new Intl.DateTimeFormat('en', { timeZone: value }); return value; } } catch { /* invalid optional configuration */ }
   return 'UTC';

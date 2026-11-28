@@ -134,7 +134,7 @@ test('literal state all has its own option, filtering and exact URL round-trip',
     { ...row, id: 'filter:other-state', name: 'Other state', state: 'running', stateLabel: 'Running' },
   ]);
   const state = page.locator('#state');
-  await expect(state.locator('option')).toHaveText(['All states', 'all', 'Running']);
+  await expect(state.locator('option')).toHaveText(['All states', 'All', 'Running']);
   await expect(state.locator('option[value="all"]')).toHaveCount(1);
   await expect(page.locator('#rows .summary-row')).toHaveCount(2);
   await state.selectOption('all');
