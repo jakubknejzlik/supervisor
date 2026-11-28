@@ -628,6 +628,25 @@ clients/URIs fail.
 | `codex` | `http://127.0.0.1:<explicit-port>/callback/<id>`, where the ID is derived from this deployment's exact MCP URL; see below. Does not require `allowLocalProbe`. | Not allowed, even if `false`. |
 | `local-probe` | Only with `allowLocalProbe:true`: `http://127.0.0.1:<explicit-port>/callback` with a matching running listener. Port changes require an exact config update. | Not allowed, even if `false`. |
 
+### Existing deployment callback updates
+
+After editing private `mcpClients`, use the original existing deployment directory
+with its existing app, account, state and private environment selection
+(`SUPERVISOR_CONFIG`, `CLOUDFLARE_DEFAULT_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`).
+Replace `<stage>` with that deployment's `config.stage`: review
+`sst diff --stage <stage>`, then run `sst deploy --stage <stage>` only after the
+plan has been reviewed and deployment is authorized. Use the installed pinned CLI:
+
+```sh
+bunx --no-install sst diff --stage <stage>
+bunx --no-install sst deploy --stage <stage>
+```
+
+A plain installer rerun is not the update path: changing private `mcpClients`
+changes the config digest, so the installer correctly stops on a mismatch with
+its receipt. Live DCR, consent and a successful `list_records` call remain
+separate acceptance checks after deployment.
+
 ### Hosted ChatGPT plugin
 
 For a new ChatGPT setup, add this entry to `mcpClients` in your private config
@@ -661,7 +680,8 @@ gate login. Use the opt-in only when that registration scope is acceptable;
 keep it disabled for exact-only registration. It does not add another OAuth
 server or change where application data is stored.
 
-Deploy through the normal reviewed process, create and authorize the hosted
+For an existing deployment, follow the [manual callback config update path](#existing-deployment-callback-updates)
+from its original deployment directory, then create and authorize the hosted
 plugin using the exact `https://<host>/mcp` URL, then select that authorized plugin
 in the intended chat. Ask ChatGPT to call `list_records` and verify the MCP tool
 result in that chat. Authorization alone does not prove the plugin is selected
@@ -734,7 +754,8 @@ union. Split and fresh single-host modes use `McpAccess`; Dashboard OAuth stays
 disabled in every mode. No pattern flag or `allowLocalProbe` opt-in is needed,
 and `allowAnyOnLocalhost` and `allowAnyOnLoopback` remain false.
 
-Deploy the config through the normal reviewed process, then run:
+For an existing deployment, follow the [manual callback config update path](#existing-deployment-callback-updates)
+from its original deployment directory, then run:
 
 ```sh
 codex mcp login supervisor
