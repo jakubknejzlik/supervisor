@@ -8,7 +8,9 @@
     "./schema": "./src/schema.ts",
     "./canonical": "./src/canonical.ts",
     "./identity": "./src/identity.ts",
-    "./i18n": "./src/i18n.ts"
+    "./i18n": "./src/i18n.ts",
+    "./release": "./src/release.ts",
+    "./release-shared": "./src/release-shared.ts"
   },
   "dependencies": {
     "zod": "3.25.76"

@@ -1,3 +1,4 @@
+import { buildDefines } from '../scripts/build-info.mjs';
 import * as cf from '@pulumi/cloudflare';
 import { all, output, secret } from '@pulumi/pulumi';
 import { loadDeploymentConfig, type DeploymentConfig } from './config';
@@ -59,9 +60,10 @@ export function supervisor(config: DeploymentConfig = loadDeploymentConfig()) {
   const worker = new sst.cloudflare.Worker('Supervisor', {
     accountId: config.accountId, handler: 'apps/worker/src/worker.ts', url: false,
     dev: false,
+    build: { esbuild: { define: buildDefines() } },
     compatibility: { date: '2026-11-23', flags: ['nodejs_compat'] },
     migrations: [{ tag: 'v1', newSqliteClasses: ['SupervisorStore'] }],
-    environment: { ACCESS_TEAM_DOMAIN: config.accessTeamDomain, ACCESS_AUDS: audiences, DISPLAY_TIMEZONE: config.displayTimezone },
+    environment: { ACCESS_TEAM_DOMAIN: config.accessTeamDomain, ACCESS_AUDS: audiences, DISPLAY_TIMEZONE: config.displayTimezone, UPDATE_CHECK_ENABLED: String(config.updateCheck.enabled), ...(config.updateCheck.repository ? { UPDATE_CHECK_REPOSITORY: config.updateCheck.repository } : {}), ...(config.updateCheck.url ? { UPDATE_CHECK_URL: config.updateCheck.url } : {}) },
     transform: { worker(args) {
       args.bindings = all([output(args.bindings), secret(JSON.stringify(Object.fromEntries(
         config.principals.map(principal => [principal.email, principal.capabilities]),

@@ -1,0 +1,117 @@
+import { expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { resolve, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { releaseKind, releaseMetadata } from '../release-metadata.ts';
+import { latestSchema } from '@supervisor/core/release';
+import { buildDefines } from '../build-info.mjs';
+import { build } from 'esbuild';
+
+it('release metadata generator emits the complete stable schema from version and tag', () => {
+  const value = releaseMetadata('0.1.0', 'v0.1.0', 'example-owner/supervisor', '2026-11-28T00:00:00Z');
+  expect(latestSchema.parse(value)).toEqual({ schema: 1, version: '0.1.0', tag: 'v0.1.0', publishedAt: '2026-11-28T00:00:00Z', notesUrl: 'https://github.com/example-owner/supervisor/releases/tag/v0.1.0' });
+});
+it('release metadata CLI fails for a tag mismatch', () => {
+  const result = spawnSync('bun', ['scripts/release-metadata.ts', 'v9.9.9'], { encoding: 'utf8' });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain('Release tag must equal');
+});
+it('prereleases are classified for GitHub but cannot generate stable latest.json', () => {
+  expect(releaseKind('0.2.0-rc.1', 'v0.2.0-rc.1')).toBe('prerelease');
+  expect(releaseKind('0.2.0-rc-candidate.1', 'v0.2.0-rc-candidate.1')).toBe('prerelease');
+  expect(() => releaseMetadata('0.2.0-rc.1', 'v0.2.0-rc.1', 'example-owner/supervisor')).toThrow('stable semver');
+  for (const value of ['0.2.0+build', '0.2.0-01', '01.2.0-rc.1']) expect(() => releaseKind(value, `v${value}`)).toThrow('Invalid release');
+});
+it('Worker build defines inject the root version and an explicit commit into the bundle', async () => {
+  const original = process.env.SUPERVISOR_BUILD_COMMIT;
+  try {
+    process.env.SUPERVISOR_BUILD_COMMIT = 'abc1234';
+    const define = buildDefines();
+    const result = await build({ entryPoints: ['apps/worker/src/build.ts'], bundle: true, write: false, format: 'esm', define });
+    expect(result.outputFiles[0].text).toContain(JSON.parse(readFileSync('package.json')).version);
+    expect(result.outputFiles[0].text).toContain('abc1234');
+    process.env.SUPERVISOR_BUILD_COMMIT = 'invalid';
+    expect(JSON.parse(buildDefines().__SUPERVISOR_COMMIT__)).toBe('unknown');
+  } finally { if (original === undefined) delete process.env.SUPERVISOR_BUILD_COMMIT; else process.env.SUPERVISOR_BUILD_COMMIT = original; }
+});
+it('release workflow repeats every existing gate and grants write access only to publication', () => {
+  const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
+  const release = readFileSync('.github/workflows/release.yml', 'utf8');
+  for (const [, command] of ci.matchAll(/      - run: (.+)/g)) expect(release).toContain(`      - run: ${command}`);
+  expect(release.match(/contents: write/g)).toHaveLength(1);
+  expect(release.split('  publish:')[0]).not.toContain('contents: write');
+  expect(release).not.toMatch(/sst (?:deploy|diff)/);
+  expect(release).toContain('--prerelease --latest=false');
+});
+
+it('build commit falls back to unknown outside a Git checkout', () => {
+  const parent = resolve(tmpdir()); mkdirSync(parent, { recursive: true });
+  const scratch = mkdtempSync(join(parent, 'build-info-'));
+  try {
+    writeFileSync(join(scratch, 'package.json'), JSON.stringify({ version: '0.1.0' }));
+    const env = { ...process.env, GIT_CEILING_DIRECTORIES: parent }; delete env.SUPERVISOR_BUILD_COMMIT; delete env.GIT_DIR; delete env.GIT_WORK_TREE;
+    const code = `import { buildDefines } from ${JSON.stringify(pathToFileURL(resolve('scripts/build-info.mjs')).href)}; console.log(JSON.stringify(buildDefines()));`;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: scratch, env, encoding: 'utf8' });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(JSON.parse(result.stdout).__SUPERVISOR_COMMIT__)).toBe('unknown');
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+});
+
+
+it('release workflow audits all tag refs before publishing exactly the tagged notes file', () => {
+  const workflow = readFileSync('.github/workflows/release.yml', 'utf8');
+  const [verify, publish] = workflow.split('  publish:');
+  expect(verify).toContain("'+refs/tags/*:refs/tags/*'");
+  expect(verify).toContain('node scripts/scan-public-history.mjs --all-refs --generic');
+  expect(verify).toContain('refs/tags/$RELEASE_TAG^{commit}');
+  expect(verify).toContain('git cat-file -t HEAD:docs/release-notes.md');
+  expect(verify).toContain('git show HEAD:docs/release-notes.md > "$RUNNER_TEMP/release-notes.md"');
+  expect(verify).toContain('test -s "$RUNNER_TEMP/release-notes.md"');
+  expect(verify).not.toContain('continue-on-error');
+  expect(publish).toContain('needs: verify');
+  expect(publish).toContain('name: release-notes');
+  expect(publish.match(/--notes-file release-notes.md/g)).toHaveLength(2);
+  expect(publish).not.toMatch(/--generate-notes|--notes /);
+  expect(JSON.parse(readFileSync('scripts/export-boundary.json')).files).toContainEqual({ from: 'docs/release-notes.md', to: 'docs/release-notes.md' });
+  expect(readFileSync('docs/release-notes.md', 'utf8').trim()).not.toBe('');
+});
+
+
+it('release metadata requires a valid configured repository and uses it for notes', () => {
+  for (const repository of [undefined, '', 'owner', 'owner/repo/extra', 'owner/repo?query', 'owner/repo\n']) {
+    expect(() => releaseMetadata('0.1.0', 'v0.1.0', repository)).toThrow('owner/repo');
+  }
+  expect(releaseMetadata('0.1.0', 'v0.1.0', 'another-owner/custom.repo').notesUrl)
+    .toBe('https://github.com/another-owner/custom.repo/releases/tag/v0.1.0');
+  const workflow = readFileSync('.github/workflows/release.yml', 'utf8');
+  expect(workflow).toContain('GITHUB_REPOSITORY: ${{ github.repository }}');
+});
+
+it('metadata CLI uses GITHUB_REPOSITORY and fails closed when it is absent', () => {
+  const parent = resolve(tmpdir()); mkdirSync(parent, { recursive: true });
+  const scratch = mkdtempSync(join(parent, 'release-metadata-'));
+  try {
+    const tag = `v${JSON.parse(readFileSync('package.json')).version}`;
+    const destination = join(scratch, 'latest.json');
+    const env = { ...process.env, GITHUB_REPOSITORY: 'example-owner/supervisor' };
+    const run = () => spawnSync('bun', ['scripts/release-metadata.ts', tag, destination], { env, encoding: 'utf8' });
+    expect(run().status).toBe(0);
+    expect(JSON.parse(readFileSync(destination)).notesUrl).toBe(`https://github.com/${env.GITHUB_REPOSITORY}/releases/tag/${tag}`);
+    delete env.GITHUB_REPOSITORY;
+    expect(run().status).not.toBe(0);
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+});
+
+it('the exported tree has no hardcoded GitHub supervisor release source except the example placeholder', () => {
+  const manifest = JSON.parse(readFileSync('scripts/export-boundary.json'));
+  const findings = [];
+  for (const { from } of manifest.files) {
+    const content = readFileSync(from, 'utf8');
+    for (const match of content.matchAll(/github\.com\/([^/\s]+)\/supervisor\/(?:releases(?:\/|\b)|blob\/[^/\s]+\/docs\/releases\.md)/g)) {
+      if (match[1] !== 'example-owner') findings.push(from);
+    }
+  }
+  expect(findings).toEqual([]);
+});

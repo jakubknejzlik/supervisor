@@ -177,3 +177,22 @@ for (const [label, change] of [
 it('rejects legacy host in split mode', () => {
   expect(() => parse({ ...example(), legacyMcpHostname: 'old.example.invalid' })).toThrow('Values redacted');
 });
+
+it('update checks default on and allow an explicit disable or HTTPS fork URL', () => {
+  expect(parseDeploymentConfig(example(), account).updateCheck).toEqual({ enabled: true });
+  expect(parseDeploymentConfig({ ...example(), updateCheck: { enabled: false } }, account).updateCheck).toEqual({ enabled: false });
+  expect(parseDeploymentConfig({ ...example(), updateCheck: { url: 'https://example.invalid/latest.json' } }, account).updateCheck).toEqual({ enabled: true, url: 'https://example.invalid/latest.json' });
+});
+it.each(['http://example.invalid/latest.json', 'https://user:pass@example.invalid/latest.json', 'https://example.invalid/latest.json?host=private', 'https://example.invalid/latest.json#fragment'])('rejects unsafe updateCheck URL %s', url => {
+  expect(() => parseDeploymentConfig({ ...example(), updateCheck: { url } }, account)).toThrow('Invalid deployment config');
+});
+
+
+it('accepts an explicit release repository and rejects anything outside owner/repo', () => {
+  for (const repository of ['example-owner/supervisor', 'Another-Owner/custom.repo_1']) {
+    expect(parseDeploymentConfig({ ...example(), updateCheck: { repository } }, account).updateCheck).toEqual({ enabled: true, repository });
+  }
+  for (const repository of ['', 'owner', 'owner/repo/extra', 'owner/repo?query', 'owner/repo#fragment', 'owner/repo\n', 'owner/repo\r', ' owner/repo', 'owner/repo ', 'owner_name/repo', 'https://github.com/owner/repo']) {
+    expect(() => parseDeploymentConfig({ ...example(), updateCheck: { repository } }, account)).toThrow('Invalid deployment config');
+  }
+});

@@ -7,13 +7,15 @@ import { schemas, isWrite, type Tool } from '@supervisor/core/schema';
 import { SupervisorStore, type StoreEnv } from './store';
 import { dashboardData } from './dashboard';
 import assets from './generated/assets';
+import { build } from './build';
+import { releaseNotice, type UpdateEnv } from './releases';
 export { SupervisorStore };
-export type Env = AuthEnv & StoreEnv & { STORE: DurableObjectNamespace<SupervisorStore>; DISPLAY_TIMEZONE?: string };
+export type Env = AuthEnv & StoreEnv & UpdateEnv & { STORE: DurableObjectNamespace<SupervisorStore>; DISPLAY_TIMEZONE?: string };
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow' };
 
 export function createWorker(testKey?: JWTVerifyGetKey): ExportedHandler<Env> {
   return {
-    async fetch(request, env) {
+    async fetch(request, env, ctx) {
       const url = new URL(request.url);
       const store = env.STORE.get(env.STORE.idFromName('supervisor-store-v1'));
       let identity;
@@ -27,13 +29,18 @@ export function createWorker(testKey?: JWTVerifyGetKey): ExportedHandler<Env> {
         if (!identity.capabilities.includes('supervisor:read')) return Response.json({ error: 'insufficient_scope' }, { status: 403, headers });
         return store.fetch(request);
       }
+      if (url.pathname === '/api/release.json') {
+        if (!identity.capabilities.includes('supervisor:read')) return Response.json({ error: 'insufficient_scope' }, { status: 403, headers });
+        if (request.method !== 'GET') return new Response(null, { status: 405, headers });
+        return Response.json(await releaseNotice(build.version, env, ctx), { headers });
+      }
       if (url.pathname === '/api/data.json') {
         if (!identity.capabilities.includes('supervisor:read')) return Response.json({ error: 'insufficient_scope' }, { status: 403, headers });
         if (request.method !== 'GET') return new Response(null, { status: 405, headers });
         return Response.json(dashboardData(await store.dashboard(), identity, locale, displayTimezone(env.DISPLAY_TIMEZONE)), { headers });
       }
       if (url.pathname === '/mcp') {
-        const server = new McpServer({ name: 'supervisor-live', version: '0.1.0' });
+        const server = new McpServer({ name: 'supervisor-live', version: build.version });
         for (const name of Object.keys(schemas) as Tool[]) {
           server.registerTool(name, {
             description: `${name}: requires ${isWrite(name) ? 'supervisor:write' : 'supervisor:read'} application capability.`,

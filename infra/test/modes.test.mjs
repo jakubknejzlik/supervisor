@@ -22,10 +22,11 @@ vi.stubGlobal('sst', { cloudflare: { Worker: class {
 } } });
 afterAll(() => vi.unstubAllGlobals());
 const value = input => output(input).promise();
-async function graph(mode, connectorCallbackPattern, mcpClients) {
+async function graph(mode, connectorCallbackPattern, mcpClients, updateCheck) {
   captured.length = 0;
   const input = JSON.parse(readFileSync('examples/deploy.config.example.json', 'utf8'));
   delete input.hostname;
+  if (updateCheck) input.updateCheck = updateCheck;
   if (mode === 'split') Object.assign(input, { dashboardHostname: 'dashboard.example.invalid', mcpHostname: 'mcp.example.invalid' });
   else Object.assign(input, { hostname: 'dashboard.example.invalid', ...(mode === 'legacy' ? { legacyMcpHostname: 'mcp.example.invalid' } : {}) });
   input.allowLocalProbe = true;
@@ -87,9 +88,15 @@ const baselineHashes = {
   single: 'd54821123e59bcd4ee776c8ba50d09d2cc6cd56265c822e6a34ca9b7ef916997',
   split: '1e142cbf2534078db20760bdde711cc536c9f7e83cff4a2db31ab8a483c22151',
 };
-it.each(['legacy', 'single', 'split'])('keeps serialized %s graph bytes identical to baseline without the flag or with false', async mode => {
+it.each(['legacy', 'single', 'split'])('preserves the %s baseline graph except explicit release build and update-check settings', async mode => {
   for (const flag of [undefined, false]) {
     const { entries } = await graph(mode, flag);
+    const worker = entries.find(entry => entry.kind === 'Worker');
+    expect(JSON.parse(worker.args.build.esbuild.define.__SUPERVISOR_VERSION__)).toBe(JSON.parse(readFileSync('package.json')).version);
+    expect(worker.args.environment.UPDATE_CHECK_ENABLED).toBe('true');
+    // Exclude only the new, separately asserted release settings from the old hash.
+    delete worker.args.build;
+    delete worker.args.environment.UPDATE_CHECK_ENABLED;
     expect(createHash('sha256').update(JSON.stringify(entries)).digest('hex')).toBe(baselineHashes[mode]);
   }
 });
@@ -132,4 +139,13 @@ it('legacy with exact callbacks and ChatGPT opt-in keeps legacy exact only and p
   const allowed = name => migration.entries.find(entry => entry.name === name).args.oauthConfiguration.dynamicClientRegistration.allowedUris;
   expect(allowed('McpAccess')).toEqual(exactUris);
   expect(allowed('McpPathAccess')).toEqual([...exactUris, connectorPattern]);
+});
+
+
+it('passes the configured release repository, URL override and disable switch to the Worker', async () => {
+  const updateCheck = { repository: 'example-owner/supervisor', url: 'https://example.invalid/latest.json', enabled: false };
+  const { entries } = await graph('single', undefined, undefined, updateCheck);
+  expect(entries.find(entry => entry.kind === 'Worker').args.environment).toMatchObject({
+    UPDATE_CHECK_REPOSITORY: updateCheck.repository, UPDATE_CHECK_URL: updateCheck.url, UPDATE_CHECK_ENABLED: 'false',
+  });
 });

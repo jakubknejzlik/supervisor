@@ -368,6 +368,62 @@
     {
       "from": "apps/worker/test/routes.test.mjs",
       "to": "apps/worker/test/routes.test.mjs"
+    },
+    {
+      "from": ".github/workflows/release.yml",
+      "to": ".github/workflows/release.yml"
+    },
+    {
+      "from": "docs/release-notes.md",
+      "to": "docs/release-notes.md"
+    },
+    {
+      "from": "docs/releases.md",
+      "to": "docs/releases.md"
+    },
+    {
+      "from": "packages/core/src/release.ts",
+      "to": "packages/core/src/release.ts"
+    },
+    {
+      "from": "packages/core/src/release-shared.ts",
+      "to": "packages/core/src/release-shared.ts"
+    },
+    {
+      "from": "packages/core/test/release.test.mjs",
+      "to": "packages/core/test/release.test.mjs"
+    },
+    {
+      "from": "apps/worker/src/build.ts",
+      "to": "apps/worker/src/build.ts"
+    },
+    {
+      "from": "apps/worker/src/releases.ts",
+      "to": "apps/worker/src/releases.ts"
+    },
+    {
+      "from": "apps/worker/test/releases.test.mjs",
+      "to": "apps/worker/test/releases.test.mjs"
+    },
+    {
+      "from": "apps/dashboard/test/e2e/releases.spec.mjs",
+      "to": "apps/dashboard/test/e2e/releases.spec.mjs"
+    },
+    {
+      "from": "scripts/build-info.mjs",
+      "to": "scripts/build-info.mjs"
+    },
+    {
+      "from": "scripts/release-metadata.ts",
+      "to": "scripts/release-metadata.ts"
+    },
+    {
+      "from": "scripts/test/release.test.mjs",
+      "to": "scripts/test/release.test.mjs"
+    },
+    {
+      "from": "scripts/build-info.d.mts",
+      "to": "scripts/build-info.d.mts"
     }
   ]
 }

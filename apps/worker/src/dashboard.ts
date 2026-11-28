@@ -2,6 +2,8 @@ import { translate, stateKey, type Locale } from '@supervisor/core/i18n';
 import { waitingOnYou } from '@supervisor/core/identity';
 import type { Identity, RecordValue } from '@supervisor/core/schema';
 
+import { build } from './build';
+
 const LINK_KEYS = ['slack', 'changes', 'preview', 'issues', 'other'] as const;
 // Free-form MCP data may carry partial links (e.g. only slack/changes); always emit all slots.
 export function normalizeLinks(links: unknown) {
@@ -13,7 +15,7 @@ export function normalizeLinks(links: unknown) {
 export function dashboardData(snapshot: { version: number; records: RecordValue[] }, viewer?: Identity, locale: Locale = 'en', timezone = 'UTC') {
   const { records, version } = snapshot;
   return {
-    schemaVersion: 1, version, title: translate(locale, 'appTitle'), locale, timezone,
+    schemaVersion: 1, version, build, title: translate(locale, 'appTitle'), locale, timezone,
     generatedAt: new Date().toISOString(), sourceRevision: `do:${version}`,
     repository: null, sourceCoverage: [],
     records: records.map(r => {

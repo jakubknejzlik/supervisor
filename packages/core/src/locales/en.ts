@@ -1,4 +1,8 @@
 const en = {
+  "releaseAvailable": "Supervisor v{latest} is available (installed v{installed})",
+  "releaseNotes": "Release notes",
+  "howToUpdate": "How to update",
+
   "theme": "Color theme",
   "themeLight": "Light",
   "themeDark": "Dark",

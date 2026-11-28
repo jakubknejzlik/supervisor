@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { z } from 'zod';
+import { validReleaseRepository, validUpdateUrl } from '@supervisor/core/release';
 import { emailAddress } from '@supervisor/core/schema';
 
 const name = z.string().regex(/^[a-z][a-z0-9-]{0,19}$/);
@@ -24,6 +25,7 @@ const condition = z.union([
   z.object({ loginMethod: z.object({ id: idp }).strict() }).strict(),
 ]);
 const common = z.object({
+  updateCheck: z.object({ enabled: z.boolean().default(true), repository: z.string().refine(validReleaseRepository, 'Expected owner/repo').optional(), url: z.string().refine(validUpdateUrl, 'Expected HTTPS URL without credentials, query or fragment').optional() }).strict().default({}),
   appName: name,
   stage: name,
   zoneId: id,

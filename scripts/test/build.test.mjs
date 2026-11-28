@@ -13,6 +13,9 @@ it('ships a UI-only shell and schema-valid optional sample writes', async () => 
   const sample = JSON.parse(readFileSync('examples/sample-records.json', 'utf8'));
   for (const item of sample) expect(schemas.upsert_record.parse(item)).toEqual(item);
   await checkBundle();
+  const worker = readFileSync('dist/worker.mjs', 'utf8');
+  expect(worker).toContain(JSON.stringify(JSON.parse(readFileSync('package.json', 'utf8')).version));
+  expect(worker).not.toContain('__SUPERVISOR_VERSION__');
 });
 it('fails the deployed-bundle gate when test authentication enters an embedded asset', async () => {
   const file = 'apps/worker/src/generated/assets.ts';

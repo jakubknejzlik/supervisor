@@ -429,3 +429,13 @@ These probes can write synthetic records or register a test OAuth client. Run
 them only against an explicitly authorized separate sample account, never as part
 of offline tests. Do not print or commit tokens. No remote probe is required for
 local development or the clean-export proof.
+
+## Release source
+
+To enable update notices, merge `{"updateCheck":{"repository":"example-owner/supervisor"}}`
+into your private deployment config, using the repository you installed from.
+The value must match `^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$` exactly. Without it, the
+Worker makes no release requests and shows no notice; `updateCheck.enabled: false`
+also disables checks. The planned `supervisor setup` (issue #8) will fill the
+repository from the installed release. See [release configuration and privacy](releases.md#update-check-and-privacy)
+for the derived URLs and optional HTTPS metadata URL override.

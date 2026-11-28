@@ -1,5 +1,9 @@
 import en from "./en";
 const cs = {
+  "releaseAvailable": "Je dostupný Supervisor v{latest} (nainstalováno v{installed})",
+  "releaseNotes": "Poznámky k vydání",
+  "howToUpdate": "Jak aktualizovat",
+
   "theme": "Barevný režim",
   "themeLight": "Světlý",
   "themeDark": "Tmavý",

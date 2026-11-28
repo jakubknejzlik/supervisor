@@ -1,3 +1,4 @@
+import { githubNotesUrl, parseStable } from '@supervisor/core/release-shared';
 import { effectiveCategory } from '@supervisor/core/category';
 import { resolveLocale, persistLocale, translate, formatTimestamp, stateKey } from '@supervisor/core/i18n';
 'use strict';
@@ -451,8 +452,25 @@ if (typeof document !== 'undefined') {
     const href = attentionCount ? './favicon-review.svg' : './favicon.svg';
     if (icon.getAttribute('href') !== href) icon.setAttribute('href', href);
   }
+  let release = null;
+  function renderRelease() {
+    const node = $('release-notice');
+    node.replaceChildren();
+    node.hidden = !release?.available || !parseStable(release?.latest) || !parseStable(release?.installed);
+    if (node.hidden) return;
+    node.append(t('releaseAvailable', release));
+    const notes = githubNotesUrl(release.notesUrl);
+    const upgrade = githubNotesUrl(release.howToUpdateUrl);
+    const links = [...(notes ? [[t('releaseNotes'), notes]] : []), ...(upgrade ? [[t('howToUpdate'), upgrade]] : [])];
+    for (const [label, href] of links) {
+      const link = el('a', label); link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer';
+      node.append(' · ', link);
+    }
+  }
   function updateSummary() {
     updateTab();
+    $('build-version').textContent = data.build ? ` · v${data.build.version} · ${data.build.commit}` : '';
+    renderRelease();
     $('published').textContent = formatDate(data.generatedAt) + ' · ' + (data.timezone || 'UTC');
     $('published').dateTime = data.generatedAt;
     $('stat-all').textContent = String(records.length);
@@ -498,6 +516,12 @@ if (typeof document !== 'undefined') {
   updateSummary();
   render();
   renderRecordModal();
+  if (configuredDataUrl && location.protocol !== 'file:') {
+    // Independent of snapshot rendering and refresh; errors leave the notice hidden.
+    void fetch('/api/release.json', { credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
+      .then(response => response.ok ? response.json() : null)
+      .then(value => { release = value; renderRelease(); }).catch(() => {});
+  }
   // Static builds contain no opt-in meta: no connection attempts or UI changes.
   const wsPath = (/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="supervisor-ws-url"]')))?.content;
   if (wsPath && typeof WebSocket !== 'undefined' && location.protocol !== 'file:') {

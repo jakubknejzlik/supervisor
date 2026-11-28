@@ -1,0 +1,108 @@
+name: Versioned release
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      kind: ${{ steps.version.outputs.kind }}
+    steps:
+      - name: Quiet checkout exact candidate
+        env:
+          SCAN_SHA: ${{ github.sha }}
+          CHECKOUT_PATH: .
+          SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Suppress both streams, including Git errors: refs and subjects are untrusted.
+          # Keep the failure diagnostic constant and never enable shell tracing here.
+          if ! (
+            [[ "$SCAN_SHA" =~ ^[a-f0-9]{40}$ ]] &&
+            git init --quiet --template= "$CHECKOUT_PATH" &&
+            git -C "$CHECKOUT_PATH" remote add origin "$SOURCE_URL" &&
+            git -C "$CHECKOUT_PATH" -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')" fetch --quiet --no-progress --prune origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*' "$SCAN_SHA" &&
+            git -C "$CHECKOUT_PATH" checkout --quiet --detach --force "$SCAN_SHA" &&
+            git -C "$CHECKOUT_PATH" update-ref refs/heads/boundary-candidate "$SCAN_SHA"
+          ) >/dev/null 2>&1; then
+            echo 'Boundary checkout failed; values redacted' >&2
+            exit 1
+          fi
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned scanner
+        run: |
+          curl --fail --location --silent --show-error https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$RUNNER_TEMP/gitleaks.tar.gz"
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  '"$RUNNER_TEMP/gitleaks.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: node scripts/scan-public-history.mjs --all-refs --generic --scratch "$RUNNER_TEMP/boundary" --report "$RUNNER_TEMP/precheck.json"
+      - run: bun install --frozen-lockfile
+      - name: Verify exact main commit and version
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+          test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$(git rev-parse HEAD)"
+          test "$(git cat-file -t HEAD:docs/release-notes.md)" = blob
+          git show HEAD:docs/release-notes.md > "$RUNNER_TEMP/release-notes.md"
+          test -s "$RUNNER_TEMP/release-notes.md"
+          echo "kind=$(bun scripts/release-metadata.ts "$RELEASE_TAG" --classify)" >> "$GITHUB_OUTPUT"
+      - run: bun run test
+      - run: bun run typecheck
+      - run: bun run build
+      - run: bun run bundle:check
+      - run: bun run dev -- --smoke
+      - run: bun run dev -- --smoke --sample
+      - run: bunx --no-install playwright install --with-deps chromium
+      - run: bun run test:e2e
+      - run: bun run clean:proof --output "$RUNNER_TEMP/export"
+      - name: Generate stable metadata
+        if: steps.version.outputs.kind == 'stable'
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: bun scripts/release-metadata.ts "$RELEASE_TAG" "$RUNNER_TEMP/latest.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes.md
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: steps.version.outputs.kind == 'stable'
+        with:
+          name: release-metadata
+          path: ${{ runner.temp }}/latest.json
+          if-no-files-found: error
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+      - uses: actions/download-artifact@v4
+        if: needs.verify.outputs.kind == 'stable'
+        with:
+          name: release-metadata
+      - name: Create release without deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_KIND: ${{ needs.verify.outputs.kind }}
+        run: |
+          if [ "$RELEASE_KIND" = stable ]; then
+            gh release create "$RELEASE_TAG" latest.json --verify-tag --latest --title "$RELEASE_TAG" --notes-file release-notes.md
+          else
+            gh release create "$RELEASE_TAG" --verify-tag --prerelease --latest=false --title "$RELEASE_TAG" --notes-file release-notes.md
+          fi

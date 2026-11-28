@@ -1,4 +1,5 @@
 import { build } from 'esbuild';
+import { buildDefines } from './build-info.mjs';
 import { translate } from '@supervisor/core/i18n';
 import { pathToFileURL } from 'node:url';
 import { mkdir, readFile, writeFile, rm } from 'node:fs/promises';
@@ -35,5 +36,5 @@ export async function buildAssets() {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await buildAssets();
-  if (!process.argv.includes('--assets-only')) await checkBundle();
+  if (!process.argv.includes('--assets-only')) await checkBundle({ define: buildDefines() });
 }

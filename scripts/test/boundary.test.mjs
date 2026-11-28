@@ -216,3 +216,41 @@ it('accepts reviewed Apache-2.0 uppercase wording but still flags Slack-shaped I
   expect(inspectText(['owner U0', 'ABCDEFGH'].join(''), 'x').map(f => f.category)).toEqual(['slack-id']);
   expect(inspectText(['CONDITIONS', 'X'].join(''), 'x').map(f => f.category)).toEqual(['slack-id']);
 });
+
+it('generic precheck accepts a version tag at audited main and checks its annotation', () => {
+  const repo = fixture('version-tag');
+  git(repo, '-c', 'tag.gpgsign=false', 'tag', '-a', 'v0.1.0', '-m', 'Release v0.1.0');
+  expect(git(repo, 'rev-parse', 'v0.1.0^{}')).toBe(git(repo, 'rev-parse', 'main'));
+  expect(scanBoundary(repo, { generic: true, scratch })).toMatchObject({ findings: [], commits: 1 });
+});
+
+
+it.each(['generic', 'complete'])('release boundary %s scans tag ref, message, tagger identity and tagged notes', mode => {
+  for (const kind of ['ref', 'message', 'tagger', 'notes']) {
+    const repo = fixture(`release-${mode}-${kind}`);
+    mkdirSync(join(repo, 'docs'));
+    writeFileSync(join(repo, 'docs/release-notes.md'), kind === 'notes' ? rejectedEmail : 'Reviewed release notes\n');
+    commit(repo, 'Release notes');
+    const tag = kind === 'ref' ? `v0.1.0-${rejectedEmail}` : 'v0.1.0';
+    execFileSync('git', ['-C', repo, '-c', 'tag.gpgsign=false', 'tag', '-a', tag, '-m', kind === 'message' ? rejectedEmail : 'Release v0.1.0'], {
+      env: { ...env, ...(kind === 'tagger' ? { GIT_COMMITTER_EMAIL: rejectedEmail } : {}) }, stdio: 'pipe',
+    });
+    if (kind === 'notes') {
+      writeFileSync(join(repo, 'docs/release-notes.md'), 'Clean later notes\n'); commit(repo, 'Later notes');
+    }
+    expect(capturedScan(repo, mode, `release-${mode}-${kind}`).findings.some(item => item.category === 'email')).toBe(true);
+  }
+});
+
+it('protected release boundary checks tagger and notes against the exact private policy', () => {
+  for (const kind of ['tagger', 'notes']) {
+    const repo = fixture(`release-policy-${kind}`);
+    mkdirSync(join(repo, 'docs'));
+    writeFileSync(join(repo, 'docs/release-notes.md'), kind === 'notes' ? literals.A[0] : 'Reviewed notes\n');
+    commit(repo, 'Release notes');
+    execFileSync('git', ['-C', repo, '-c', 'tag.gpgsign=false', 'tag', '-a', 'v0.1.0', '-m', 'Release v0.1.0'], {
+      env: { ...env, ...(kind === 'tagger' ? { GIT_COMMITTER_NAME: literals.A[0] } : {}) }, stdio: 'pipe',
+    });
+    expect(() => scan(repo)).toThrow('Boundary failed');
+  }
+});

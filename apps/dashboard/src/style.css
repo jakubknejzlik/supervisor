@@ -187,3 +187,5 @@ select{appearance:auto;background-image:none;padding-right:8px}
 .theme-visual svg{width:18px;height:18px}
 .locale-control .control-chevron,.theme-visual .control-chevron{width:10px;height:10px;right:7px}
 }
+
+#release-notice a{margin-top:0}
