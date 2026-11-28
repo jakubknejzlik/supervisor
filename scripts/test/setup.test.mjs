@@ -1,5 +1,5 @@
 import { it, expect, vi } from 'vitest';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -7,10 +7,13 @@ import { spawnSync } from 'node:child_process';
 import { preflight, cloudflareClient } from '../../setup/preflight.mjs';
 import { readManifest } from '../../setup/manifest.mjs';
 import { releaseManifest } from '../release-manifest.mjs';
-import { setup, sourceRoot, parseOptions } from '../../setup/index.mjs';
-import { run } from '../../setup/runner.mjs';
+import { setup as realSetup, sourceRoot, parseOptions } from '../../setup/index.mjs';
+import { run, checkToolchain } from '../../setup/runner.mjs';
 import { generateConfig, createProject, proveDeployment, requireCreateOnlyPlan, saveReceipt } from '../../setup/project.mjs';
 import { parseDeploymentConfig } from '../../infra/config.ts';
+
+const toolchain = { nodeVersion: '22.0.0', probe: () => ({ status: 0, stdout: '1.4.3\n' }) };
+const setup = (options, dependencies = {}) => realSetup(options, { toolchain, ...dependencies });
 
 const account = '0'.repeat(32), zoneId = '1'.repeat(32), otherAccount = '2'.repeat(32);
 const idp = '00000000-0000-4000-8000-000000000001';
@@ -29,6 +32,11 @@ function mockApi(overrides = {}) {
     if (path === '/user/tokens/verify') result = { status: 'active' };
     else if (path === '/zones') result = (overrides.zones ?? [zone]).filter(zone => zone.name === url.searchParams.get('name'));
     else if (path.endsWith('/workers/domains/domain-id')) result = overrides.domain ?? { id: 'domain-id', hostname, zone_id: zoneId, service: 'generated-worker', environment: 'production' };
+    else if (path.endsWith('/workers/subdomain')) {
+      if (overrides.workersNetworkError) throw new Error('network failed');
+      return Response.json(overrides.workersResponse?.body ?? { success: true, result: { subdomain: 'example' } },
+        { status: overrides.workersResponse?.status ?? 200 });
+    }
     else if (path.endsWith('/dns_records')) result = overrides.records ?? [];
     else if (path.endsWith('/organizations')) result = overrides.organization ?? { auth_domain: 'team-example.cloudflareaccess.com' };
     else if (/^\/accounts\/[a-f0-9]{32}\/r2\/buckets$/.test(path)) return Response.json(
@@ -44,7 +52,7 @@ function mockApi(overrides = {}) {
 }
 const check = overrides => preflight({ hostname, token, ...mockApi(overrides), ...overrides });
 async function temporary(fn) {
-  const dir = await mkdtemp(join(tmpdir(), 'supervisor-setup-'));
+  const dir = await mkdtemp(join(tmpdir(), 'sv29a-setup-'));
   try { return await fn(dir); } finally { await rm(dir, { recursive: true, force: true }); }
 }
 it('preflight: bad or inactive token stops with a clear message', async () => {
@@ -101,7 +109,7 @@ for (const recovery of [false, true]) {
       output: () => {}, runner, fetch: api.fetch });
     await expect(result).rejects.toThrow(message);
     if (overrides.r2Response) await expect(result).rejects.toThrow(/R2 is activated.*Workers R2 Storage permission/);
-    // Includes bun --version, install, and every SST command (especially state export).
+    // Toolchain probes are separate; no install or SST command (especially state export).
     expect(runner).not.toHaveBeenCalled();
   }));
 }
@@ -198,12 +206,12 @@ it('confirmation: failed diff never deploys; interactive confirmation must be ex
   dependencies.interactive = true; dependencies.ask = async () => 'yes';
   expect((await setup({ dir: join(dir, `supervisor-${hostname}`), repository: manifest.repository, tag: manifest.tag }, dependencies)).deployed).toBe(false);
 }));
-it('token: runner redacts a credential split across child output chunks and stderr', async () => {
+it('token: runner redacts a credential split across child output chunks and stderr', async () => temporary(async dir => {
   let output = '';
   const code = "process.stdout.write(process.env.CLOUDFLARE_API_TOKEN.slice(0, 8)); setTimeout(() => { process.stdout.write(process.env.CLOUDFLARE_API_TOKEN.slice(8)); console.error(process.env.CLOUDFLARE_API_TOKEN); }, 20);";
-  await run(process.execPath, ['-e', code], { env: { ...process.env, CLOUDFLARE_API_TOKEN: token }, secret: token, output: text => { output += text; } });
+  await run(process.execPath, ['-e', code], { cwd: dir, env: { ...process.env, CLOUDFLARE_API_TOKEN: token }, secret: token, output: text => { output += text; } });
   expect(output).not.toContain(token); expect(output).toContain('[redacted]');
-});
+}));
 it('CLI rejects token argv and help does not create project files', async () => temporary(async dir => {
   expect(() => parseOptions(['setup', '--token', token])).toThrow('Unknown');
   const output = [];
@@ -314,15 +322,223 @@ it('a non-create first plan stops setup before deploy even with consent', async 
   })).rejects.toThrow('only Created');
   expect(calls.some(args => args.includes('deploy'))).toBe(false);
 }));
-it('state capture returns stdout privately while retaining redacted stderr diagnostics', async () => {
+it('state capture returns stdout privately while retaining redacted stderr diagnostics', async () => temporary(async dir => {
   let output = '';
   const state = JSON.stringify({ deployment: { resources: [{ private: token }] } });
   const captured = await run(process.execPath, ['-e', 'process.stdout.write(process.env.TEST_STATE); console.error(process.env.CLOUDFLARE_API_TOKEN);'], {
-    env: { ...process.env, TEST_STATE: state, CLOUDFLARE_API_TOKEN: token }, capture: true, secret: token,
+    cwd: dir, env: { ...process.env, TEST_STATE: state, CLOUDFLARE_API_TOKEN: token }, capture: true, secret: token,
     output: text => { output += text; },
   });
   expect(captured).toBe(state);
   expect(output).toContain('[redacted]');
   expect(output).not.toContain(token);
   expect(output).not.toContain('deployment');
+}));
+
+it('workers.dev: present subdomain is read in the selected account before recovery', async () => {
+  const api = mockApi({ records: [ownRecord], zones: [{ ...zone, account: { id: otherAccount } }] });
+  await preflight({ hostname, token, account: otherAccount, ...api, recover: async () => {
+    expect(api.calls.some(url => url.pathname === `/client/v4/accounts/${otherAccount}/workers/subdomain`)).toBe(true);
+  } });
 });
+for (const recovery of [false, true]) {
+  it.each([
+    ['404', { status: 404, body: { success: false, errors: [{ code: 10007 }] } }],
+    ['API not found', { body: { success: false, errors: [{ code: 10007 }] } }],
+    ['empty subdomain', { body: { success: true, result: { subdomain: '' } } }],
+    ['absent subdomain', { body: { success: true, result: {} } }],
+    ['null result', { body: { success: true, result: null } }],
+  ])(`workers.dev ${recovery ? 'recovery' : 'first run'}: %s stops before any SST command`, async (_, workersResponse) => temporary(async dir => {
+    const project = join(dir, 'project');
+    if (recovery) await createProject(project, sourceRoot, generateConfig(hostname, 'admin@example.invalid', await check({}), manifest), account, manifest);
+    const runner = vi.fn();
+    const error = await setup({ hostname, email: 'admin@example.invalid', repository: manifest.repository, tag: manifest.tag, dir: project }, {
+      cwd: dir, env: { CLOUDFLARE_API_TOKEN: token }, runner, output: () => {}, interactive: false,
+      ...mockApi({ records: recovery ? [ownRecord] : [], workersResponse }),
+    }).catch(error => error);
+    expect(error.message).toContain('Setup failed [preflight]');
+    expect(error.message).toContain(`Command: GET /accounts/${account}/workers/subdomain`);
+    expect(error.message).toContain('Open Workers & Pages in the Cloudflare dashboard and register');
+    expect(error.message).toContain('https://developers.cloudflare.com/workers/configuration/routing/workers-dev/');
+    expect(error.message).toContain(`Log: ${project}/.local/setup/production/`);
+    expect((await stat(error.logPath)).mode & 0o777).toBe(0o600);
+    expect(runner).not.toHaveBeenCalled();
+    if (process.env.SETUP_TEST_EXAMPLES && !recovery && _ === '404') console.log(error.message);
+    // A preflight-only log must not prevent a fresh project from being initialized on retry.
+    if (!recovery) await createProject(project, sourceRoot, generateConfig(hostname, 'admin@example.invalid', await check({}), manifest), account, manifest);
+  }));
+}
+it.each([401, 403])('workers.dev: HTTP %s reports the exact read permission, never missing registration', async status => {
+  const error = await check({ workersResponse: { status, body: { success: false, errors: [{ code: 10007 }] } } }).catch(error => error);
+  expect(error.message).toContain('Cloudflare prerequisite read failed');
+  expect(error.message).toContain('Workers Scripts Read or Workers Scripts Write (Edit)');
+  expect(error.message).not.toContain('not registered');
+  if (process.env.SETUP_TEST_EXAMPLES && status === 403) console.log(error.message);
+});
+it('workers.dev: network/server/malformed errors keep prerequisite failure handling', async () => {
+  await expect(check({ workersNetworkError: true })).rejects.toThrow('Cloudflare prerequisite read failed');
+  await expect(check({ workersResponse: { status: 500, body: { success: false } } })).rejects.toThrow('Cloudflare prerequisite read failed');
+  await expect(check({ workersResponse: { body: { success: true, result: { subdomain: 42 } } } })).rejects.toThrow('Invalid Cloudflare Workers subdomain response');
+});
+it('toolchain: declared Node and Bun requirements plus bunx pass without setup work', async () => {
+  const probe = vi.fn(toolchain.probe);
+  expect(await checkToolchain(sourceRoot, { ...toolchain, probe, env: { PATH: '/example/bin', CLOUDFLARE_API_TOKEN: token } })).toEqual({ nodeRequired: '>=22', bunRequired: '1.4.3' });
+  expect(probe.mock.calls.map(([command, args]) => [command, args])).toEqual([['bun', ['--version']], ['bunx', ['--version']]]);
+  expect(probe.mock.calls.map(([, , context]) => context.env)).toEqual([{ PATH: '/example/bin' }, { PATH: '/example/bin' }]);
+});
+it.each([
+  ['old Node', '20.0.0', '1.4.3', true, 'Node: found 20.0.0; required >=22.'],
+  ['old Bun', '22.0.0', '1.3.0', true, 'Bun: found 1.3.0; required 1.4.3.'],
+  ['missing Bun', '22.0.0', null, true, 'Bun: found missing; required 1.4.3.'],
+  ['missing bunx', '22.0.0', '1.4.3', false, 'bunx: found missing/unusable; required on PATH.'],
+])('toolchain: %s stops before prompts, API calls, commands or project creation', async (_, nodeVersion, bunVersion, bunx, message) => temporary(async dir => {
+  const ask = vi.fn(), fetch = vi.fn(), runner = vi.fn();
+  const probe = (command) => command === 'bun' && bunVersion ? { status: 0, stdout: bunVersion } :
+    command === 'bunx' && bunx ? { status: 0, stdout: '1.4.3' } : { status: null, error: { code: 'ENOENT' } };
+  const error = await realSetup({}, { cwd: dir, ask, fetch, runner, toolchain: { nodeVersion, probe } }).catch(error => error);
+  expect(error.message).toContain(message);
+  expect(error.message.split('\n')).toHaveLength(1);
+  expect(error.message).toMatch(/https:\/\/(?:nodejs.org|bun.sh)/);
+  expect(ask).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled(); expect(runner).not.toHaveBeenCalled();
+  expect(await readdir(dir)).toEqual([]);
+  if (process.env.SETUP_TEST_EXAMPLES) console.log(error.message);
+}));
+it('toolchain: reports all problems on separate actionable lines', async () => {
+  const error = await checkToolchain(sourceRoot, { nodeVersion: '20.0.0', probe: () => ({ status: null }) }).catch(error => error);
+  expect(error.message.split('\n')).toHaveLength(3);
+});
+for (const failed of ['preflight', 'SST diff/plan', 'deploy', 'post-deploy checks']) {
+  it(`failure report: ${failed} includes phase, command, redacted cause and private log`, async () => temporary(async dir => {
+    const apiState = {}, api = mockApi(apiState);
+    const error = await setup({ hostname, email: 'admin@example.invalid', repository: manifest.repository, tag: manifest.tag, 'yes-plan-reviewed': true }, {
+      cwd: dir, env: failed === 'deploy' ? {} : { CLOUDFLARE_API_TOKEN: token },
+      interactive: failed === 'deploy', ask: async () => token, output: () => {},
+      fetch: async (...args) => {
+        if (failed === 'preflight') throw new Error(token);
+        return api.fetch(...args);
+      },
+      runner: async (_, args) => {
+        if (failed === 'SST diff/plan' && args.includes('diff') || failed === 'deploy' && args.includes('deploy')) throw new Error(`provider rejected ${token}`);
+        if (args.includes('diff')) return createdPlan;
+        if (args.includes('deploy')) apiState.records = [ownRecord];
+        if (args.includes('export')) return JSON.stringify(ownState());
+      },
+      persistReceipt: async () => { throw new Error(`disk error ${token}`); },
+    }).catch(error => error);
+    expect(error.message).toContain(`Setup failed [${failed}]`);
+    expect(error.message).toContain('Command: ');
+    expect(error.message).toContain('Cause: ');
+    expect(error.message).toContain(`Log: ${error.logPath}`);
+    if (failed !== 'preflight') expect(error.message).toContain('[redacted]');
+    expect(error.message).not.toContain(token);
+    const log = await readFile(error.logPath, 'utf8');
+    expect(log).toContain(error.message); expect(log).not.toContain(token);
+    expect((await stat(error.logPath)).mode & 0o777).toBe(0o600);
+    if (process.env.SETUP_TEST_EXAMPLES && failed === 'deploy') console.log(error.message);
+  }));
+}
+it('runner failure: token in argv and chunked stderr plus other env/argument secrets are redacted', async () => temporary(async dir => {
+  const password = 'synthetic-password-value', argSecret = 'synthetic-argument-value';
+  let output = '';
+  const code = `console.log('complete stdout line'); process.stderr.write(process.env.CLOUDFLARE_API_TOKEN.slice(0, 8)); setTimeout(() => {
+    console.error(process.env.CLOUDFLARE_API_TOKEN.slice(8)); console.error(process.env.APP_PASSWORD); console.error(process.argv.slice(1).join(' ')); process.exitCode = 7;
+  }, 20);`;
+  const error = await run(process.execPath, ['-e', code, '--', '--api-token', token, `--secret=${argSecret}`], {
+    cwd: dir, stage: 'test', phase: 'deploy', env: { ...process.env, CLOUDFLARE_API_TOKEN: token, APP_PASSWORD: password },
+    output: text => { output += text; },
+  }).catch(error => error);
+  const log = await readFile(error.logPath, 'utf8');
+  for (const text of [error.message, log, output]) {
+    for (const secret of [token, password, argSecret]) expect(text).not.toContain(secret);
+    expect(text).toContain('[redacted]');
+  }
+  expect(error.message).toContain('Setup failed [deploy]'); expect(error.message).toContain('Command: ' + process.execPath);
+  expect(error.message).toContain('--api-token [redacted] --secret=[redacted]');
+  expect(error.message).toContain('Cause: Exit 7: [redacted]'); expect(error.message).toContain(`Log: ${error.logPath}`);
+  expect(log).toContain('[stdout] complete stdout line\n'); expect(log).toContain('[stderr] [redacted]\n');
+  expect((await stat(error.logPath)).mode & 0o777).toBe(0o600);
+  if (process.env.SETUP_TEST_EXAMPLES) console.log(error.message);
+}));
+it('runner failure: an unavailable executable includes command, phase and log', async () => temporary(async dir => {
+  const error = await run('supervisor-missing-command', [], { cwd: dir, env: { PATH: dir }, phase: 'SST diff/plan' }).catch(error => error);
+  expect(error.message).toContain('Setup failed [SST diff/plan]'); expect(error.message).toContain('Command: supervisor-missing-command');
+  expect(error.message).toContain('Could not start command (ENOENT)'); expect(await readFile(error.logPath, 'utf8')).toContain(error.message);
+}));
+it('CLI: command failure exits non-zero with actionable output', async () => temporary(async dir => {
+  // An empty PATH makes the real toolchain probe fail before any Cloudflare request.
+  const result = spawnSync(process.execPath, [join(new URL(sourceRoot).pathname, 'bin/supervisor.mjs'), 'setup'], {
+    cwd: dir, env: { PATH: dir }, encoding: 'utf8',
+  });
+  expect(result.status).toBe(1); expect(result.stderr).toContain('Bun: found missing; required 1.4.3.');
+  expect(result.stderr).toContain('bunx: found missing/unusable; required on PATH.');
+}));
+it('runner: partial stdout never interleaves with a complete stderr line', async () => temporary(async dir => {
+  const lines = [];
+  await run(process.execPath, ['-e', "process.stdout.write('stdout '); console.error('stderr line'); setTimeout(() => console.log('line'), 20);"], {
+    cwd: dir, env: {}, output: (text, stream) => lines.push([stream, text]),
+  });
+  expect(lines).toEqual([['stderr', 'stderr line\n'], ['stdout', 'stdout line\n']]);
+}));
+it('plan validation failure preserves diagnostics without logging captured stdout', async () => temporary(async dir => {
+  const error = await setup({ hostname, email: 'admin@example.invalid', repository: manifest.repository, tag: manifest.tag }, {
+    cwd: dir, env: { CLOUDFLARE_API_TOKEN: token }, interactive: false, output: () => {}, ...mockApi(),
+    runner: async (_, args, context) => args.includes('diff') ? run(process.execPath, ['-e', "console.log('[]');"], context) : undefined,
+  }).catch(error => error);
+  expect(error.message).toContain('Setup failed [SST diff/plan]');
+  expect(error.message).toContain('Command: bunx --no-install sst diff --stage production --json');
+  const log = await readFile(error.logPath, 'utf8');
+  expect(log).not.toContain('[stdout]'); expect(log).toContain(error.message);
+}));
+it.each(['chunked lines', 'unterminated line'])('state capture: %s returns private payload only to caller', async mode => temporary(async dir => {
+  const marker = 'SYNTHETIC_SST_STATE_PAYLOAD_SHOULD_STAY_IN_MEMORY';
+  const ending = mode === 'chunked lines' ? '\n' : '';
+  const script = join(dir, 'child.mjs');
+  await writeFile(script, `const marker = ${JSON.stringify(marker)};
+    process.stdout.write(marker.slice(0, 17));
+    setTimeout(() => {
+      process.stdout.write(marker.slice(17) + ${JSON.stringify(ending)});
+      console.error('stderr diagnostic ' + process.env.CLOUDFLARE_API_TOKEN);
+    }, 20);`);
+  const env = { CLOUDFLARE_API_TOKEN: token }, output = [];
+  expect(JSON.stringify(env)).not.toContain(marker); expect(token).not.toContain(marker);
+  let logPath;
+  const captured = await run(process.execPath, [script], {
+    cwd: dir, env, secret: token, capture: true, onLog: path => { logPath = path; },
+    output: (text, stream) => output.push([stream, text]),
+  });
+  expect({ returnedToCaller: captured === marker + ending }).toEqual({ returnedToCaller: true });
+  const log = await readFile(logPath, 'utf8');
+  expect(log).not.toContain(marker); expect(log).not.toContain('[stdout]');
+  expect(JSON.stringify(output)).not.toContain(marker);
+  expect(output).toEqual([['stderr', 'stderr diagnostic [redacted]\n']]);
+  expect(log).toContain('[stderr] stderr diagnostic [redacted]\n');
+  expect(log).not.toContain(token);
+}));
+it.each(['complete line', 'unterminated line'])('stderr redaction: secret straddling the 8192 boundary in %s cannot leave a partial value', async mode => temporary(async dir => {
+  const boundarySecret = 'synthetic-boundary-start-' + 'PRIVATE_SUFFIX_MUST_NOT_LEAK'.repeat(3) + '-end';
+  const prefix = 'diagnostic: ', split = Math.floor(boundarySecret.length / 2);
+  const tail = 'x'.repeat(8192 - split), ending = mode === 'complete line' ? '\n' : '';
+  const raw = prefix + boundarySecret + tail + ending;
+  // Truncating this raw diagnostic first would retain only the secret's suffix.
+  expect(raw.length - 8192).toBeGreaterThan(prefix.length);
+  expect(raw.length - 8192).toBeLessThan(prefix.length + boundarySecret.length);
+  const script = join(dir, 'child.mjs');
+  await writeFile(script, `const secret = process.env.CLOUDFLARE_API_TOKEN;
+    process.stderr.write(${JSON.stringify(prefix)} + secret.slice(0, ${split}));
+    setTimeout(() => {
+      process.stderr.write(secret.slice(${split}) + 'x'.repeat(${tail.length}) + ${JSON.stringify(ending)});
+      process.exitCode = 7;
+    }, 20);`);
+  let output = '';
+  const error = await run(process.execPath, [script], {
+    cwd: dir, env: { CLOUDFLARE_API_TOKEN: boundarySecret }, capture: true,
+    output: text => { output += text; },
+  }).catch(error => error);
+  expect(error.message).toContain('Cause: Exit 7: diagnostic: [redacted]');
+  const log = await readFile(error.logPath, 'utf8');
+  for (const text of [error.message, log, output]) {
+    expect(text).not.toContain(boundarySecret);
+    expect(text).not.toContain('PRIVATE_SUFFIX_MUST_NOT_LEAK');
+    expect(text).toContain('[redacted]');
+  }
+}));

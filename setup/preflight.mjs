@@ -4,14 +4,22 @@ export const validId = value => typeof value === 'string' && /^[a-f0-9]{32}$/.te
 export const validIdp = value => value === 'onetimepin' || /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 
 // Overrides are dependency injection for tests, never CLI flags or environment inputs.
-export function cloudflareClient(token, { fetch: fetcher = globalThis.fetch, base = apiBase } = {}) {
+export function cloudflareClient(token, { fetch: fetcher = globalThis.fetch, base = apiBase, onRequest = () => {} } = {}) {
   return async function get(path) {
+    onRequest(['GET', path]);
+    let status, codes = [];
     try {
       const response = await fetcher(`${base}${path}`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000), redirect: 'error' });
+      status = response.status;
       const body = await response.json();
+      codes = (body.errors ?? []).map(error => error.code);
       if (!response.ok || body.success !== true) throw new Error();
       return body;
-    } catch { throw new Error(path === '/user/tokens/verify' ? 'Cloudflare token verification failed; supply an active API token.' : 'Cloudflare prerequisite read failed; check token permissions and account scope.'); }
+    } catch {
+      const error = new Error(path === '/user/tokens/verify' ? 'Cloudflare token verification failed; supply an active API token.' : 'Cloudflare prerequisite read failed; check token permissions and account scope.');
+      Object.assign(error, { status, codes, command: ['GET', path] });
+      throw error;
+    }
   };
 }
 export async function listAll(get, path) {
@@ -40,6 +48,18 @@ export async function preflight({ hostname, token, account, idp, ownRecords = []
   if (!account && accounts.size > 1) throw new Error('Zones match more than one account; specify --account <id>.');
   const zone = matches.find(zone => (!account || zone.account?.id === account) && hostname !== zone.name);
   if (!zone || !validId(zone.id) || !validId(zone.account?.id)) throw new Error('No active parent DNS zone found in the selected account.');
+  const workersPath = `/accounts/${zone.account.id}/workers/subdomain`;
+  const registerWorkers = 'Workers subdomain is not registered. Open Workers & Pages in the Cloudflare dashboard and register a workers.dev subdomain: https://developers.cloudflare.com/workers/configuration/routing/workers-dev/';
+  let workers;
+  try { workers = (await get(workersPath)).result; }
+  catch (error) {
+    // Cloudflare documents 10007 as Worker or workers.dev subdomain not found.
+    if (error.status !== 401 && error.status !== 403 && (error.status === 404 || error.codes.includes(10007))) throw new Error(registerWorkers);
+    if (error.status === 401 || error.status === 403) throw new Error('Cloudflare prerequisite read failed; check token permissions and account scope. Workers subdomain read requires Account: Workers Scripts Read or Workers Scripts Write (Edit), scoped to the selected account; the documented deployment token already includes Write.');
+    throw error;
+  }
+  if (workers?.subdomain == null || workers.subdomain === '') throw new Error(registerWorkers);
+  if (typeof workers.subdomain !== 'string' || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(workers.subdomain)) throw new Error('Invalid Cloudflare Workers subdomain response.');
   const records = await listAll(get, `/zones/${zone.id}/dns_records?name=${encodeURIComponent(hostname)}`);
   if (records.some(record => !ownRecords.some(own => own.id === record.id && own.name === hostname && own.type === record.type && own.content === record.content))) {
     if (!recover || ownRecords.length) throw new Error('Hostname is already in use; only records recorded after this local project deployed can be reused.');

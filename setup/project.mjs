@@ -28,7 +28,7 @@ export function generateConfig(hostname, email, discovery, manifest, stage = 'pr
 }
 export async function createProject(dir, root, config, accountId, manifest) {
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  if ((await readdir(dir)).length) throw new Error('Project directory must be empty or contain an existing setup project.');
+  if ((await readdir(dir)).some(entry => entry !== '.local')) throw new Error('Project directory must be empty or contain an existing setup project.');
   // Copy only audited source, never an npm cache's node_modules or operator files.
   const boundary = JSON.parse(await readFile(new URL('scripts/export-boundary.json', root), 'utf8'));
   for (const path of new Set(boundary.files.map(file => file.to))) {
@@ -82,7 +82,7 @@ export async function proveDeployment({ config, accountId, zoneId, records, get,
     const live = (await get(`/accounts/${accountId}/workers/domains/${encodeURIComponent(domain.id)}`)).result;
     if (live?.id !== domain.id || live.hostname !== config.hostname || live.zone_id !== zoneId ||
         live.service !== script.outputs.scriptName || live.environment !== 'production') throw new Error();
-  } catch { throw new Error(manualRecovery); }
+  } catch (error) { if (error.setupFailure) throw error; throw new Error(manualRecovery); }
 }
 
 export function requireCreateOnlyPlan(raw) {

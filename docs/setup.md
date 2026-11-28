@@ -5,6 +5,16 @@
 Install Node 22 or newer and **Bun 1.4.3**, with `bun` and `bunx` on PATH.
 Bun is required even when starting the installer with npx: the source workspace
 uses `bun.lock` and a frozen Bun install. There is no npm deployment fallback.
+Setup checks the running Node version against `package.json` `engines.node`, Bun
+against its `packageManager` pin, and that `bunx` resolves before prompting or API
+calls. To check manually (compare with the installed release's `package.json`):
+
+```sh
+node --version
+bun --version
+bunx --version
+```
+
 Before starting, you must already have:
 
 - A Cloudflare account with Workers, SQLite Durable Objects and R2 enabled.
@@ -15,7 +25,7 @@ Before starting, you must already have:
 - A scoped API token with the [permissions below](#minimal-deployment-token).
   In particular, DNS Read is required for hostname conflict checks.
 
-Setup verifies the domain, Zero Trust and R2 before `bun install` or any SST
+Setup verifies the domain, account workers.dev registration, Zero Trust and R2 before `bun install` or any SST
 command, including `sst state export` during recovery. These checks are read-only;
 an empty R2 bucket list is valid. Setup then creates a local source project plus private
 configuration. After you review the plan and explicitly confirm deployment, SST
@@ -43,7 +53,9 @@ The CLI exposes no token argument or API-base override.
 
 Preflight verifies the token, walks hostname suffixes from longest to shortest,
 selects an active parent zone and its account, rejects occupied DNS names, reads
-the existing Zero Trust team domain, verifies R2 with
+the account's registered workers.dev subdomain with
+`GET /accounts/{account_id}/workers/subdomain`, reads the existing Zero Trust team
+domain, verifies R2 with
 `GET /accounts/{account_id}/r2/buckets` (List Buckets), and selects an existing IdP. Matches across
 multiple accounts require `--account <id>`; multiple IdPs require `--idp <id>`
 or an interactive numbered choice. HTTP/permission failures stop the setup.
@@ -109,6 +121,31 @@ A development checkout without a manifest requires explicit
 Git-root package installs are not a supported distribution path.
 
 ### Setup troubleshooting
+
+`Node: found ...; required ...`, `Bun: found ...; required ...`, or
+`bunx: found missing/unusable` stop before setup work. Install/upgrade Node from
+[nodejs.org](https://nodejs.org/en/download/) and the pinned Bun version from
+[Bun's installation guide](https://bun.sh/docs/installation); ensure Bun's bin
+directory is on PATH. Run the manual checks above in the same terminal.
+
+`Workers subdomain is not registered` stops before install or any SST command.
+Open **Workers & Pages** in the selected account's Cloudflare dashboard and
+register its workers.dev subdomain, then retry. See
+[workers.dev registration](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/).
+An authentication/permission or network failure is reported separately. The
+[subdomain GET API](https://developers.cloudflare.com/api/resources/workers/subresources/subdomains/methods/get/)
+accepts **Workers Scripts Read** or **Workers Scripts Write (Edit)**; the minimal
+deployment token below already includes Write, so no new permission is needed.
+
+`Setup failed [phase]` includes the failed command (or read-only API GET), a
+redacted cause and `Log:` path. Fix that cause and rerun with the same `--dir`.
+Command logs live under `<project>/.local/setup/<stage>/`, with unique filenames
+and mode 0600. They retain non-captured stdout and stderr with secret values
+redacted and each stream labeled; complete lines remain readable in the terminal.
+Captured stdout, including SST state JSON, stays in memory only and is never
+logged or streamed. API/validation failures get a summary log in the same location, including before project initialization. Logs
+from earlier attempts are retained. Keep logs private: state or tool output can
+contain sensitive deployment data beyond known environment/argument secrets.
 
 Missing domain, Zero Trust or R2 prerequisites stop setup before install and all
 SST commands, including recovery state export. For a missing domain, activate its
