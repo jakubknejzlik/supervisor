@@ -68,9 +68,17 @@ Default app/stage: `supervisor` / `production`; `--stage` selects another stage
 on the first run. Setup runs `bun install --frozen-lockfile`, validates the
 [config schema](#deployment-configuration-offline-checked-implementation), prepares
 the pinned SST SDK via typecheck, builds assets, and **always shows
-`sst diff --stage <stage>` before deploy**. The interactive confirmation requires
-typing `deploy`. Without confirmation, it leaves the project and plan for review.
-For automation, supply all inputs and explicit consent through flags:
+`sst diff --stage <stage>` before deploy**.
+
+The Cloudflare API preflight uses read-only requests. Running the SST plan can
+initialize its Cloudflare state backend, including creating the `sst-state` R2
+bucket when missing. A plan-only run leaves the local project and does not apply
+the application plan. In an interactive run, review the displayed operations,
+then type `deploy` to apply them.
+[Cloudflare home in SST 4.17.1](https://github.com/anomalyco/sst/blob/v4.17.1/pkg/project/provider/cloudflare.go)
+
+For non-interactive deployment, supply all inputs and explicit consent through
+flags.
 
 ```sh
 # CLOUDFLARE_API_TOKEN is already in the private process environment.
@@ -144,8 +152,16 @@ and mode 0600. They retain non-captured stdout and stderr with secret values
 redacted and each stream labeled; complete lines remain readable in the terminal.
 Captured stdout, including SST state JSON, stays in memory only and is never
 logged or streamed. API/validation failures get a summary log in the same location, including before project initialization. Logs
-from earlier attempts are retained. Keep logs private: state or tool output can
-contain sensitive deployment data beyond known environment/argument secrets.
+from earlier attempts are retained. Keep logs private because tool output can
+contain sensitive deployment data beyond known environment and argument secrets.
+
+To retry with a token entered interactively, run the same release command in a
+terminal and use the same `--dir`. If the process environment already supplies
+`CLOUDFLARE_API_TOKEN`, unset that variable in the retry shell first so the
+installer shows its hidden prompt. Paste a scoped Cloudflare API token at that
+prompt and press Enter. The terminal does not echo the token. Keep it out of
+the command line, config files, and shared diagnostic logs.
+[Deployment token permissions](#minimal-deployment-token)
 
 Missing domain, Zero Trust or R2 prerequisites stop setup before install and all
 SST commands, including recovery state export. For a missing domain, activate its
@@ -160,6 +176,42 @@ R2 manually in Cloudflare if needed, correct the token scope, then rerun the sam
 command (with `--dir` for an existing project). Setup never activates R2 or creates
 buckets during preflight; an empty bucket list needs no action. SST bootstraps its
 state bucket only after preflight passes.
+
+### Distinguish wildcard DNS from an occupied hostname
+
+A DNS answer for a proposed hostname can come from a wildcard such as
+`*.example.com`. Compare the hostname with an unused sibling at the same
+depth, then check the selected Cloudflare zone for a record with the **exact
+name** and the selected account for a Worker Custom Domain with the **exact
+hostname and zone**. Similar DNS answers are a clue. The Cloudflare records and
+domain bindings are the ownership evidence. An exact record or existing
+binding must be resolved before claiming the hostname. Keep existing wildcard
+records and routing when they are serving other names.
+
+Use the Cloudflare dashboard or read-only APIs. The DNS records API accepts
+`name.exact`. For Worker Custom Domains, inspect the returned hostname, zone
+and service in the selected account. An absent DNS record alone does not prove
+that the hostname is available.
+[Wildcard DNS records](https://developers.cloudflare.com/dns/manage-dns-records/reference/wildcard-dns-records/) ·
+[DNS records API](https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/list/) ·
+[Worker domains API](https://developers.cloudflare.com/api/resources/workers/subresources/domains/methods/list/)
+
+### Resume after Access setup and before domain attachment
+
+If deployment stops after creating the Access resources and before attaching the
+Worker Custom Domain, keep the original project directory, stage, private config
+and receipt. Fix the reported cause and run the same release command with that
+`--dir`. The installer reuses the recorded stage. Omit
+`--yes-plan-reviewed` on the retry so you can examine the fresh plan before
+authorizing deployment.
+
+When the existing resources are already recorded in that SST stage and no
+conflicting hostname exists, the new plan should show only the remaining create
+operations, including the Worker Custom Domain. Review that plan before typing
+`deploy`. If the plan reports an unexpected update, deletion or replacement, or
+the installer cannot verify ownership, follow the manual recovery procedure.
+An incomplete deployment does not require a new stage, an import or deleting
+the existing Access resources.
 
 ## Manual recovery after a partial deploy
 
