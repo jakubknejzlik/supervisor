@@ -11,6 +11,7 @@ export function supervisor(config: DeploymentConfig = loadDeploymentConfig()) {
   const dashboardHost = single ? config.hostname : config.dashboardHostname;
   const mcpHost = single ? config.hostname : config.mcpHostname;
   const legacyHost = single ? config.legacyMcpHostname : undefined;
+  // Includes exact Codex loopback URIs on every OAuth MCP app, including legacy.
   const exactCallbackUris = config.mcpClients.flatMap(client => client.callbackUris);
   const connectorCallbackPattern = config.mcpClients.some(client => client.client === 'chatgpt' && client.connectorCallbackPattern);
   // Preserve all existing host-wide resource arguments and logical names during

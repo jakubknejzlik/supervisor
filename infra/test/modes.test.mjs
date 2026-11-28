@@ -12,7 +12,7 @@ vi.mock('@pulumi/cloudflare', () => Object.fromEntries([
     this.aud = output(`${name}-aud`);
   }
 }])));
-import { parseDeploymentConfig } from '../config.ts';
+import { parseDeploymentConfig, codexCallbackId } from '../config.ts';
 import { supervisor } from '../supervisor.ts';
 vi.stubGlobal('sst', { cloudflare: { Worker: class {
   constructor(name, args) {
@@ -148,4 +148,31 @@ it('passes the configured release repository, URL override and disable switch to
   expect(entries.find(entry => entry.kind === 'Worker').args.environment).toMatchObject({
     UPDATE_CHECK_REPOSITORY: updateCheck.repository, UPDATE_CHECK_URL: updateCheck.url, UPDATE_CHECK_ENABLED: 'false',
   });
+});
+
+it.each(['single', 'split', 'legacy'])('adds only exact Codex callbacks to every MCP DCR allowlist in %s mode', async mode => {
+  const before = await graph(mode);
+  const host = mode === 'split' ? 'mcp.example.invalid' : 'dashboard.example.invalid';
+  const codexUris = [`http://127.0.0.1:45172/callback/${codexCallbackId(`https://${host}/mcp`)}`];
+  if (mode === 'legacy') codexUris.push(`http://127.0.0.1:45172/callback/${codexCallbackId('https://mcp.example.invalid/mcp')}`);
+  const exactClients = [
+    { client: 'claude', callbackUris: ['https://claude.ai/api/mcp/auth_callback'] },
+    { client: 'chatgpt', callbackUris: ['https://chatgpt.com/connector/oauth/sample-callback', 'https://chatgpt.com/connector_platform_oauth_redirect'] },
+    { client: 'local-probe', callbackUris: ['http://127.0.0.1:8788/callback'] },
+    { client: 'codex', callbackUris: codexUris },
+  ];
+  const enabled = await graph(mode, undefined, exactClients);
+  for (const entry of enabled.entries.filter(entry => entry.kind === 'ZeroTrustAccessApplication')) {
+    if (entry.name === 'DashboardAccess') {
+      expect(entry.args.oauthConfiguration).toEqual({ enabled: false });
+      continue;
+    }
+    expect(entry.args.oauthConfiguration.dynamicClientRegistration).toEqual({
+      enabled: true, allowedUris: exactClients.flatMap(client => client.callbackUris),
+      allowAnyOnLocalhost: false, allowAnyOnLoopback: false,
+    });
+    // Removing just the new exact callbacks must reproduce the entire old graph.
+    entry.args.oauthConfiguration.dynamicClientRegistration.allowedUris.splice(-codexUris.length);
+  }
+  expect(JSON.stringify(enabled.entries)).toBe(JSON.stringify(before.entries));
 });
