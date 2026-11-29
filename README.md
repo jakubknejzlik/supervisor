@@ -51,6 +51,20 @@ OAuth callback rules. Real-account validation is a separate owner-authorized ste
 
 For a fresh self-hosted installation, use the [one-command release installer](docs/setup.md#one-command-self-hosted-setup). It checks existing Cloudflare prerequisites, keeps private local config and shows the SST plan before explicit deployment consent.
 
+## Development workflow
+
+Routine changes start as a [GitHub issue](../../issues) in this repository.
+The maintainer's scheduler, Work Relay, registers the issue as a job.
+Each run of that job is an attempt with its own ID.
+
+One attempt makes the change on a branch and opens a pull request (PR).
+The PR references the issue with `Closes #N`, or `Refs #N` while acceptance is pending.
+
+Find the result through the issue's link to the PR; the PR body names the attempt ID.
+Review and merge happen on the PR.
+
+Before opening a PR, run the test, typecheck, and build commands listed above.
+
 ## Feedback from agents
 
 Use [GitHub Issues](../../issues) for feature ideas, bug reports, setup problems
