@@ -118,8 +118,10 @@ if (typeof document !== 'undefined') {
     locale = value; persistLocale(() => window.localStorage, locale); applyShell(); localeChanged();
   });
   applyShell();
+  const publicBase = document.querySelector('meta[name="supervisor-base"]')?.getAttribute('content') || '/';
+  const baseUrl = new URL(publicBase, location.href);
   const configuredDataUrl = (/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="supervisor-data-url"]')))?.content;
-  const dataUrl = configuredDataUrl || './data.json';
+  const dataUrl = configuredDataUrl ? new URL(configuredDataUrl, baseUrl).href : './data.json';
   let data = window.SUPERVISOR_DATA;
   if (configuredDataUrl) {
     try {
@@ -388,7 +390,7 @@ if (typeof document !== 'undefined') {
   // Filters and the selected DO id share the query; copied links deliberately do not.
   let selectedRecordId = params.has('record') ? params.get('record') : null;
   const dialog = $('record-dialog'), modalContent = $('record-modal-content');
-  const attachments = attachmentSection({ t, el, status: text => { $('modal-link-status').textContent = text; } });
+  const attachments = attachmentSection({ t, el, publicBase, status: text => { $('modal-link-status').textContent = text; } });
   let returnTrigger = null, returnRecordId = null, renderedRecordId = null;
   function syncRecordUrl(push = false) {
     const url = new URL(location.href);
@@ -401,7 +403,7 @@ if (typeof document !== 'undefined') {
   }
   function directRecordUrl(id) {
     // A file demo still supports details and manual copying without throwing.
-    const root = location.protocol === 'file:' ? location.href.split(/[?#]/)[0] : location.origin + '/';
+    const root = location.protocol === 'file:' ? location.href.split(/[?#]/)[0] : baseUrl.href;
     return root + '?record=' + encodeURIComponent(id);
   }
   function linkIcon() {
@@ -532,7 +534,7 @@ if (typeof document !== 'undefined') {
     const attentionCount = records.filter(needsYou).length;
     document.title = attentionCount ? '(' + attentionCount + ') ' + t('appTitle') : t('appTitle');
     const icon = $('supervisor-favicon');
-    const href = attentionCount ? './favicon-review.svg' : './favicon.svg';
+    const href = (publicBase === '/' ? './' : publicBase) + (attentionCount ? 'favicon-review.svg' : 'favicon.svg');
     if (icon.getAttribute('href') !== href) icon.setAttribute('href', href);
   }
   let release = null;
@@ -600,14 +602,14 @@ if (typeof document !== 'undefined') {
   renderRecordModal();
   if (configuredDataUrl && location.protocol !== 'file:') {
     // Independent of snapshot rendering and refresh; errors leave the notice hidden.
-    void fetch('/api/release.json', { credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
+    void fetch(new URL('api/release.json', baseUrl), { credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
       .then(response => response.ok ? response.json() : null)
       .then(value => { release = value; renderRelease(); }).catch(() => {});
   }
   // Static builds contain no opt-in meta: no connection attempts or UI changes.
   const wsPath = (/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="supervisor-ws-url"]')))?.content;
   if (wsPath && typeof WebSocket !== 'undefined' && location.protocol !== 'file:') {
-    const wsUrl = new URL(wsPath, location.href);
+    const wsUrl = new URL(wsPath, baseUrl);
     if (wsUrl.origin !== location.origin) return;
     wsUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const indicator = el('span', t('reconnecting'), 'connection-status');

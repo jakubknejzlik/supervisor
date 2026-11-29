@@ -692,6 +692,14 @@
     {
       "from": "scripts/attachment-offline-proof.mjs",
       "to": "scripts/attachment-offline-proof.mjs"
+    },
+    {
+      "from": "apps/worker/src/base-path.ts",
+      "to": "apps/worker/src/base-path.ts"
+    },
+    {
+      "from": "apps/worker/test/relay.mjs",
+      "to": "apps/worker/test/relay.mjs"
     }
   ]
 }

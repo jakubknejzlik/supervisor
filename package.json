@@ -215,7 +215,9 @@
     "infra/test/offline-protection.test.mjs",
     "setup/cloudflare.mjs",
     "setup/cloudflare.d.mts",
-    "scripts/attachment-offline-proof.mjs"
+    "scripts/attachment-offline-proof.mjs",
+    "apps/worker/src/base-path.ts",
+    "apps/worker/test/relay.mjs"
   ],
   "engines": {
     "node": ">=22"
