@@ -217,20 +217,27 @@ it('takes over when PUT never happened and writes to the same reserved key', asy
   await oneCommit(result.value, bytes);
 });
 
-it.each(['hash', 'size', 'missing-checksum'])('retains a mismatching existing object (%s) and pending row without PUT/publish/delete', async mismatch => {
+it.each(['hash', 'size', 'missing-checksum'])('replaces a mismatching existing object (%s) with generation 2', async mismatch => {
   await seed(); const args = input();
-  await upload(args, { fault: 'put_before' });
+  const { dataBase64, ...metadata } = args;
+  const reserved = await stub.reserveUpload(metadata, identity);
   const original = await advanceLease();
   const wrong = Buffer.alloc(mismatch === 'size' ? args.size + 1 : args.size, 0x7a);
   await bucket.put(original.object_key, wrong, mismatch === 'missing-checksum' ? {} : { sha256: digest(wrong) });
   const result = await upload(args);
-  expect(result).toMatchObject({ status: 200, failed: true, value: { error: 'upload_pending', retryable: true, operationId: original.operation_id, fileId: original.file_id } });
-  expect((await pending())).toMatchObject({ object_key: original.object_key, state: 'prepared', fence: original.fence + 1 });
-  expect(await actions('put')).toHaveLength(1); expect(await actions('publish')).toHaveLength(0); expect(await actions('delete')).toHaveLength(0);
-  expect(await rows('files')).toHaveLength(0); expect(await rows('task_files')).toHaveLength(0); expect(await attachmentAudits()).toHaveLength(0);
-  expect((await bucket.list()).objects).toHaveLength(1);
-  expect(Buffer.from(await (await bucket.get(original.object_key)).arrayBuffer()).equals(wrong)).toBe(true);
-  expect(await version()).toBe(1);
+  expect(result.failed).toBe(false);
+  const key = `files/v1/${original.file_id}/2`;
+  expect(await pending()).toMatchObject({ object_key: key, generation: 2, state: 'resolved' });
+  expect((await rows('files'))[0]).toMatchObject({ object_key: key, generation: 2, state: 'ready' });
+  expect(await actions('put')).toEqual([{ action: 'put', detail: key }]);
+  expect(await actions('publish')).toHaveLength(1); expect(await actions('delete')).toHaveLength(0);
+  expect(await rows('object_tombstones')).toMatchObject([{ object_key: original.object_key, generation: 1, state: 'deleting', status: 'claimed' }]);
+  expect(Buffer.from(await (await bucket.get(original.object_key)).arrayBuffer())).toEqual(wrong);
+  await downloaded(result.value, Buffer.from(dataBase64, 'base64'));
+  await stub.runGCAlarm();
+  expect(await bucket.head(original.object_key)).toBeNull();
+  expect(await rows('object_tombstones')).toMatchObject([{ status: 'swept', state: 'deleted' }]);
+  expect(reserved.reservation.generation).toBe(1);
 });
 
 it.each(['publish_before', 'publish_unknown', 'publish_typed_unknown'])('keeps object and row for unresolved %s without a blind delete', async fault => {

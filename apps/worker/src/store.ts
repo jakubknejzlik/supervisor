@@ -69,7 +69,7 @@ export type FileMetadata = {
 };
 export type FileReceipt = { file: FileMetadata; taskIds: string[]; version: number; operationId: string; removed?: boolean };
 type OperationRow = { id: string; file_id: string; generation: number; actor_issuer: string; actor_subject: string; operation: string; idempotency_key: string; fingerprint: string; status: 'reserved' | 'committed' | 'rejected'; receipt: string | null; error: AttachmentError | null };
-type PendingRow = { operation_id: string; file_id: string; generation: number; object_key: string; fence: number; created_at: number; expires_at: number; lease_expires_at: number; next_due_at: number | null; state: 'prepared' | 'pending' | 'uncertain' | 'resolved' | 'rejected' | 'deleting'; arguments: string };
+type PendingRow = { operation_id: string; file_id: string; generation: number; object_key: string; fence: number; created_at: number; expires_at: number; lease_expires_at: number; next_due_at: number | null; state: 'prepared' | 'pending' | 'uncertain' | 'resolved' | 'rejected' | 'deleting' | 'deleted'; arguments: string };
 type FileRow = { id: string; object_key: string; generation: number; size: number; sha256: string; content_type: string; classification: FileMetadata['classification']; name: string; actor_issuer: string; actor_subject: string; created_at: string; updated_at: string; state: 'ready' | 'tombstoned' | 'deleting' | 'deleted'; retention_deadline: number | null };
 class AttachmentRejection extends Error { constructor(public code: AttachmentError) { super(code); } }
 const rejectAttachment = (code: AttachmentError): never => { throw new AttachmentRejection(code); };
@@ -79,7 +79,8 @@ const attachmentFailure = (error: unknown): AttachmentFailure => error instanceo
 const reservationView = (p: PendingRow): UploadReservation => ({ operationId: p.operation_id, fileId: p.file_id, generation: p.generation, objectKey: p.object_key, fence: p.fence, expiresAt: p.expires_at, leaseExpiresAt: p.lease_expires_at });
 const fileView = (f: FileRow): FileMetadata => ({ id: f.id, name: f.name, size: f.size, sha256: f.sha256, contentType: f.content_type, classification: f.classification, state: f.state, creator: { issuer: f.actor_issuer, sub: f.actor_subject }, createdAt: f.created_at });
 
-export type StoreEnv = {};
+type Tombstone = { object_key: string; file_id: string; generation: number; status: 'claimed' | 'swept'; state: 'deleting' | 'deleted'; next_sweep_at: number; sweep_delay: number };
+export type StoreEnv = { ATTACHMENTS?: R2Bucket; ATTACHMENTS_ENABLED?: string };
 export class SupervisorStore extends DurableObject<StoreEnv> {
   constructor(ctx: DurableObjectState, env: StoreEnv) {
     super(ctx, env);
@@ -101,7 +102,15 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       CREATE INDEX IF NOT EXISTS task_relationships_from ON task_relationships(from_id);
       CREATE INDEX IF NOT EXISTS task_relationships_to ON task_relationships(to_id);`);
     // Old read-only unit fixtures omit storage transactions; real DO storage always supplies them.
-    ctx.storage.transactionSync?.(() => this.migrateAttachments());
+    if (ctx.storage.transactionSync) ctx.blockConcurrencyWhile(async () => {
+      const existing = await ctx.storage.getAlarm();
+      const due = ctx.storage.transactionSync(() => {
+        this.migrateAttachments();
+        return this.migrateAttachmentGC();
+      });
+      // Even a read-only first request must persist the backfill's deadline.
+      await this.armAttachments(due, existing);
+    });
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
     // Preserve historical audit attribution when adding optional columns.
     const columns = ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(audit)').toArray();
@@ -161,6 +170,79 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       BEGIN SELECT RAISE(ABORT,'invalid lease takeover'); END;`);
     sql.exec("INSERT INTO schema_migrations (id,applied_at) VALUES ('attachments-v1', ?)", new Date().toISOString());
   }
+  private migrateAttachmentGC() {
+    const sql = this.ctx.storage.sql;
+    const pendingSchema = sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type='table' AND name='pending_uploads'").one().sql;
+    if (pendingSchema.includes("'deleting','deleted'")) return this.attachmentDue();
+    sql.exec(`CREATE TABLE IF NOT EXISTS object_tombstones (
+      object_key TEXT PRIMARY KEY, file_id TEXT NOT NULL, generation INTEGER NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('claimed','swept')),
+      state TEXT NOT NULL CHECK(state IN ('deleting','deleted')),
+      claimed_at INTEGER NOT NULL, deleted_at INTEGER, last_swept_at INTEGER,
+      next_sweep_at INTEGER NOT NULL, resurrections INTEGER NOT NULL DEFAULT 0,
+      sweep_delay INTEGER NOT NULL DEFAULT 60000,
+      UNIQUE(object_key,generation));
+      CREATE INDEX IF NOT EXISTS object_tombstones_due ON object_tombstones(next_sweep_at);`);
+    // Preserve every v1 reservation and its constraints/triggers, adding only a
+    // terminal state. No operation or file generation loses its immutability.
+    const schema = sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type='table' AND name='pending_uploads'").one().sql;
+    const dependents = sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE tbl_name='pending_uploads' AND type IN ('index','trigger') AND sql IS NOT NULL").toArray();
+    sql.exec(schema.replace(/CREATE TABLE "?pending_uploads"?/, 'CREATE TABLE pending_uploads_v2').replace("'rejected','deleting'", "'rejected','deleting','deleted'"));
+    sql.exec('INSERT INTO pending_uploads_v2 SELECT * FROM pending_uploads; DROP TABLE pending_uploads; ALTER TABLE pending_uploads_v2 RENAME TO pending_uploads;');
+    for (const row of dependents) sql.exec(row.sql);
+    sql.exec(`DROP TRIGGER operation_immutable_identity;
+      CREATE TRIGGER operation_immutable_identity BEFORE UPDATE OF id,file_id,actor_issuer,actor_subject,operation,idempotency_key,fingerprint ON file_operations
+      BEGIN SELECT RAISE(ABORT,'immutable operation'); END;
+      CREATE TRIGGER IF NOT EXISTS operation_generation_replacement BEFORE UPDATE OF generation ON file_operations
+      WHEN OLD.status<>'reserved' OR NEW.generation<>OLD.generation+1
+        OR NOT EXISTS (SELECT 1 FROM object_tombstones WHERE file_id=OLD.file_id AND generation=OLD.generation AND status='claimed')
+      BEGIN SELECT RAISE(ABORT,'immutable operation generation'); END;`);
+    // Upgrade claims left by older runtimes without losing their inventory.
+    const now = this.attachmentNow();
+    sql.exec(`INSERT OR IGNORE INTO object_tombstones
+      (object_key,file_id,generation,status,state,claimed_at,next_sweep_at)
+      SELECT object_key,id,generation,'claimed','deleting',?,? FROM files WHERE state='deleting'
+      UNION ALL SELECT object_key,file_id,generation,'claimed','deleting',?,? FROM pending_uploads WHERE state='deleting'`, now, now, now, now);
+    return this.attachmentDue();
+  }
+  private hasObjectTombstone(key: string, generation: number) {
+    return this.ctx.storage.sql.exec('SELECT 1 FROM object_tombstones WHERE object_key=? AND generation=?', key, generation).toArray().length > 0;
+  }
+  // T1: called only inside a transactionSync, before any object I/O.
+  private claimObject(key: string, fileId: string, generation: number, now: number) {
+    const sql = this.ctx.storage.sql;
+    sql.exec("UPDATE files SET state='deleting',updated_at=? WHERE object_key=? AND generation=? AND state<>'deleted'", new Date(now).toISOString(), key, generation);
+    sql.exec("UPDATE pending_uploads SET state='deleting',next_due_at=NULL WHERE object_key=? AND generation=? AND state<>'deleted'", key, generation);
+    sql.exec(`INSERT OR IGNORE INTO object_tombstones
+      (object_key,file_id,generation,status,state,claimed_at,deleted_at,next_sweep_at)
+      VALUES (?,?,?,'claimed','deleting',?,NULL,?)`, key, fileId, generation, now, now);
+  }
+  async replaceUpload(raw: UploadReservation, identity: Identity): Promise<UploadResult> {
+    try {
+      const result = this.ctx.storage.transactionSync(() => {
+        this.attachmentActor(identity);
+        const r = reservationSchema.parse(raw), p = this.pending(r.operationId), now = this.attachmentNow();
+        const op = this.ctx.storage.sql.exec<OperationRow>('SELECT * FROM file_operations WHERE id=?', r.operationId).toArray()[0];
+        if (!p || !op || op.actor_issuer !== identity.issuer || op.actor_subject !== identity.sub) rejectAttachment('invalid_arguments');
+        if (this.hasObjectTombstone(r.objectKey, r.generation)) rejectAttachment('file_deleting');
+        if (p.fence !== r.fence || canonical(reservationView(p)) !== canonical(r)) rejectAttachment('fenced');
+        if (p.state === 'deleting' || p.state === 'deleted' || this.hasObjectTombstone(p.object_key, p.generation)) rejectAttachment('file_deleting');
+        if (op.status !== 'reserved' || this.attachmentFile(p.file_id)) rejectAttachment('file_deleting');
+        if (now >= p.expires_at || now >= p.lease_expires_at) rejectAttachment('lease_expired');
+        this.claimObject(p.object_key, p.file_id, p.generation, now);
+        // Retired generation state lives in its own durable tombstone. Redirect
+        // only the active reservation; never update immutable key columns.
+        const sql = this.ctx.storage.sql;
+        sql.exec('DELETE FROM pending_uploads WHERE operation_id=?', p.operation_id);
+        sql.exec('UPDATE file_operations SET generation=generation+1 WHERE id=?', op.id);
+        p.generation++; p.object_key = `files/v1/${p.file_id}/${p.generation}`; p.fence++; p.state = 'prepared';
+        sql.exec('INSERT INTO pending_uploads (operation_id,file_id,generation,object_key,fence,created_at,expires_at,lease_expires_at,next_due_at,state,arguments) VALUES (?,?,?,?,?,?,?,?,?,?,?)', p.operation_id, p.file_id, p.generation, p.object_key, p.fence, p.created_at, p.expires_at, p.lease_expires_at, p.next_due_at, p.state, p.arguments);
+        return { outcome: 'reserved' as const, reservation: reservationView(p), replay: true, leaseState: 'acquired' as const, verifyExistingObject: false };
+      });
+      await this.afterAttachment();
+      return result;
+    } catch (error) { return this.attachmentTransactionFailure(error); }
+  }
   private attachmentActor(identity: Identity, capability: 'supervisor:read' | 'supervisor:write' = 'supervisor:write') {
     if (!identity || typeof identity.issuer !== 'string' || !identity.issuer.trim() || typeof identity.sub !== 'string' || !identity.sub.trim()) rejectAttachment('invalid_arguments');
     if (!Array.isArray(identity.capabilities) || !identity.capabilities.includes(capability)) rejectAttachment('insufficient_scope');
@@ -212,16 +294,15 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
         if (old) {
           const p = this.pending(old.id);
           if (!p) throw new Error('Missing reservation');
-          if (p.state === 'deleting') rejectAttachment('file_deleting');
+          if (p.state === 'deleting' || p.state === 'deleted' || this.hasObjectTombstone(p.object_key, p.generation)) rejectAttachment('file_deleting');
           if (old.status === 'rejected') rejectAttachment(old.error ?? 'reservation_expired');
           if (p.expires_at <= now) rejectAttachment('reservation_expired');
           if (p.lease_expires_at > now) {
             if (lease?.fence !== p.fence) return { outcome: 'rejected' as const, error: 'lease_held' as const, objectDisposition: 'retain' as const, retryAfter: p.lease_expires_at - now };
             return { outcome: 'reserved' as const, reservation: reservationView(p), replay: true, leaseState: 'in_progress' as const, verifyExistingObject: false };
           }
-          // Same generation/key only. This is not complete recovery: slice 3
-          // verifies/reuses existing content and decides replacement if unusable;
-          // slice 4 collects an abandoned old key after its original fixed grace.
+          // Renew only the lease. The Worker verifies the original key and
+          // requests a separate fenced replacement only on proven mismatch.
           p.fence++;
           p.lease_expires_at = Math.min(now + UPLOAD_LEASE_MS, p.expires_at);
           this.ctx.storage.sql.exec('UPDATE pending_uploads SET fence=?,lease_expires_at=? WHERE operation_id=?', p.fence, p.lease_expires_at, p.operation_id);
@@ -251,6 +332,8 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
         const r = reservationSchema.parse(raw?.reservation);
         const p = this.pending(r.operationId);
         const op = this.ctx.storage.sql.exec<OperationRow>('SELECT * FROM file_operations WHERE id=?', r.operationId).toArray()[0];
+        if (op?.status !== 'committed' && op?.actor_issuer === identity.issuer && op.actor_subject === identity.sub
+          && r.fileId === op.file_id && this.hasObjectTombstone(r.objectKey, r.generation)) rejectAttachment('file_deleting');
         if (!p || !op || op.actor_issuer !== identity.issuer || op.actor_subject !== identity.sub
           || p.file_id !== r.fileId || p.object_key !== r.objectKey || p.generation !== r.generation) rejectAttachment('invalid_arguments');
         // Check fence before receipt replay or any terminal mutation. An old
@@ -261,7 +344,7 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
         const parsed = publishArguments.safeParse(raw);
         const args: UploadArguments = JSON.parse(p.arguments);
         const file = this.attachmentFile(p.file_id);
-        if (p.state === 'deleting' || file?.state === 'deleting' || file?.state === 'deleted') rejectAttachment('file_deleting');
+        if (this.hasObjectTombstone(p.object_key, p.generation) || p.state === 'deleted' || p.state === 'deleting' || file?.state === 'deleting' || file?.state === 'deleted') rejectAttachment('file_deleting');
         if (op.status === 'rejected') rejectAttachment(op.error ?? 'reservation_expired');
         const now = this.attachmentNow();
         // Expiry belongs to the alarm; lease expiry is transient and leaves the
@@ -321,7 +404,7 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       const file = this.ctx.storage.sql.exec<FileRow>(`SELECT f.* FROM files f
         JOIN task_files l ON l.file_id=f.id WHERE l.task_id=? AND f.id=? AND f.state='ready'
         AND EXISTS (SELECT 1 FROM file_operations o WHERE o.file_id=f.id AND o.operation='upload_file' AND o.status='committed')`, args.taskId, args.fileId).toArray()[0];
-      if (!file) rejectAttachment('file_not_found');
+      if (!file || this.hasObjectTombstone(file.object_key, file.generation)) rejectAttachment('file_not_found');
       return { outcome: 'ready' as const, file: fileView(file), objectKey: file.object_key };
     } catch (error) { return attachmentFailure(error); }
   }
@@ -383,7 +466,7 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
         if (old?.status === 'committed') return { outcome: 'committed' as const, receipt: JSON.parse(old.receipt!) as FileReceipt, replay: true, changed: false, changedTaskIds: [] as string[] };
         const file = this.attachmentFile(args.fileId);
         if (!file) rejectAttachment('file_not_found');
-        if (file.state === 'deleting' || file.state === 'deleted') rejectAttachment('file_deleting');
+        if (this.hasObjectTombstone(file.object_key, file.generation) || file.state === 'deleting' || file.state === 'deleted') rejectAttachment('file_deleting');
         const tasks = taskIds.map(id => this.row(id) ?? rejectAttachment('record_not_found'));
         const at = new Date(this.attachmentNow()).toISOString(), operationId = crypto.randomUUID();
         const changedTaskIds: string[] = [];
@@ -406,21 +489,105 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       return { outcome: result.outcome, receipt: result.receipt, replay: result.replay };
     } catch (error) { return attachmentFailure(error); }
   }
-  private async scheduleAttachments() {
-    const now = this.attachmentNow();
-    const due = this.ctx.storage.sql.exec<{ due: number | null }>(`SELECT min(due) AS due FROM (
+  private attachmentDue() {
+    // T1 (or migration backfill) represents every deleting generation in
+    // object_tombstones. Both claimed and swept rows remain scheduled work.
+    return this.ctx.storage.sql.exec<{ due: number | null }>(`SELECT min(due) AS due FROM (
       SELECT CASE WHEN state='uncertain' THEN ? ELSE next_due_at END AS due FROM pending_uploads
         WHERE state IN ('prepared','pending','uncertain','rejected')
-      UNION ALL SELECT retention_deadline AS due FROM files WHERE state='tombstoned')`, now + ATTACHMENT_ALARM_BACKOFF_MS).one().due;
-    const target = due === null ? null : due > now ? due : now + ATTACHMENT_ALARM_BACKOFF_MS;
-    if (target === null) await this.ctx.storage.deleteAlarm();
-    else await this.ctx.storage.setAlarm(target);
-    return target;
+      UNION ALL SELECT retention_deadline FROM files WHERE state='tombstoned'
+      UNION ALL SELECT next_sweep_at FROM object_tombstones WHERE ?=1)`, this.attachmentNow() + ATTACHMENT_ALARM_BACKOFF_MS, this.env.ATTACHMENTS_ENABLED === 'true' && this.env.ATTACHMENTS ? 1 : 0).one().due;
   }
-  // Slice 2 stops at the durable deletion claim. No content executor or binding.
+  private async armAttachments(due: number | null, existing: number | null, fromAlarm = false, failed = false, fallback?: number) {
+    const now = this.attachmentNow();
+    let target = due === null ? null : Math.max(now, due);
+    if (failed) target = target === null ? now + ATTACHMENT_ALARM_BACKOFF_MS : Math.max(target, now + ATTACHMENT_ALARM_BACKOFF_MS);
+    const computedTarget = target;
+    // A handler may consume overdue deadlines and its own crash fallback, but
+    // must preserve an earlier future deadline installed by concurrent work.
+    if (!fromAlarm || (!failed && target !== null && existing !== fallback && existing !== null && existing > now)) {
+      if (existing !== null) target = target === null ? existing : Math.min(existing, target);
+    }
+    // Called immediately after the synchronous queue read: no yield before the
+    // alarm API call, including deletion of the fallback on successful empty GC.
+    if (target !== null) await this.ctx.storage.setAlarm(target);
+    else if (fromAlarm) await this.ctx.storage.deleteAlarm();
+    return computedTarget;
+  }
+  private async scheduleAttachments(fromAlarm = false, failed = false, fallback?: number) {
+    // Read the existing alarm before the final queue snapshot so any work
+    // arriving during an earlier R2 await is included without a later yield.
+    const existing = await this.ctx.storage.getAlarm();
+    const due = this.ctx.storage.transactionSync(() => this.attachmentDue());
+    return this.armAttachments(due, existing, fromAlarm, failed, fallback);
+  }
+  protected attachmentBucket(): R2Bucket | undefined { return this.env.ATTACHMENTS; }
+  protected async attachmentGCBarrier(_point: 'before_io' | 'after_io', _key: string): Promise<void> {}
+  private servedGeneration(t: Pick<Tombstone, 'object_key' | 'generation'>) {
+    return this.ctx.storage.sql.exec(`SELECT 1 FROM files WHERE object_key=? AND generation=?
+      AND state IN ('ready','tombstoned')`, t.object_key, t.generation).toArray().length > 0;
+  }
+  private async executeAttachmentGC() {
+    const bucket = this.attachmentBucket();
+    if (this.env.ATTACHMENTS_ENABLED !== 'true' || !bucket) return;
+    const sql = this.ctx.storage.sql;
+    // Bound work items, not calls: a present re-sweep uses HEAD + DELETE,
+    // so 100 items make at most 200 R2 calls per alarm run.
+    const due = sql.exec<Tombstone>('SELECT * FROM object_tombstones WHERE next_sweep_at<=? ORDER BY next_sweep_at,object_key LIMIT 100', this.attachmentNow()).toArray();
+    for (const t of due) {
+      // The exact CURRENT served generation wins over stale inventory. A linked
+      // g2 never protects g1, and no request can revive a legitimately claimed key.
+      if (this.servedGeneration(t)) {
+        sql.exec('UPDATE object_tombstones SET next_sweep_at=? WHERE object_key=?', this.attachmentNow() + 86400000, t.object_key);
+        continue;
+      }
+      try {
+        if (t.status === 'claimed') {
+          await this.attachmentGCBarrier('before_io', t.object_key);
+          await bucket.delete(t.object_key); // outside T1 and T2
+          await this.attachmentGCBarrier('after_io', t.object_key);
+          this.ctx.storage.transactionSync(() => {
+            // T2 is keyed by the claim, never the active file/reservation ID.
+            const claim = sql.exec<Tombstone>("SELECT * FROM object_tombstones WHERE object_key=? AND generation=? AND status='claimed'", t.object_key, t.generation).toArray()[0];
+            if (!claim || this.servedGeneration(t)) return;
+            if (sql.exec(`SELECT 1 FROM files WHERE object_key=? AND generation=? AND state<>'deleting'
+              UNION ALL SELECT 1 FROM pending_uploads WHERE object_key=? AND generation=? AND state<>'deleting'`, t.object_key, t.generation, t.object_key, t.generation).toArray().length) return;
+            const now = this.attachmentNow();
+            sql.exec("UPDATE object_tombstones SET status='swept',state='deleted',deleted_at=?,last_swept_at=?,next_sweep_at=? WHERE object_key=? AND generation=?", now, now, now + ATTACHMENT_ALARM_BACKOFF_MS, t.object_key, t.generation);
+            sql.exec("UPDATE files SET state='deleted',updated_at=? WHERE object_key=? AND generation=? AND state='deleting'", new Date(now).toISOString(), t.object_key, t.generation);
+            sql.exec("UPDATE pending_uploads SET state='deleted' WHERE object_key=? AND generation=? AND state='deleting'", t.object_key, t.generation);
+          });
+        } else {
+          const object = await bucket.head(t.object_key);
+          if (object) await bucket.delete(t.object_key);
+          const delay = object ? ATTACHMENT_ALARM_BACKOFF_MS : Math.min(t.sweep_delay * 2, 86400000);
+          const now = this.attachmentNow();
+          sql.exec("UPDATE object_tombstones SET last_swept_at=?,next_sweep_at=?,sweep_delay=?,resurrections=resurrections+? WHERE object_key=? AND generation=? AND status='swept'", now, now + delay, delay, object ? 1 : 0, t.object_key, t.generation);
+        }
+      } catch {
+        sql.exec('UPDATE object_tombstones SET next_sweep_at=? WHERE object_key=? AND generation=?', this.attachmentNow() + ATTACHMENT_ALARM_BACKOFF_MS, t.object_key, t.generation);
+      }
+    }
+  }
   async alarm() {
-    const result = await this.attachmentAlarmStep();
-    if (result.outcome === 'unknown') await this.ctx.storage.setAlarm(this.attachmentNow() + ATTACHMENT_ALARM_BACKOFF_MS);
+    if (this.env.ATTACHMENTS_ENABLED !== 'true') return;
+    // Persist a fallback before work, including a thrown/unknown claim step.
+    // Runtime automatic retries are finite and are never our retry mechanism.
+    let failed = false;
+    const fallback = this.attachmentNow() + ATTACHMENT_ALARM_BACKOFF_MS;
+    try {
+      await this.ctx.storage.setAlarm(fallback);
+      const result = await this.attachmentAlarmStep();
+      failed = result.outcome === 'unknown';
+      if (!failed) await this.executeAttachmentGC();
+    } catch { failed = true; }
+    finally {
+      try { await this.scheduleAttachments(true, failed, fallback); }
+      catch {
+        try { await this.ctx.storage.setAlarm(this.attachmentNow() + ATTACHMENT_ALARM_BACKOFF_MS); }
+        catch { /* Storage is unavailable; never rely on a thrown runtime retry. */ }
+      }
+    }
   }
   async attachmentAlarmStep(): Promise<{ outcome: 'processed'; claimed: number; writes: number; nextAlarmAt: number | null } | { outcome: 'unknown'; error: 'upload_pending' }> {
     try {
@@ -430,24 +597,23 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
         for (const p of sql.exec<PendingRow>("SELECT * FROM pending_uploads WHERE state IN ('prepared','pending','uncertain','rejected') AND ((state<>'uncertain' AND next_due_at<=?) OR EXISTS (SELECT 1 FROM files WHERE files.id=pending_uploads.file_id)) ORDER BY next_due_at,operation_id LIMIT 100", now).toArray()) {
           // Published generations use file retention, never pending expiry.
           const file = this.attachmentFile(p.file_id);
-          if (file?.state === 'deleting' || file?.state === 'deleted') {
-            writes += sql.exec("UPDATE pending_uploads SET state='deleting',next_due_at=NULL WHERE operation_id=?", p.operation_id).rowsWritten;
-            continue;
-          }
-          // Linked generations always win, including stale pending inventory.
-          if (file || this.fileTaskIds(p.file_id).length) {
+          const current = file?.object_key === p.object_key && file.generation === p.generation;
+          // Current published content uses retention; superseded keys do not.
+          if (current && (file.state === 'ready' || file.state === 'tombstoned')) {
             writes += sql.exec("UPDATE pending_uploads SET state='resolved',next_due_at=NULL WHERE operation_id=?", p.operation_id).rowsWritten;
             continue;
           }
           if (p.expires_at > now || p.state === 'uncertain') continue;
           writes += sql.exec("UPDATE pending_uploads SET state='deleting',next_due_at=NULL WHERE operation_id=?", p.operation_id).rowsWritten;
           writes += sql.exec("UPDATE file_operations SET status='rejected',error='upload_expired' WHERE id=? AND status='reserved'", p.operation_id).rowsWritten;
+          this.claimObject(p.object_key, p.file_id, p.generation, now);
           claimed++;
         }
-        for (const file of sql.exec<FileRow>("SELECT * FROM files WHERE state='tombstoned' AND retention_deadline<=? ORDER BY retention_deadline,id LIMIT 100", now).toArray()) {
+        for (const file of sql.exec<FileRow>("SELECT * FROM files WHERE state='tombstoned' AND retention_deadline<=? ORDER BY retention_deadline,id LIMIT ?", now, 100 - claimed).toArray()) {
           if (this.fileTaskIds(file.id).length) continue;
           writes += sql.exec("UPDATE files SET state='deleting',updated_at=? WHERE id=?", new Date(now).toISOString(), file.id).rowsWritten;
-          writes += sql.exec("UPDATE pending_uploads SET state='deleting',next_due_at=NULL WHERE file_id=? AND state<>'deleting'", file.id).rowsWritten;
+          writes += sql.exec("UPDATE pending_uploads SET state='deleting',next_due_at=NULL WHERE object_key=? AND generation=? AND state<>'deleting'", file.object_key, file.generation).rowsWritten;
+          this.claimObject(file.object_key, file.id, file.generation, now);
           claimed++;
         }
         return { outcome: 'processed' as const, claimed, writes };

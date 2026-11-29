@@ -180,7 +180,8 @@
     "apps/worker/src/attachments.ts",
     "apps/worker/test/attachment-entry.ts",
     "apps/worker/test/attachment-transfer.test.mjs",
-    "apps/worker/test/attachment-links.test.mjs"
+    "apps/worker/test/attachment-links.test.mjs",
+    "apps/worker/test/attachment-gc.test.mjs"
   ],
   "engines": {
     "node": ">=22"

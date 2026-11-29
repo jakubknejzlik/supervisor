@@ -6,6 +6,62 @@ import type { AttachmentIO } from '../src/attachments';
 import { SupervisorStore as ClockStore } from './entry';
 export class SupervisorStore extends ClockStore {
   private observations: { action: string; detail: unknown }[] = [];
+  private gcFault?: string;
+  private gcCalls: { action: string; key: string }[] = [];
+  private gcDeleteGate?: Promise<void>;
+  private gcReleaseDelete?: () => void;
+  private gcDeleteBlocked = false;
+  private alarmTicks = 0;
+  blockGCDelete() {
+    this.gcDeleteBlocked = false;
+    this.gcDeleteGate = new Promise(resolve => { this.gcReleaseDelete = resolve; });
+  }
+  isGCDeleteBlocked() { return this.gcDeleteBlocked; }
+  releaseGCDelete() { this.gcReleaseDelete?.(); this.gcDeleteGate = undefined; }
+  armRealGCAlarm() { return this.ctx.storage.setAlarm(Date.now()); }
+  clearGCAlarm() { return this.ctx.storage.deleteAlarm(); }
+  gcAlarmTicks() { return this.alarmTicks; }
+  override async alarm() { await super.alarm(); this.alarmTicks++; }
+  async simulateGCInterval(until: number) {
+    this.setAttachmentNow(until);
+    for (let i = 0; i < 20; i++) {
+      const due = await this.ctx.storage.getAlarm();
+      if (due === null || due > until) return this.alarmTicks;
+      await this.alarm();
+    }
+    throw new Error('Synthetic interval failed to drain');
+  }
+  setGCFault(fault?: string) { this.gcFault = fault; }
+  gcObservations() { return this.gcCalls; }
+  readAttachmentAlarm() { return this.ctx.storage.getAlarm(); }
+  runGCAlarm() { return super.alarm(); }
+  override async attachmentAlarmStep() {
+    if (this.gcFault === 'unknown') return { outcome: 'unknown' as const, error: 'upload_pending' as const };
+    if (this.gcFault === 'step') throw new Error('Synthetic claim step failure');
+    return super.attachmentAlarmStep();
+  }
+  protected override async attachmentGCBarrier(point: 'before_io' | 'after_io', _key: string) {
+    if (this.gcFault === point) throw new Error('Synthetic stopped runtime');
+  }
+  protected override attachmentBucket() {
+    const bucket = super.attachmentBucket();
+    if (!bucket) return;
+    return new Proxy(bucket, {
+      get: (target, prop) => {
+        if (prop === 'delete' || prop === 'head') return async (key: string) => {
+          this.gcCalls.push({ action: prop, key });
+          if (prop === 'delete' && this.gcDeleteGate) {
+            this.gcDeleteBlocked = true;
+            await this.gcDeleteGate;
+          }
+          if (this.gcFault === prop || this.gcFault === 'timeout') throw new Error('Synthetic R2 failure/timeout');
+          return prop === 'delete' ? target.delete(key) : target.head(key);
+        };
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  }
   observeTransfer(action: string, detail: unknown) { this.observations.push({ action, detail }); }
   transferObservations() { return this.observations; }
   observePut(key: string) {
@@ -29,6 +85,7 @@ export default {
           await control.observeTransfer('reserve', args);
           return store.reserveUpload(args, identity, lease);
         },
+        replaceUpload: (args, identity) => store.replaceUpload(args, identity),
         async publishUpload(args, identity) {
           await control.observeTransfer('publish', args);
           if (fault === 'publish_typed_unknown') return { outcome: 'unknown', error: 'upload_pending', objectDisposition: 'retain' };

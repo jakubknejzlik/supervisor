@@ -552,6 +552,10 @@
     {
       "from": "apps/worker/test/attachment-links.test.mjs",
       "to": "apps/worker/test/attachment-links.test.mjs"
+    },
+    {
+      "from": "apps/worker/test/attachment-gc.test.mjs",
+      "to": "apps/worker/test/attachment-gc.test.mjs"
     }
   ]
 }

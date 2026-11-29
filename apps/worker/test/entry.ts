@@ -7,7 +7,7 @@ import { SupervisorStore as ProductionStore } from '../src/store';
 export class SupervisorStore extends ProductionStore {
   private testNow?: number;
   setAttachmentNow(now: number) { this.testNow = now; }
-  protected override attachmentNow(): number { return this.testNow ?? super.attachmentNow(); }
+  protected override attachmentNow(): number { return this.testNow ?? (Number((this.env as { TEST_ATTACHMENT_NOW?: string }).TEST_ATTACHMENT_NOW || 0) || super.attachmentNow()); }
 }
 export default {
   fetch(request: Request<unknown, IncomingRequestCfProperties>, env: Env & { TEST_JWKS: string; TEST_LOCAL_ASSERTION?: string }, ctx: ExecutionContext) {

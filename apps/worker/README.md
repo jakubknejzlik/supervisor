@@ -29,9 +29,9 @@ Internal, metadata-only RPC methods:
   Once the lease expires within the fixed 24-hour grace, the same actor/key and
   fingerprint atomically take over: `reserved/takeover`, fence + 1, a renewed lease
   capped at grace expiry, and `verifyExistingObject:true`. Operation/file IDs,
-  object key, generation, created time, grace expiry and cleanup deadline remain
-  unchanged. The caller must verify size/checksum and reuse an existing object,
-  or PUT to that same key if absent. `replay:true` never permits competing PUTs.
+  created time, grace expiry and cleanup deadline remain unchanged. The caller
+  must verify size/checksum and reuse a matching object, PUT to that same key if
+  absent, or request fenced generation replacement on proven mismatch. `replay:true` never permits competing PUTs.
   Grace expiry returns `reservation_expired` and leaves inventory for the alarm.
 - `publishUpload({reservation, verified}, identity)` commits metadata/link/receipt
   atomically, or returns a typed rejection. `lease_expired` is transient and
@@ -53,12 +53,13 @@ Internal, metadata-only RPC methods:
   associations and cancels an unclaimed tombstone. `unlinkFile({fileId, taskId,
   idempotencyKey}, identity)` removes one association, starting 30-day retention
   only on the last unlink. Both store original idempotent receipts.
-- `alarm()` invokes `attachmentAlarmStep()`, which resolves stale published
-  reservations and claims eligible unlinked generations as `deleting` in bounded
-  batches. It never claims within-grace or uncertain reservations. Uncertainty
-  reschedules after a fixed one-minute backoff. Deleting generations are terminal
-  for this slice and never drive scheduling. The step reports claim/write counts
-  and the scheduled `nextAlarmAt` for internal diagnostics.
+- `attachmentAlarmStep()` resolves stale current-generation published inventory
+  and claims eligible unlinked generations in a synchronous transaction, up to
+  100 claims per step. It performs no R2 I/O and remains an internal diagnostic
+  barrier. Within-grace and uncertain reservations are retained.
+- `alarm()` runs that claim step and the bounded R2 deletion/re-sweep executor
+  when attachments are enabled. Claims, retries and tombstones survive restart.
+  Details and late-write boundaries appear below.
 
 Publication/link/unlink never modify any record row. Publication bumps the store
 version once and writes one attachment audit entry. Link/unlink write one audit
@@ -84,7 +85,7 @@ uncertainty and serialized link/claim barriers). They also exercise every new-ta
 insert path, reserve/publish SQL rollback, active-lease ownership, controlled-clock
 takeover/restart/concurrency with fixed grace, and stale-fence cleanup safety before
 and after commit. Slice 3 adds local content-transfer evidence below; slice 4
-must implement deletion retries, late-write reconciliation and alarm recovery.
+adds deletion retries, late-write reconciliation and alarm recovery.
 
 ## Local attachment transfer (issue #31, slice 3)
 
@@ -130,9 +131,16 @@ R2 PUT uses `sha256` and `onlyIf: { etagDoesNotMatch: '*' }`; an existing object
 cannot be overwritten, even by a late old holder. An expired-lease takeover HEADs
 the original reserved key. Matching size and stored SHA-256 reuse it without PUT;
 absence permits a conditional PUT to the same key. A conditional PUT that loses
-the race also verifies the winner by HEAD. A missing checksum or mismatching
-object returns retryable `upload_pending` with original operation/file IDs,
-retaining the object and row without publishing, overwriting or deleting.
+the race also verifies the winner by HEAD. A mismatching winner in that request
+returns retryable `upload_pending`, retaining the object without publishing or
+deleting. On the next expired-lease takeover, a HEAD proving mismatched size,
+SHA-256 or missing checksum triggers generation replacement in the same request.
+The fenced DO transaction claims g1 and redirects the reservation to a fresh
+`files/v1/{fileId}/{generation+1}` key. Operation/file IDs and fixed grace stay
+unchanged; the fence and generation advance. Conditional PUT, winner verification
+and publication then use g2. No old object is deleted by the replacement request;
+the alarm executor owns g1 cleanup. Matching HEAD and committed receipt replay
+continue to reuse their original authority without another PUT.
 
 Committed publish returns the original receipt. A missing/unknown publish answer
 is reconciled only by actor/operation/generation-bound `statusByObjectKey`:
@@ -220,12 +228,95 @@ no-op receipts without audit/version changes, replay/conflict, no R2 transfer on
 link changes, per-link download revocation, tombstone retention/relink, deletion
 claims, stable pagination and cursor tampering.
 
+### Durable deletion and generation replacement (slice 4)
+
+```mermaid
+stateDiagram-v2
+    ready --> tombstoned: last unlink / 30-day retention
+    tombstoned --> ready: attach before claim
+    tombstoned --> deleting: retention due, no links / T1
+    deleting --> deleted: R2 delete succeeds / T2
+    deleting --> deleting: crash or I/O failure / retry
+```
+
+Expired/rejected unpublished reservations follow the same deleting/deleted path.
+The additive GC migration preserves existing reservations, records, receipts and
+immutable key constraints while allowing a terminal pending `deleted` state.
+The reserved operation generation can advance by exactly one only when its old
+generation has a durable claimed tombstone. Committed operations remain immutable.
+A tombstone also retains the retired generation's `deleting`/`deleted` state after
+its active reservation has been redirected, so g1 finalization never depends on g2.
+
+The exact crash protocol is:
+
+1. **T1**, one `transactionSync`: mark the exact key/generation `deleting` and
+   insert `object_tombstones` with `status=claimed`, `claimed_at=now`,
+   `deleted_at=NULL`, `next_sweep_at=now`. No R2 call runs in this transaction.
+2. Delete that key through the existing R2 binding, outside all SQL transactions.
+3. **T2**, one `transactionSync` after successful delete: re-read the exact
+   claimed tombstone and any remaining generation-specific state row. If still
+   claimed/deleting, atomically set the tombstone to `swept`/`deleted`, record
+   `deleted_at` and `last_swept_at`, schedule the initial one-minute re-sweep,
+   and mark any matching file/reservation `deleted`. An already finalized claim
+   does nothing. A superseded g1 claim finalizes independently of redirected g2.
+
+Crashes before I/O, failed/timed-out deletes and crashes between I/O and T2 retain
+claimed/deleting evidence. A new runtime reissues the idempotent delete and T2.
+No GC transition changes task audit, store version or WebSocket notifications.
+Attach/publish cannot revive claimed keys; per-link downloads return 404.
+The exact current ready or restorable tombstoned generation protects content from
+stale pending/claim inventory. A linked g2 does not protect superseded g1.
+
+Each alarm handles at most 100 work items (claimed keys or tombstone re-sweeps),
+and each claim step is bounded to 100 claims. A claimed key needs one R2 DELETE;
+a re-sweep needs one HEAD and, if present, one DELETE. Thus each run makes at
+most 100 × 2 = 200 R2 calls. Swept tombstones remain scheduled:
+HEAD checks for a recreated object, deletes it if present, increments
+`resurrections` and returns to the one-minute interval. Absent reads increase
+the interval exponentially to a 24-hour cap. Neither absent reads nor their
+count close a tombstone. Failed steps retain inventory and retry after one minute.
+
+Request-side reserve/publish/link/unlink scheduling takes the minimum of the
+existing alarm and the computed deadline, including tombstone re-sweeps. Overdue
+work targets now; unrelated mutations never postpone it or delete an alarm.
+Startup migration/backfill also arms the earliest deadline before serving even
+a read-only request. Only `alarm()` consumes due work and sets a later deadline.
+It persists a fallback before running, catches thrown/unknown steps and durably schedules its own next
+attempt in `finally`, without rethrowing. On success it re-reads all work without
+yielding before the alarm update, preserves earlier concurrent future deadlines,
+and deletes the fallback only when no work remains. Every tombstone, including
+a swept tombstone, remains work at its `next_sweep_at`. This does not depend on
+Cloudflare's finite automatic alarm retries: the [alarm API](https://developers.cloudflare.com/durable-objects/api/base/#alarm)
+documents at-least-once delivery with up to six automatic retries.
+
+**Late-write boundary, verified against the documentation on 2026-11-29:**
+there is no safe tombstone expiry. A 404 proves absence at the instant of the read;
+it does not terminate an earlier in-flight PUT. R2 states: “Reads are never stale,
+but they do not wait for or cancel earlier writes.” See
+[Negative reads and in-flight writes](https://developers.cloudflare.com/r2/reference/consistency/#negative-reads-and-in-flight-writes).
+[Conditional writes](https://developers.cloudflare.com/r2/reference/consistency/#conditional-writes)
+evaluates `If-None-Match: *` at commit, so a later PUT may succeed after an
+intervening delete. A DO lease cannot cancel that PUT. Workers documents:
+“There is no hard limit on duration for HTTP-triggered Workers.”
+[Duration](https://developers.cloudflare.com/workers/platform/limits/#duration)
+is separate from CPU time, which excludes network waits. Therefore tombstones
+are retained indefinitely and always outrank an object at their key; no expiry
+code or empty-HEAD threshold exists. This entails ongoing bounded metadata reads,
+SQLite inventory growth and deletes for resurrections through the existing bucket;
+no new provider, infrastructure or permissions are introduced.
+
+`attachment-gc.test.mjs` uses the real authenticated Worker, DO SQLite and R2,
+an injected clock and test-only I/O barriers. It covers retention/link races,
+all three crash windows with new runtime instances, failed and timed-out deletes,
+repeated thrown/unknown steps, late conditional writes after one/two absent reads,
+generation replacement and independent g1 finalization after redirect (including
+a crash after delete), g2 download/SHA preservation, stale linked inventory,
+alarm starvation and >100-item batches. It uses no real sleeps or provider calls.
+
 ### Deferred
 
-- Generation replacement on a mismatching existing object: retain its original
-  key and pending inventory; deferred to slice 4. No replacement implemented.
-- Alarm GC/deletion executor, backoff/late-write and crash recovery: slice 4.
 - Dashboard attachment projection, listing/preview UI and safe rendering: slice 5.
-- Own OAuth CLI/registration/token lifecycle: slice 1; not implemented here.
-- Isolated live Access/OAuth, deployed resource limits and release qualification:
-  slice 6. Local success does not enable production attachments.
+- Own OAuth CLI/registration/token lifecycle: slice 1.
+- Live Cloudflare qualification, including real R2 late-write behavior and EML/image
+  rendering: slice 6. Local success does not enable production attachments.
+- Tombstone expiry: not planned; the late-write boundary above prevents it.

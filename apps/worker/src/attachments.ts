@@ -4,7 +4,7 @@ import type { Identity } from '@supervisor/core/schema';
 import { attachArguments, unlinkArguments, listFilesArguments, uploadArguments, type SupervisorStore, type UploadArguments, type UploadReservation } from './store';
 
 export type AttachmentEnv = { ATTACHMENTS_ENABLED?: string; ATTACHMENTS?: R2Bucket };
-export type AttachmentStore = Pick<SupervisorStore, 'reserveUpload' | 'publishUpload' | 'statusByObjectKey' | 'downloadFile'>;
+export type AttachmentStore = Pick<SupervisorStore, 'reserveUpload' | 'replaceUpload' | 'publishUpload' | 'statusByObjectKey' | 'downloadFile'>;
 export type AttachmentIO = { store: AttachmentStore; bucket: R2Bucket };
 export const MAX_FILE_BYTES = 2_097_152;
 export const uploadSchema = uploadArguments.extend({ dataBase64: z.string() }).strict();
@@ -110,13 +110,19 @@ export async function transferUpload(input: ValidatedUpload, identity: Identity,
   catch { return pending(); }
   if (reserved.outcome === 'committed') return success(reserved.receipt);
   if (reserved.outcome !== 'reserved') return toolError(reserved.error, 'retryAfter' in reserved ? { retryAfter: reserved.retryAfter } : {});
-  const r = reserved.reservation;
+  let r = reserved.reservation;
   // An active replay is never permission for another content write.
   if (reserved.leaseState === 'in_progress') return pending(r);
   try {
     const existing = reserved.verifyExistingObject ? await bucket.head(r.objectKey) : null;
-    if (existing && !matches(existing, input.metadata)) return pending(r);
-    if (!existing) {
+    let replace = false;
+    if (existing && !matches(existing, input.metadata)) {
+      const replacement = await store.replaceUpload(r, identity);
+      if (replacement.outcome !== 'reserved') return replacement.outcome === 'committed' ? success(replacement.receipt) : toolError(replacement.error);
+      r = replacement.reservation;
+      replace = true;
+    }
+    if (!existing || replace) {
       const created = await bucket.put(r.objectKey, input.bytes, {
         sha256: input.metadata.sha256, onlyIf: { etagDoesNotMatch: '*' },
       });
