@@ -11,8 +11,9 @@ export function supervisor(config: DeploymentConfig = loadDeploymentConfig()) {
   const dashboardHost = single ? config.hostname : config.dashboardHostname;
   const mcpHost = single ? config.hostname : config.mcpHostname;
   const legacyHost = single ? config.legacyMcpHostname : undefined;
-  // Includes exact Codex loopback URIs on every OAuth MCP app, including legacy.
-  const exactCallbackUris = config.mcpClients.flatMap(client => client.callbackUris);
+  // Preserve exact callbacks (including Codex) on every OAuth MCP app.
+  const exactCallbackUris = config.mcpClients.filter(client => client.client !== 'supervisor-uploader').flatMap(client => client.callbackUris);
+  const uploaderCallbackUris = config.mcpClients.filter(client => client.client === 'supervisor-uploader').flatMap(client => client.callbackUris);
   const connectorCallbackPattern = config.mcpClients.some(client => client.client === 'chatgpt' && client.connectorCallbackPattern);
   // Preserve all existing host-wide resource arguments and logical names during
   // migration. Only the new path app/policy are added to the existing graph.
@@ -41,8 +42,11 @@ export function supervisor(config: DeploymentConfig = loadDeploymentConfig()) {
       oauthConfiguration: oauth ? {
         enabled: true,
         dynamicClientRegistration: {
-          enabled: true, allowedUris: connectorCallbackPattern && host === mcpHost
-            ? [...exactCallbackUris, chatgptConnectorCallbackPattern] : exactCallbackUris,
+          enabled: true, allowedUris: [
+            ...exactCallbackUris,
+            ...(connectorCallbackPattern && host === mcpHost ? [chatgptConnectorCallbackPattern] : []),
+            ...(host === mcpHost ? uploaderCallbackUris : []),
+          ],
           allowAnyOnLocalhost: false, allowAnyOnLoopback: false,
         },
         grant: { sessionDuration: config.oauthSessionDuration, accessTokenLifetime: config.oauthAccessTokenLifetime },

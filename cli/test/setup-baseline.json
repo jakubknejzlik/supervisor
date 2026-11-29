@@ -1,0 +1,12 @@
+{
+  "base": "49f83fc862f8245eec61bd472aba2cb9dc366c4e",
+  "bin": "#!/usr/bin/env node\nimport { setup, parseOptions } from '../setup/index.mjs';\nimport { redactor } from '../setup/runner.mjs';\ntry { await setup(parseOptions(process.argv.slice(2))); }\ncatch (error) {\n  // Never print thrown values from providers, dependency tools or filesystem paths.\n  const message = error instanceof Error ? error.message : 'Setup failed.';\n  console.error(redactor(process.env, process.argv.slice(2))(message));\n  process.exitCode = 1;\n}\n",
+  "setup": {
+    "setup/index.mjs": "7da4ef3232bcbd2637f057b4d12d181a36e2b43ac18fabda2c69aa9ab21615a8",
+    "setup/manifest.mjs": "4e15b02fe5df8583678e9b85c5bc160f92d730bb1da2d790dcbdf022e9aa9b81",
+    "setup/preflight.mjs": "0fa64cbb0e638f396df4b0e8dd1cfffb5dca29eae85cbd628072db973b0edaaf",
+    "setup/project.mjs": "e740932f7ddfe9a339008e7867130f6bfb183129b9c195b21f51c1b0c961a9de",
+    "setup/prompt.mjs": "80d5a99128b9ed8175076c1fffc91dd5ba1b7e293c14fb374daf0e3f4609d69d",
+    "setup/runner.mjs": "3e153a5dae1f8d3faf34c1a25c9a437f0a97ce1dc330c4a0146d29a6e012aaa1"
+  }
+}

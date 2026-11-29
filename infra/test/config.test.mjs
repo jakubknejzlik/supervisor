@@ -330,3 +330,20 @@ it('accepts the documented native Codex config entry', () => {
   input.mcpClients = [JSON.parse(entry)];
   expect(parse(input).mcpClients).toEqual([{ client: 'codex', callbackUris: [codexUri] }]);
 });
+
+it('accepts the uploader independently of allowLocalProbe and only its exact singleton callback', () => {
+  const input = example();
+  input.allowLocalProbe = false;
+  input.mcpClients.push({ client: 'supervisor-uploader', callbackUris: ['http://127.0.0.1:8791/callback'] });
+  expect(parse(input).mcpClients.at(-1)).toEqual(input.mcpClients.at(-1));
+});
+it.each([
+  undefined, [], ['http://localhost:8791/callback'], ['http://127.0.0.1:8792/callback'],
+  ['http://127.0.0.1:8791/callback/'], ['http://127.0.0.1:8791/other'],
+  ['http://127.0.0.1:8791/callback?x=1'], ['http://127.0.0.1:8791/*'],
+  ['http://127.0.0.1:8791/callback', 'http://127.0.0.1:8791/callback'],
+])('rejects invalid supervisor-uploader callback list %j', callbackUris => {
+  const input = example(); input.allowLocalProbe = true;
+  input.mcpClients = [{ client: 'supervisor-uploader', callbackUris }];
+  expect(() => parse(input)).toThrow('Values redacted');
+});

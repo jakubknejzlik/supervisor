@@ -226,3 +226,9 @@ It appends one existing-table audit row per endpoint with the tool name,
 `note: "<type>:<other task id>"`. No relationship operation changes task data,
 revision, updatedAt, checkedAt or check fields. An unrelated `upsert_record` with
 that task's `expectedRev` therefore remains valid.
+
+## Dedicated OAuth uploader
+
+For the public-client login, local token cache, upload receipts and local-only logout,
+see [OAuth uploader CLI](uploader.md). Live OAuth qualification remains pending S6;
+attachments remain disabled by default.

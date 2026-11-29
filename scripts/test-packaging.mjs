@@ -13,15 +13,15 @@ const scratch = await mkdtemp(join(tmpdir(), 'supervisor-packaging-'));
 const cacheParent = process.env.BUN_INSTALL_CACHE_DIR ? dirname(process.env.BUN_INSTALL_CACHE_DIR) : join(homedir(), '.cache');
 await mkdir(cacheParent, { recursive: true });
 const caches = await mkdtemp(join(cacheParent, 'supervisor-packaging-'));
-function command(executable, args, options = {}) {
+function command(executable, args, options = {}, expectedCode = 0, capture = false) {
   return new Promise((resolve, reject) => {
     const child = spawn(executable, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
-    let output = '';
-    child.stdout.on('data', chunk => { output += chunk; });
-    child.stderr.on('data', chunk => { output += chunk; });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
     const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('Packaging command timed out')); }, 120000);
     child.on('error', error => { clearTimeout(timer); reject(error); });
-    child.on('close', code => { clearTimeout(timer); code === 0 ? resolve(output.trim()) : reject(new Error(`Packaging command failed (${code}): ${output}`)); });
+    child.on('close', code => { clearTimeout(timer); code === expectedCode ? resolve(capture ? { code, stdout, stderr } : (stdout || stderr).trim()) : reject(new Error(`Packaging command failed (${code}): ${stdout}${stderr}`)); });
   });
 }
 let server;
@@ -44,6 +44,20 @@ try {
   for (const path of new Set(boundary.files.map(file => file.to))) {
     if (path !== '.gitignore') assert.ok(paths.includes(path), `Missing packaged source: ${path}`);
   }
+  const prefix = join(scratch, 'installed');
+  await command('npm', ['install', '--prefix', prefix, '--ignore-scripts', '--omit=dev', '--package-lock=false', '--no-audit', '--no-fund', join(scratch, `supervisor-${version}.tgz`)], { env });
+  const installed = join(prefix, 'node_modules/.bin/supervisor');
+  // Non-command dispatch retains the legacy top-level usage (including exit 1).
+  const baseline = JSON.parse(await readFile(join(root, 'cli/test/setup-baseline.json'), 'utf8'));
+  const legacyBin = join(source, 'bin/legacy.mjs'); await writeFile(legacyBin, baseline.bin);
+  const legacyHelp = await command('node', [legacyBin, '--help'], { env }, 1, true);
+  assert.deepEqual(legacyHelp, { code: 1, stdout: '', stderr: 'Usage: supervisor setup [--help]\n' });
+  assert.deepEqual(await command(installed, ['--help'], { env }, 1, true), legacyHelp);
+  assert.ok((await command(installed, ['setup', '--help'], { env })).includes('Usage: supervisor setup'));
+  for (const name of ['login', 'upload', 'logout']) {
+    assert.ok((await command(installed, [name, '--help'], { env })).includes(`Usage: supervisor ${name}`));
+  }
+  console.log('installed CLI: PASS (byte-exact legacy top-level usage/rc; setup/login/upload/logout help)');
   const tgz = await readFile(join(scratch, `supervisor-${version}.tgz`));
   server = createServer((req, res) => {
     if (req.url !== '/x.tgz') { res.writeHead(404).end(); return; }

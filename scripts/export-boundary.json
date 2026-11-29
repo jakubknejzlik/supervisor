@@ -600,6 +600,66 @@
     {
       "from": "apps/dashboard/test/e2e/proof.mjs",
       "to": "apps/dashboard/test/e2e/proof.mjs"
+    },
+    {
+      "from": "cli/errors.mjs",
+      "to": "cli/errors.mjs"
+    },
+    {
+      "from": "cli/http.mjs",
+      "to": "cli/http.mjs"
+    },
+    {
+      "from": "cli/index.mjs",
+      "to": "cli/index.mjs"
+    },
+    {
+      "from": "cli/oauth.mjs",
+      "to": "cli/oauth.mjs"
+    },
+    {
+      "from": "cli/storage.mjs",
+      "to": "cli/storage.mjs"
+    },
+    {
+      "from": "cli/test/browser.test.mjs",
+      "to": "cli/test/browser.test.mjs"
+    },
+    {
+      "from": "cli/test/dispatch.test.mjs",
+      "to": "cli/test/dispatch.test.mjs"
+    },
+    {
+      "from": "cli/test/harness.mjs",
+      "to": "cli/test/harness.mjs"
+    },
+    {
+      "from": "cli/test/oauth.test.mjs",
+      "to": "cli/test/oauth.test.mjs"
+    },
+    {
+      "from": "cli/test/storage.test.mjs",
+      "to": "cli/test/storage.test.mjs"
+    },
+    {
+      "from": "cli/test/upload.test.mjs",
+      "to": "cli/test/upload.test.mjs"
+    },
+    {
+      "from": "cli/upload.mjs",
+      "to": "cli/upload.mjs"
+    },
+    {
+      "from": "docs/uploader.md",
+      "to": "docs/uploader.md"
+    },
+    {
+      "from": "infra/test/__snapshots__/modes.test.mjs.snap",
+      "to": "infra/test/__snapshots__/modes.test.mjs.snap"
+    },
+    {
+      "from": "cli/test/setup-baseline.json",
+      "to": "cli/test/setup-baseline.json"
     }
   ]
 }

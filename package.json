@@ -192,7 +192,22 @@
     "apps/worker/test/s4-baseline.json",
     "scripts/capture-s4-baseline.mjs",
     "scripts/preview-qa.mjs",
-    "apps/dashboard/test/e2e/proof.mjs"
+    "apps/dashboard/test/e2e/proof.mjs",
+    "cli/errors.mjs",
+    "cli/http.mjs",
+    "cli/index.mjs",
+    "cli/oauth.mjs",
+    "cli/storage.mjs",
+    "cli/test/browser.test.mjs",
+    "cli/test/dispatch.test.mjs",
+    "cli/test/harness.mjs",
+    "cli/test/oauth.test.mjs",
+    "cli/test/storage.test.mjs",
+    "cli/test/upload.test.mjs",
+    "cli/upload.mjs",
+    "docs/uploader.md",
+    "infra/test/__snapshots__/modes.test.mjs.snap",
+    "cli/test/setup-baseline.json"
   ],
   "engines": {
     "node": ">=22"

@@ -831,3 +831,9 @@ Worker makes no release requests and shows no notice; `updateCheck.enabled: fals
 also disables checks. `supervisor setup` fills the
 repository from the installed release. See [release configuration and privacy](releases.md#update-check-and-privacy)
 for the derived URLs and optional HTTPS metadata URL override.
+
+## Dedicated OAuth uploader
+
+For the public-client login, local token cache, upload receipts and local-only logout,
+see [OAuth uploader CLI](uploader.md). Live OAuth qualification remains pending S6;
+attachments remain disabled by default.

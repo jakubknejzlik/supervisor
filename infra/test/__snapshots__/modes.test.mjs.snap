@@ -1,0 +1,1000 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`snapshots all existing legacy Access arguments against final S5 > legacy/chatgptExact 1`] = `
+[
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "dashboard.example.invalid",
+      "name": "supervisor-test-dashboard",
+      "oauthConfiguration": {
+        "enabled": false,
+      },
+      "policies": [
+        {
+          "id": "DashboardPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "DashboardAccess",
+  },
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "mcp.example.invalid",
+      "name": "supervisor-test-mcp",
+      "oauthConfiguration": {
+        "dynamicClientRegistration": {
+          "allowAnyOnLocalhost": false,
+          "allowAnyOnLoopback": false,
+          "allowedUris": [
+            "https://chatgpt.com/connector_platform_oauth_redirect",
+          ],
+          "enabled": true,
+        },
+        "enabled": true,
+        "grant": {
+          "accessTokenLifetime": "15m",
+          "sessionDuration": "336h",
+        },
+      },
+      "policies": [
+        {
+          "id": "McpPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "McpAccess",
+  },
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "destinations": [
+        {
+          "type": "public",
+          "uri": "dashboard.example.invalid/mcp",
+        },
+        {
+          "type": "public",
+          "uri": "dashboard.example.invalid/.well-known/*",
+        },
+      ],
+      "name": "supervisor-test-mcppath",
+      "oauthConfiguration": {
+        "dynamicClientRegistration": {
+          "allowAnyOnLocalhost": false,
+          "allowAnyOnLoopback": false,
+          "allowedUris": [
+            "https://chatgpt.com/connector_platform_oauth_redirect",
+          ],
+          "enabled": true,
+        },
+        "enabled": true,
+        "grant": {
+          "accessTokenLifetime": "15m",
+          "sessionDuration": "336h",
+        },
+      },
+      "policies": [
+        {
+          "id": "McpPathPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "McpPathAccess",
+  },
+]
+`;
+
+exports[`snapshots all existing legacy Access arguments against final S5 > legacy/chatgptPattern 1`] = `
+[
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "dashboard.example.invalid",
+      "name": "supervisor-test-dashboard",
+      "oauthConfiguration": {
+        "enabled": false,
+      },
+      "policies": [
+        {
+          "id": "DashboardPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "DashboardAccess",
+  },
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "mcp.example.invalid",
+      "name": "supervisor-test-mcp",
+      "oauthConfiguration": {
+        "dynamicClientRegistration": {
+          "allowAnyOnLocalhost": false,
+          "allowAnyOnLoopback": false,
+          "allowedUris": [
+            "https://claude.ai/api/mcp/auth_callback",
+          ],
+          "enabled": true,
+        },
+        "enabled": true,
+        "grant": {
+          "accessTokenLifetime": "15m",
+          "sessionDuration": "336h",
+        },
+      },
+      "policies": [
+        {
+          "id": "McpPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "McpAccess",
+  },
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "destinations": [
+        {
+          "type": "public",
+          "uri": "dashboard.example.invalid/mcp",
+        },
+        {
+          "type": "public",
+          "uri": "dashboard.example.invalid/.well-known/*",
+        },
+      ],
+      "name": "supervisor-test-mcppath",
+      "oauthConfiguration": {
+        "dynamicClientRegistration": {
+          "allowAnyOnLocalhost": false,
+          "allowAnyOnLoopback": false,
+          "allowedUris": [
+            "https://claude.ai/api/mcp/auth_callback",
+            "https://chatgpt.com/connector/oauth/*",
+          ],
+          "enabled": true,
+        },
+        "enabled": true,
+        "grant": {
+          "accessTokenLifetime": "15m",
+          "sessionDuration": "336h",
+        },
+      },
+      "policies": [
+        {
+          "id": "McpPathPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "McpPathAccess",
+  },
+]
+`;
+
+exports[`snapshots all existing legacy Access arguments against final S5 > legacy/claude 1`] = `
+[
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "dashboard.example.invalid",
+      "name": "supervisor-test-dashboard",
+      "oauthConfiguration": {
+        "enabled": false,
+      },
+      "policies": [
+        {
+          "id": "DashboardPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "DashboardAccess",
+  },
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "mcp.example.invalid",
+      "name": "supervisor-test-mcp",
+      "oauthConfiguration": {
+        "dynamicClientRegistration": {
+          "allowAnyOnLocalhost": false,
+          "allowAnyOnLoopback": false,
+          "allowedUris": [
+            "https://claude.ai/api/mcp/auth_callback",
+          ],
+          "enabled": true,
+        },
+        "enabled": true,
+        "grant": {
+          "accessTokenLifetime": "15m",
+          "sessionDuration": "336h",
+        },
+      },
+      "policies": [
+        {
+          "id": "McpPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "McpAccess",
+  },
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "destinations": [
+        {
+          "type": "public",
+          "uri": "dashboard.example.invalid/mcp",
+        },
+        {
+          "type": "public",
+          "uri": "dashboard.example.invalid/.well-known/*",
+        },
+      ],
+      "name": "supervisor-test-mcppath",
+      "oauthConfiguration": {
+        "dynamicClientRegistration": {
+          "allowAnyOnLocalhost": false,
+          "allowAnyOnLoopback": false,
+          "allowedUris": [
+            "https://claude.ai/api/mcp/auth_callback",
+          ],
+          "enabled": true,
+        },
+        "enabled": true,
+        "grant": {
+          "accessTokenLifetime": "15m",
+          "sessionDuration": "336h",
+        },
+      },
+      "policies": [
+        {
+          "id": "McpPathPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "McpPathAccess",
+  },
+]
+`;
+
+exports[`snapshots all existing legacy Access arguments against final S5 > legacy/localProbe 1`] = `
+[
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "dashboard.example.invalid",
+      "name": "supervisor-test-dashboard",
+      "oauthConfiguration": {
+        "enabled": false,
+      },
+      "policies": [
+        {
+          "id": "DashboardPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "DashboardAccess",
+  },
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "mcp.example.invalid",
+      "name": "supervisor-test-mcp",
+      "oauthConfiguration": {
+        "dynamicClientRegistration": {
+          "allowAnyOnLocalhost": false,
+          "allowAnyOnLoopback": false,
+          "allowedUris": [
+            "http://127.0.0.1:8788/callback",
+          ],
+          "enabled": true,
+        },
+        "enabled": true,
+        "grant": {
+          "accessTokenLifetime": "15m",
+          "sessionDuration": "336h",
+        },
+      },
+      "policies": [
+        {
+          "id": "McpPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "McpAccess",
+  },
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "destinations": [
+        {
+          "type": "public",
+          "uri": "dashboard.example.invalid/mcp",
+        },
+        {
+          "type": "public",
+          "uri": "dashboard.example.invalid/.well-known/*",
+        },
+      ],
+      "name": "supervisor-test-mcppath",
+      "oauthConfiguration": {
+        "dynamicClientRegistration": {
+          "allowAnyOnLocalhost": false,
+          "allowAnyOnLoopback": false,
+          "allowedUris": [
+            "http://127.0.0.1:8788/callback",
+          ],
+          "enabled": true,
+        },
+        "enabled": true,
+        "grant": {
+          "accessTokenLifetime": "15m",
+          "sessionDuration": "336h",
+        },
+      },
+      "policies": [
+        {
+          "id": "McpPathPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "McpPathAccess",
+  },
+]
+`;
+
+exports[`snapshots all existing single Access arguments against final S5 > single/chatgptExact 1`] = `
+[
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "dashboard.example.invalid",
+      "name": "supervisor-test-dashboard",
+      "oauthConfiguration": {
+        "enabled": false,
+      },
+      "policies": [
+        {
+          "id": "DashboardPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "DashboardAccess",
+  },
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "destinations": [
+        {
+          "type": "public",
+          "uri": "dashboard.example.invalid/mcp",
+        },
+        {
+          "type": "public",
+          "uri": "dashboard.example.invalid/.well-known/*",
+        },
+      ],
+      "name": "supervisor-test-mcp",
+      "oauthConfiguration": {
+        "dynamicClientRegistration": {
+          "allowAnyOnLocalhost": false,
+          "allowAnyOnLoopback": false,
+          "allowedUris": [
+            "https://chatgpt.com/connector_platform_oauth_redirect",
+          ],
+          "enabled": true,
+        },
+        "enabled": true,
+        "grant": {
+          "accessTokenLifetime": "15m",
+          "sessionDuration": "336h",
+        },
+      },
+      "policies": [
+        {
+          "id": "McpPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "McpAccess",
+  },
+]
+`;
+
+exports[`snapshots all existing single Access arguments against final S5 > single/chatgptPattern 1`] = `
+[
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "dashboard.example.invalid",
+      "name": "supervisor-test-dashboard",
+      "oauthConfiguration": {
+        "enabled": false,
+      },
+      "policies": [
+        {
+          "id": "DashboardPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "DashboardAccess",
+  },
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "destinations": [
+        {
+          "type": "public",
+          "uri": "dashboard.example.invalid/mcp",
+        },
+        {
+          "type": "public",
+          "uri": "dashboard.example.invalid/.well-known/*",
+        },
+      ],
+      "name": "supervisor-test-mcp",
+      "oauthConfiguration": {
+        "dynamicClientRegistration": {
+          "allowAnyOnLocalhost": false,
+          "allowAnyOnLoopback": false,
+          "allowedUris": [
+            "https://claude.ai/api/mcp/auth_callback",
+            "https://chatgpt.com/connector/oauth/*",
+          ],
+          "enabled": true,
+        },
+        "enabled": true,
+        "grant": {
+          "accessTokenLifetime": "15m",
+          "sessionDuration": "336h",
+        },
+      },
+      "policies": [
+        {
+          "id": "McpPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "McpAccess",
+  },
+]
+`;
+
+exports[`snapshots all existing single Access arguments against final S5 > single/claude 1`] = `
+[
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "dashboard.example.invalid",
+      "name": "supervisor-test-dashboard",
+      "oauthConfiguration": {
+        "enabled": false,
+      },
+      "policies": [
+        {
+          "id": "DashboardPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "DashboardAccess",
+  },
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "destinations": [
+        {
+          "type": "public",
+          "uri": "dashboard.example.invalid/mcp",
+        },
+        {
+          "type": "public",
+          "uri": "dashboard.example.invalid/.well-known/*",
+        },
+      ],
+      "name": "supervisor-test-mcp",
+      "oauthConfiguration": {
+        "dynamicClientRegistration": {
+          "allowAnyOnLocalhost": false,
+          "allowAnyOnLoopback": false,
+          "allowedUris": [
+            "https://claude.ai/api/mcp/auth_callback",
+          ],
+          "enabled": true,
+        },
+        "enabled": true,
+        "grant": {
+          "accessTokenLifetime": "15m",
+          "sessionDuration": "336h",
+        },
+      },
+      "policies": [
+        {
+          "id": "McpPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "McpAccess",
+  },
+]
+`;
+
+exports[`snapshots all existing single Access arguments against final S5 > single/localProbe 1`] = `
+[
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "dashboard.example.invalid",
+      "name": "supervisor-test-dashboard",
+      "oauthConfiguration": {
+        "enabled": false,
+      },
+      "policies": [
+        {
+          "id": "DashboardPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "DashboardAccess",
+  },
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "destinations": [
+        {
+          "type": "public",
+          "uri": "dashboard.example.invalid/mcp",
+        },
+        {
+          "type": "public",
+          "uri": "dashboard.example.invalid/.well-known/*",
+        },
+      ],
+      "name": "supervisor-test-mcp",
+      "oauthConfiguration": {
+        "dynamicClientRegistration": {
+          "allowAnyOnLocalhost": false,
+          "allowAnyOnLoopback": false,
+          "allowedUris": [
+            "http://127.0.0.1:8788/callback",
+          ],
+          "enabled": true,
+        },
+        "enabled": true,
+        "grant": {
+          "accessTokenLifetime": "15m",
+          "sessionDuration": "336h",
+        },
+      },
+      "policies": [
+        {
+          "id": "McpPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "McpAccess",
+  },
+]
+`;
+
+exports[`snapshots all existing split Access arguments against final S5 > split/chatgptExact 1`] = `
+[
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "dashboard.example.invalid",
+      "name": "supervisor-test-dashboard",
+      "oauthConfiguration": {
+        "enabled": false,
+      },
+      "policies": [
+        {
+          "id": "DashboardPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "DashboardAccess",
+  },
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "mcp.example.invalid",
+      "name": "supervisor-test-mcp",
+      "oauthConfiguration": {
+        "dynamicClientRegistration": {
+          "allowAnyOnLocalhost": false,
+          "allowAnyOnLoopback": false,
+          "allowedUris": [
+            "https://chatgpt.com/connector_platform_oauth_redirect",
+          ],
+          "enabled": true,
+        },
+        "enabled": true,
+        "grant": {
+          "accessTokenLifetime": "15m",
+          "sessionDuration": "336h",
+        },
+      },
+      "policies": [
+        {
+          "id": "McpPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "McpAccess",
+  },
+]
+`;
+
+exports[`snapshots all existing split Access arguments against final S5 > split/chatgptPattern 1`] = `
+[
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "dashboard.example.invalid",
+      "name": "supervisor-test-dashboard",
+      "oauthConfiguration": {
+        "enabled": false,
+      },
+      "policies": [
+        {
+          "id": "DashboardPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "DashboardAccess",
+  },
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "mcp.example.invalid",
+      "name": "supervisor-test-mcp",
+      "oauthConfiguration": {
+        "dynamicClientRegistration": {
+          "allowAnyOnLocalhost": false,
+          "allowAnyOnLoopback": false,
+          "allowedUris": [
+            "https://claude.ai/api/mcp/auth_callback",
+            "https://chatgpt.com/connector/oauth/*",
+          ],
+          "enabled": true,
+        },
+        "enabled": true,
+        "grant": {
+          "accessTokenLifetime": "15m",
+          "sessionDuration": "336h",
+        },
+      },
+      "policies": [
+        {
+          "id": "McpPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "McpAccess",
+  },
+]
+`;
+
+exports[`snapshots all existing split Access arguments against final S5 > split/claude 1`] = `
+[
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "dashboard.example.invalid",
+      "name": "supervisor-test-dashboard",
+      "oauthConfiguration": {
+        "enabled": false,
+      },
+      "policies": [
+        {
+          "id": "DashboardPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "DashboardAccess",
+  },
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "mcp.example.invalid",
+      "name": "supervisor-test-mcp",
+      "oauthConfiguration": {
+        "dynamicClientRegistration": {
+          "allowAnyOnLocalhost": false,
+          "allowAnyOnLoopback": false,
+          "allowedUris": [
+            "https://claude.ai/api/mcp/auth_callback",
+          ],
+          "enabled": true,
+        },
+        "enabled": true,
+        "grant": {
+          "accessTokenLifetime": "15m",
+          "sessionDuration": "336h",
+        },
+      },
+      "policies": [
+        {
+          "id": "McpPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "McpAccess",
+  },
+]
+`;
+
+exports[`snapshots all existing split Access arguments against final S5 > split/localProbe 1`] = `
+[
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "dashboard.example.invalid",
+      "name": "supervisor-test-dashboard",
+      "oauthConfiguration": {
+        "enabled": false,
+      },
+      "policies": [
+        {
+          "id": "DashboardPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "DashboardAccess",
+  },
+  {
+    "args": {
+      "accountId": "00000000000000000000000000000000",
+      "allowedIdps": [
+        "onetimepin",
+      ],
+      "appLauncherVisible": false,
+      "domain": "mcp.example.invalid",
+      "name": "supervisor-test-mcp",
+      "oauthConfiguration": {
+        "dynamicClientRegistration": {
+          "allowAnyOnLocalhost": false,
+          "allowAnyOnLoopback": false,
+          "allowedUris": [
+            "http://127.0.0.1:8788/callback",
+          ],
+          "enabled": true,
+        },
+        "enabled": true,
+        "grant": {
+          "accessTokenLifetime": "15m",
+          "sessionDuration": "336h",
+        },
+      },
+      "policies": [
+        {
+          "id": "McpPolicy-id",
+          "precedence": 1,
+        },
+      ],
+      "sessionDuration": "24h",
+      "type": "self_hosted",
+    },
+    "kind": "ZeroTrustAccessApplication",
+    "name": "McpAccess",
+  },
+]
+`;

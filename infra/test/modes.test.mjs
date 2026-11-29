@@ -176,3 +176,52 @@ it.each(['single', 'split', 'legacy'])('adds only exact Codex callbacks to every
   }
   expect(JSON.stringify(enabled.entries)).toBe(JSON.stringify(before.entries));
 });
+
+const existingClients = {
+  claude: [{ client: 'claude', callbackUris: ['https://claude.ai/api/mcp/auth_callback'] }],
+  chatgptPattern: [{ client: 'chatgpt', connectorCallbackPattern: true }, { client: 'claude', callbackUris: ['https://claude.ai/api/mcp/auth_callback'] }],
+  chatgptExact: [{ client: 'chatgpt', callbackUris: ['https://chatgpt.com/connector_platform_oauth_redirect'] }],
+  localProbe: [{ client: 'local-probe', callbackUris: ['http://127.0.0.1:8788/callback'] }],
+};
+it.each(['single', 'split', 'legacy'])('snapshots all existing %s Access arguments against final S5', async mode => {
+  for (const [fixture, clients] of Object.entries(existingClients)) {
+    const { entries } = await graph(mode, undefined, clients);
+    expect(entries.filter(e => /Access$/.test(e.name))).toMatchSnapshot(`${mode}/${fixture}`);
+  }
+});
+it.each(['single', 'split', 'legacy'])('adds uploader only to canonical MCP in %s; preserves every other argument', async mode => {
+  for (const clients of Object.values(existingClients)) {
+    const before = await graph(mode, undefined, clients);
+    const after = await graph(mode, undefined, [...clients, { client: 'supervisor-uploader', callbackUris: ['http://127.0.0.1:8791/callback'] }]);
+    const canonical = after.entries.find(e => e.name === (mode === 'legacy' ? 'McpPathAccess' : 'McpAccess'));
+    const dcr = canonical.args.oauthConfiguration.dynamicClientRegistration;
+    expect(dcr.allowedUris).toEqual([...before.entries.find(e => e.name === canonical.name).args.oauthConfiguration.dynamicClientRegistration.allowedUris, 'http://127.0.0.1:8791/callback']);
+    expect(dcr.allowAnyOnLocalhost).toBe(false); expect(dcr.allowAnyOnLoopback).toBe(false);
+    expect(dcr.allowedUris.filter(uri => uri === 'http://127.0.0.1:8791/callback')).toHaveLength(1);
+    dcr.allowedUris.splice(dcr.allowedUris.indexOf('http://127.0.0.1:8791/callback'), 1);
+    expect(after.entries.find(e => e.name === 'DashboardAccess').args.oauthConfiguration).toEqual({ enabled: false });
+    expect(JSON.stringify(after.entries)).toBe(JSON.stringify(before.entries));
+  }
+});
+
+it.each(['single', 'split', 'legacy'])('keeps Codex callbacks on every MCP app and uploader only on the canonical app in %s mode', async mode => {
+  const host = mode === 'split' ? 'mcp.example.invalid' : 'dashboard.example.invalid';
+  const codexUris = [`http://127.0.0.1:45172/callback/${codexCallbackId(`https://${host}/mcp`)}`];
+  if (mode === 'legacy') codexUris.push(`http://127.0.0.1:45172/callback/${codexCallbackId('https://mcp.example.invalid/mcp')}`);
+  const uploaderUri = 'http://127.0.0.1:8791/callback';
+  const { entries } = await graph(mode, undefined, [
+    { client: 'codex', callbackUris: codexUris },
+    { client: 'supervisor-uploader', callbackUris: [uploaderUri] },
+  ]);
+  expect(entries.find(entry => entry.name === 'DashboardAccess').args.oauthConfiguration).toEqual({ enabled: false });
+  const canonical = mode === 'legacy' ? 'McpPathAccess' : 'McpAccess';
+  const mcpApps = entries.filter(entry => /^Mcp.*Access$/.test(entry.name));
+  expect(mcpApps.map(entry => entry.name).sort()).toEqual(mode === 'legacy' ? ['McpAccess', 'McpPathAccess'] : ['McpAccess']);
+  for (const entry of mcpApps) {
+    expect(entry.args.oauthConfiguration.dynamicClientRegistration).toEqual({
+      enabled: true,
+      allowedUris: entry.name === canonical ? [...codexUris, uploaderUri] : codexUris,
+      allowAnyOnLocalhost: false, allowAnyOnLoopback: false,
+    });
+  }
+});

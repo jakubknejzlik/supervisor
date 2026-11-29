@@ -50,6 +50,10 @@ const common = z.object({
       connectorCallbackPattern: z.boolean().default(false),
     }).strict().refine(client => client.connectorCallbackPattern || client.callbackUris.length > 0, 'Exact callbacks required without pattern opt-in'),
     z.object({
+      client: z.literal('supervisor-uploader'),
+      callbackUris: z.tuple([z.literal('http://127.0.0.1:8791/callback')]),
+    }).strict(),
+    z.object({
       client: z.enum(['claude', 'local-probe', 'codex']),
       callbackUris: z.array(z.string().min(1)).min(1),
     }).strict(),
@@ -87,6 +91,7 @@ const schema = z.union([
       const url = new URL(uri);
       const exact = url.href === uri && !url.username && !url.password && !url.search && !url.hash && !/[\\*]/.test(decodeURIComponent(uri));
       if (exact && client.client === 'chatgpt') valid = /^https:\/\/chatgpt\.com\/(connector\/oauth\/[A-Za-z0-9_-]+|connector_platform_oauth_redirect)$/.test(uri);
+      if (exact && client.client === 'supervisor-uploader') valid = uri === 'http://127.0.0.1:8791/callback';
       if (exact && client.client === 'claude') valid = uri === 'https://claude.ai/api/mcp/auth_callback';
       if (exact && client.client === 'codex') {
         valid = !/[?#]/.test(uri) && url.protocol === 'http:' && url.hostname === '127.0.0.1' && !!url.port &&
