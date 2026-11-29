@@ -400,10 +400,12 @@ keys. Account selection is mandatory, so SST does not discover accounts.
 
 Unknown fields fail closed. Config/file errors redact supplied values. The schema
 is `infra/config.ts`; the example is tested against it. Build, local dev and tests
-do not load private config. Only `scripts/prepare-sst.ts` sets the internal
-`SUPERVISOR_SDK_INSTALL=1` metadata mode while running credential-free `sst install`;
-it is not a deployment option. Normal SST app evaluation requires valid config
-before state bootstrap, and `run()` always requires it even in SDK mode.
+do not load private config. `scripts/prepare-sst.ts` bootstraps the pinned SDK
+with a temporary metadata-only root config and credential-free `sst install`,
+then removes that config. This avoids bundling SDK imports before installation;
+it never evaluates the deployment graph or initializes cloud state. Normal SST
+app evaluation requires valid private config before state bootstrap, and `run()`
+always requires it even in the internal SDK metadata compatibility mode.
 
 For a later authorized deployment, export `SUPERVISOR_CONFIG`,
 `CLOUDFLARE_DEFAULT_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` privately as described

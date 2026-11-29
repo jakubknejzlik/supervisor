@@ -29,3 +29,6 @@ deploy.config.json
 .supervisor-project.*.pending
 release-manifest.json
 *.tgz
+
+# Temporary metadata-only SDK bootstrap config
+.sst-install-*.config.ts
