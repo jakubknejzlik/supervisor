@@ -27,6 +27,7 @@ const condition = z.union([
   z.object({ loginMethod: z.object({ id: idp }).strict() }).strict(),
 ]);
 const common = z.object({
+  attachments: z.object({ provisioned: z.boolean().default(false), enabled: z.boolean().default(false) }).strict().default({}),
   updateCheck: z.object({ enabled: z.boolean().default(true), repository: z.string().refine(validReleaseRepository, 'Expected owner/repo').optional(), url: z.string().refine(validUpdateUrl, 'Expected HTTPS URL without credentials, query or fragment').optional() }).strict().default({}),
   appName: name,
   stage: name,
@@ -70,6 +71,7 @@ const schema = z.union([
   common.extend({ dashboardHostname: hostname, mcpHostname: hostname }).strict(),
 ]).superRefine((config, ctx) => {
   const reject = (path: string) => ctx.addIssue({ code: 'custom', path: [path], message: 'Invalid deployment setting' });
+  if (config.attachments.enabled && !config.attachments.provisioned) reject('attachments');
   const hosts = 'hostname' in config
     ? { hostname: config.hostname, legacyMcpHostname: config.legacyMcpHostname }
     : { dashboardHostname: config.dashboardHostname, mcpHostname: config.mcpHostname };

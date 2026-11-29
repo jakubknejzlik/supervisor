@@ -2,6 +2,7 @@ import { buildDefines } from '../scripts/build-info.mjs';
 import * as cf from '@pulumi/cloudflare';
 import { all, output, secret } from '@pulumi/pulumi';
 import { loadDeploymentConfig, type DeploymentConfig } from './config';
+import { supervisorScriptName, supervisorWorkerName } from './worker-name';
 
 const chatgptConnectorCallbackPattern = 'https://chatgpt.com/connector/oauth/*';
 
@@ -62,19 +63,28 @@ export function supervisor(config: DeploymentConfig = loadDeploymentConfig()) {
     [dashboardHost]: { dashboard: [auds[0]], mcp: [auds[0]] },
     [mcpHost]: { dashboard: [auds[1]], mcp: [auds[1]] },
   }));
-  const worker = new sst.cloudflare.Worker('Supervisor', {
+  const attachments = config.attachments.provisioned ? new sst.cloudflare.Bucket('Attachments', {
+    accountId: config.accountId,
+    transform: { bucket(_args, opts) { opts.protect = true; opts.retainOnDelete = true; } },
+  }, { protect: true, retainOnDelete: true }) : undefined;
+  const attachmentsPublicAccess = attachments ? new cf.R2ManagedDomain('AttachmentsPublicAccess', {
+    accountId: config.accountId, bucketName: attachments.name, enabled: false,
+  }) : undefined;
+  const worker = new sst.cloudflare.Worker(supervisorWorkerName, {
     accountId: config.accountId, handler: 'apps/worker/src/worker.ts', url: false,
     dev: false,
     build: { esbuild: { define: buildDefines() } },
     compatibility: { date: '2026-11-23', flags: ['nodejs_compat'] },
     migrations: [{ tag: 'v1', newSqliteClasses: ['SupervisorStore'] }],
-    environment: { ACCESS_TEAM_DOMAIN: config.accessTeamDomain, ACCESS_AUDS: audiences, DISPLAY_TIMEZONE: config.displayTimezone, UPDATE_CHECK_ENABLED: String(config.updateCheck.enabled), ...(config.updateCheck.repository ? { UPDATE_CHECK_REPOSITORY: config.updateCheck.repository } : {}), ...(config.updateCheck.url ? { UPDATE_CHECK_URL: config.updateCheck.url } : {}) },
+    environment: { ...(attachments ? { ATTACHMENTS_ENABLED: String(config.attachments.enabled) } : {}), ACCESS_TEAM_DOMAIN: config.accessTeamDomain, ACCESS_AUDS: audiences, DISPLAY_TIMEZONE: config.displayTimezone, UPDATE_CHECK_ENABLED: String(config.updateCheck.enabled), ...(config.updateCheck.repository ? { UPDATE_CHECK_REPOSITORY: config.updateCheck.repository } : {}), ...(config.updateCheck.url ? { UPDATE_CHECK_URL: config.updateCheck.url } : {}) },
     transform: { worker(args) {
-      args.bindings = all([output(args.bindings), secret(JSON.stringify(Object.fromEntries(
+      args.scriptName = supervisorScriptName();
+      args.bindings = all([output(args.bindings), output(attachments?.name), secret(JSON.stringify(Object.fromEntries(
         config.principals.map(principal => [principal.email, principal.capabilities]),
-      )))]).apply(([bindings, principals]) => [
+      )))]).apply(([bindings, bucketName, principals]) => [
         ...(bindings ?? []),
         { name: 'ALLOWED_EMAILS', type: 'secret_text', text: principals },
+        ...(bucketName ? [{ name: 'ATTACHMENTS', type: 'r2_bucket', bucketName }] : []),
         { name: 'STORE', type: 'durable_object_namespace', className: 'SupervisorStore' },
       ]);
     } },
@@ -92,5 +102,5 @@ export function supervisor(config: DeploymentConfig = loadDeploymentConfig()) {
   ));
   // Expose endpoints only; principals, AUDs and token are never stack outputs.
   return { dashboardUrl: `https://${dashboardHost}`, mcpUrl: `https://${mcpHost}/mcp`,
-    worker, access, alternateUrls, domains };
+    worker, access, alternateUrls, domains, attachments, attachmentsPublicAccess };
 }

@@ -67,13 +67,15 @@ export function isUpload(value: unknown): value is { params: { arguments?: unkno
   const call = value as { method?: unknown; params?: { name?: unknown } };
   return call.method === 'tools/call' && call.params?.name === 'upload_file';
 }
-// Attachments fail closed on split hosts and overlapping audience configuration.
+// Root mounts require disjoint dashboard/MCP audiences. A configured dashboard
+// prefix can omit MCP; its attachment reads still use the dashboard assertion.
 // Ordinary routes continue using the existing authenticate() contract.
-export function attachmentsAvailable(request: Request, env: AttachmentEnv & { ACCESS_AUDS: string }): boolean {
+export function attachmentsAvailable(request: Request, env: AttachmentEnv & { ACCESS_AUDS: string }, dashboardOnly = false): boolean {
   if (env.ATTACHMENTS_ENABLED !== 'true' || !env.ATTACHMENTS) return false;
   try {
     const host = JSON.parse(env.ACCESS_AUDS)[new URL(request.url).hostname];
     const m = host?.mcp, d = host?.dashboard;
+    if (dashboardOnly && m === undefined) return Array.isArray(d) && d.length > 0 && d.every(a => typeof a === 'string' && a.length > 0);
     return Array.isArray(m) && m.length > 0 && Array.isArray(d) && d.length > 0
       && [...m, ...d].every(a => typeof a === 'string' && a.length > 0) && !m.some(a => d.includes(a));
   } catch { return false; }

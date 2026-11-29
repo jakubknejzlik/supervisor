@@ -347,3 +347,13 @@ it.each([
   input.mcpClients = [{ client: 'supervisor-uploader', callbackUris }];
   expect(() => parse(input)).toThrow('Values redacted');
 });
+
+it('defaults attachments to unprovisioned and disabled, with strict boolean opt-ins', () => {
+  expect(parse(example()).attachments).toEqual({ provisioned: false, enabled: false });
+  for (const attachments of [{}, { provisioned: false }, { provisioned: true }, { provisioned: true, enabled: true }, { provisioned: true, enabled: false }]) {
+    expect(parse({ ...example(), attachments }).attachments).toEqual({ provisioned: false, enabled: false, ...attachments });
+  }
+  for (const attachments of [{ enabled: true }, { provisioned: false, enabled: true }, { provisioned: 'true' }, { provisioned: true, enabled: 1 }, { deprovision: true }, null]) {
+    expect(() => parse({ ...example(), attachments })).toThrow('Values redacted');
+  }
+});

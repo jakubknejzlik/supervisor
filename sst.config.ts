@@ -16,7 +16,8 @@ export default $config({
   },
   async run() {
     const config = (await import('./infra/config')).loadDeploymentConfig($app.stage);
+    const target = await (await import('./infra/attachment-guard')).guardAttachments(config);
     const graph = (await import('./infra/supervisor')).supervisor(config);
-    return { dashboardUrl: graph.dashboardUrl, mcpUrl: graph.mcpUrl };
+    return { dashboardUrl: graph.dashboardUrl, mcpUrl: graph.mcpUrl, accountId: target.accountId, scriptName: target.scriptName };
   },
 });
