@@ -1,4 +1,4 @@
-import { test, expect, newContext, screenshot } from './proof.mjs';
+import { test, expect, newContext, screenshot, observeReconnect } from './proof.mjs';
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createServer } from 'node:http';
@@ -663,30 +663,42 @@ test('prefixed unchanged service binding: live updates, reconnect resync and two
   const contexts = [];
   const namespace = await relay.getDurableObjectNamespace('STORE', 'supervisor');
   const stub = namespace.get(namespace.idFromName('supervisor-store-v1'));
-  let held = false;
+  const pages = [], observations = [], checkpoints = {};
+  let held = false, serverClose = [], committedVersion = null, writeCommittedHeld = false;
+  async function readSockets() {
+    return Promise.all(pages.map(async (page, index) => ({
+      page: index,
+      native: await page.evaluate(async () => {
+        const timing = await window.__readReconnectTiming();
+        return { opened: timing.opened, closed: timing.closed, readyStates: timing.readyStates, clientClose: timing.clientClose, clientOpen: timing.clientOpen };
+      }).catch(error => ({ error: error.message })),
+      playwright: { sockets: observations[index].sockets.length, closed: observations[index].closed },
+    })));
+  }
+  const disconnected = values => values.length === tokens.length && values.every(({ native }) =>
+    native.clientClose != null && native.readyStates[0] === 3 && native.opened >= 1 &&
+    native.closed >= native.opened && !native.readyStates.includes(1) && native.clientOpen === null);
   try {
     await patch(0, { name: 'Relay request', state: 'review', status: 'Initial', requestedFrom: [{ issuer, sub: 'test-subject' }] });
-    const pages = [], observations = [];
     for (const token of tokens) {
       const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
       contexts.push(context);
       const page = await context.newPage(); pages.push(page);
-      const observation = { documents: 0, requests: [], sockets: [], frames: [], closed: 0, errors: [] }; observations.push(observation);
+      const observation = { documents: 0, requests: [], sockets: [], closed: 0, errors: [] }; observations.push(observation);
+      await observeReconnect(page, 'relay:identity', mount);
       page.on('pageerror', error => observation.errors.push(error.message));
       page.on('request', request => {
         if (request.resourceType() === 'document') observation.documents++;
         observation.requests.push(new URL(request.url()).pathname);
       });
       page.on('websocket', socket => {
-        const index = observation.sockets.length; observation.sockets.push(socket.url());
+        observation.sockets.push(socket.url());
         socket.on('close', () => observation.closed++);
-        socket.on('framereceived', ({ payload }) => {
-          try { observation.frames.push({ socket: index, ...JSON.parse(String(payload)) }); } catch { /* pong */ }
-        });
       });
       await page.goto(new URL(mount + '/', origin).href);
       await expect(page.locator('meta[name="supervisor-base"]')).toHaveAttribute('content', mount + '/');
       await expect(page.locator('#connection-status')).toHaveText('Live');
+      expect(await page.evaluate(() => window.__reconnectTiming.opened)).toBe(1);
       await page.evaluate(() => { window.__relayDocument = 'preserved'; });
     }
     const row = page => page.locator('[data-record-id="relay:identity"]');
@@ -698,16 +710,26 @@ test('prefixed unchanged service binding: live updates, reconnect resync and two
     await expect(row(pages[1])).toHaveClass(/needs-you/);
     // Keep upgrades blocked until a write has committed with no live sockets.
     await stub.holdDashboardUpgrades(); held = true;
-    await stub.closeDashboardSockets();
-    await expect.poll(() => observations.every(value => value.closed >= 1)).toBe(true);
+    serverClose = await stub.closeDashboardSockets();
+    expect(serverClose).toHaveLength(tokens.length);
+    // Observe native browser close rather than relying on Playwright's transport
+    // notification, including CLOSED for each old socket as an independent check.
+    await expect.poll(async () => {
+      checkpoints.beforeWrite = await readSockets();
+      return disconnected(checkpoints.beforeWrite);
+    }).toBe(true);
     await patch(2, { name: 'Recovered after disconnect', requestedFrom: [{ issuer, sub: 'test-subject' }] });
     const updated = await stub.dashboard();
+    committedVersion = updated.version; writeCommittedHeld = held;
+    expect(updated.records.find(record => record.id === 'relay:identity').data.name).toBe('Recovered after disconnect');
+    checkpoints.afterWrite = await readSockets();
+    expect(disconnected(checkpoints.afterWrite), 'both clients stay disconnected through the committed write').toBe(true);
     await stub.releaseDashboardUpgrades(); held = false;
     for (const [index, page] of pages.entries()) {
       await expect(row(page)).toContainText('Recovered after disconnect');
       await expect(page.locator('#connection-status')).toHaveText('Live');
       // Reconnect resync uses the existing changed/empty-ids protocol.
-      await expect.poll(() => observations[index].frames.some(frame => frame.socket > 0 && frame.type === 'changed' && frame.ids?.length === 0 && frame.version >= updated.version)).toBe(true);
+      await expect.poll(() => page.evaluate(version => window.__reconnectTiming.frames.some(frame => frame.socket > 0 && frame.ids.length === 0 && frame.version >= version), updated.version)).toBe(true);
       expect(await page.evaluate(() => window.__relayDocument)).toBe('preserved');
       expect(observations[index].documents).toBe(1);
       expect(observations[index].errors).toEqual([]);
@@ -750,6 +772,13 @@ test('prefixed unchanged service binding: live updates, reconnect resync and two
     const mcp = await contexts[0].request.get(new URL(mount + '/mcp', origin).href);
     expect(mcp.status()).toBe(404);
   } finally {
+    checkpoints.final = await readSockets();
+    const description = JSON.stringify({
+      project: test.info().project.name, browserVersion: browser.version(), scenario: 'prefixed-reconnect',
+      serverCloseCount: serverClose.length, committedVersion, writeCommittedHeld, upgradesHeld: held, checkpoints,
+    });
+    test.info().annotations.push({ type: 'phase-timing', description });
+    console.log('PHASE_TIMING ' + description);
     if (held) await stub.releaseDashboardUpgrades();
     await Promise.all(contexts.map(context => context.close()));
     await relay.dispose();

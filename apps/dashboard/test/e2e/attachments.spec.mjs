@@ -1,4 +1,4 @@
-import { test, expect, newContext, screenshot, assertFunctionalCSP } from './proof.mjs';
+import { test, expect, newContext, screenshot, assertFunctionalCSP, observeReconnect } from './proof.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
@@ -99,57 +99,6 @@ async function calibrateClock(read) {
     if (!best || sample.uncertainty < best.uncertainty) best = sample;
   }
   return best;
-}
-async function observeReconnect(page, id) {
-  await page.addInitScript(({ path, id }) => {
-    const state = window.__reconnectTiming = { sockets: 0, clientClose: null, clientOpen: null, frames: [], fetches: [], rows: {} };
-    let delivery = null;
-    const bodyReads = [];
-    window.__readReconnectTiming = async () => { await Promise.allSettled(bodyReads); return state; };
-    const NativeSocket = window.WebSocket;
-    window.WebSocket = class extends NativeSocket {
-      constructor(...args) {
-        super(...args);
-        if (new URL(String(args[0]), location.href).pathname !== '/api/ws') return;
-        const index = state.sockets++;
-        this.addEventListener('close', () => { if (index === 0) state.clientClose = performance.now(); });
-        this.addEventListener('open', () => { if (index > 0 && state.clientOpen === null) state.clientOpen = performance.now(); });
-        this.addEventListener('message', event => {
-          try {
-            const frame = JSON.parse(event.data);
-            if (frame.type !== 'changed' || !Array.isArray(frame.ids)) return;
-            const observed = { time: performance.now(), socket: index, version: frame.version, ids: frame.ids };
-            state.frames.push(observed);
-            if (!frame.ids.length || frame.ids.includes(id)) delivery = observed;
-          } catch {}
-        });
-      }
-    };
-    const nativeFetch = window.fetch;
-    window.fetch = function (...args) {
-      const url = new URL(args[0] instanceof Request ? args[0].url : String(args[0]), location.href);
-      const timing = url.pathname === path ? { request: performance.now(), response: null, status: null, frame: delivery } : null;
-      if (timing) {
-        state.fetches.push(timing);
-        const signal = args[1]?.signal ?? (args[0] instanceof Request ? args[0].signal : null);
-        if (signal?.aborted) timing.aborted = performance.now();
-        else signal?.addEventListener('abort', () => { timing.aborted = performance.now(); }, { once: true });
-      }
-      const pending = nativeFetch.apply(this, args);
-      if (timing) pending.then(response => {
-        timing.response = performance.now(); timing.status = response.status;
-        // Observe a clone: never delay or consume the product's response body.
-        bodyReads.push(response.clone().json().then(body => { timing.version = body.version; timing.fileIds = body.files?.map(file => file.fileId); }).catch(() => {}));
-      }, () => { timing.error = performance.now(); });
-      return pending;
-    };
-    new MutationObserver(() => {
-      for (const node of document.querySelectorAll('.attachment-row[data-file-id]')) {
-        const box = node.getBoundingClientRect();
-        if (box.width && box.height && getComputedStyle(node).visibility !== 'hidden') state.rows[node.dataset.fileId] ??= performance.now();
-      }
-    }).observe(document, { childList: true, subtree: true, attributes: true });
-  }, { path: listPath(id), id });
 }
 for (const forced of [true, false]) test(forced ? 'missed changes are recovered by resync' : 'natural reconnect timing', async ({ page, browser }) => {
   test.setTimeout(60000);
