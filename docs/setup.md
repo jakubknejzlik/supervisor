@@ -576,7 +576,7 @@ Worker component (including SST's URL control). Custom domains explicitly enable
 hostname routing and disable previews: one in single mode, two with a legacy host
 or in split mode. They bind the configured zone/hosts to that Worker after the Access
 apps and alternate-URL controls. There are no duplicate SST domain declarations,
-DNS record resources, tunnels, KV or D1. The only stack outputs are the two URLs.
+DNS record resources, tunnels, KV or D1. Stack outputs include the two URLs and the nonsecret account ID / exact Worker script name for target readback.
 Tests use Pulumi provider mocks plus an SST component double; they check our
 transform and dependencies without invoking SST's cloud-reading migration/build
 helpers. Strict typecheck separately checks actual pinned SST/provider types.
@@ -592,6 +592,114 @@ script subdomain flag. These calls fit the permissions below. Local `.sst/`,
 `.local/`, environment files and private deploy config remain ignored. Treat
 remote/local state as private even though sensitive resource inputs are marked
 secret; keep state and its encryption material protected and backed up.
+
+## Optional attachment storage
+
+Attachments are opt-in in the private deployment config:
+
+```json
+"attachments": { "provisioned": true, "enabled": true }
+```
+
+Both values default to false; `enabled: true` requires `provisioned: true`.
+Omitting the section preserves the legacy resource graph: no attachment bucket,
+public-domain control, binding or extra runtime environment setting. It requires
+no new token grants. R2 used by SST's state backend is separate.
+
+Provisioning creates an SST `Attachments` R2 bucket and an
+`AttachmentsPublicAccess` managed-domain control with `enabled: false` (r2.dev
+is off). No public custom domain, CORS policy or anonymous access is created.
+The Worker gets exactly one `r2_bucket` binding named `ATTACHMENTS`. Both the
+SST component and underlying bucket use `protect: true, retainOnDelete: true`.
+The existing **Workers R2 Storage Write (Edit)** grant now also manages this
+application bucket and its disabled r2.dev domain; this broadens use of that
+already documented grant, without adding a token permission. Workers Scripts
+Write updates the binding; Zone Read and Workers Scripts Read (included in Write)
+supply the guard's identity/settings reads. The uploader needs the existing
+Access Apps and Policies Write grant only when adding its exact callback to the
+canonical MCP app. See [uploader setup](uploader.md). Dashboard OAuth remains off;
+legacy MCP callbacks remain unchanged. No other Access change is needed.
+
+After provisioning, keep `provisioned: true`. Toggle only `enabled` to hide/show
+attachment routes and tools. OFF retains the bucket, its binding, SQLite links,
+migrations and data; ON restores access to the same objects. Graph tests prove
+ON/OFF changes only `ATTACHMENTS_ENABLED` in the Worker environment.
+
+Before constructing any application resources, every SST run resolves the most
+specific token-visible active parent zone using the same resolver as setup,
+checks zone/account identity, checks the configured hostname's Worker custom
+domain service, and reads that exact Worker's `/settings`. The script name uses
+SST's own pinned naming function, including truncation. Existing `ATTACHMENTS`
+R2 bindings reject `provisioned: false`. Authentication, network, malformed
+responses and contradictory identities stop deployment. A structured HTTP 404
+is accepted as first deployment only after zone/account identity succeeds and
+no domain exists. **Unverified:** the exact missing-script Cloudflare error code
+(including 10007) and real scoped-token sufficiency require authorized live
+readback. No bypass switch is provided.
+
+Protection alone is insufficient: SST 4.17.1 uses Pulumi Up without preview and
+can update a dependent Worker before refusing a protected bucket deletion.
+`node scripts/attachment-offline-proof.mjs` reproduces that partial update and
+then proves the production guard stops it with identical resource state and the
+Worker still bound. The fixture uses local dynamic resources, mocked HTTP,
+SST local home and a Pulumi file backend, without cloud credentials. It records
+SST 4.17.1, Pulumi CLI/platform SDK 3.215.0 and repository SDK 3.277.0, commands,
+outputs and state exports under ignored `.local/s6-proof-*` directories.
+
+Recorded offline result (the test rechecks these on every run):
+
+| Command on fixture stage | Exit | Readback |
+| --- | --- | --- |
+| `sst deploy`, provisioned | 0 | Bucket protected/retained; Worker bound. |
+| `sst diff`, omitted bucket, control without guard | 1 | Protected deletion rejected; resources unchanged. |
+| `sst deploy`, omitted bucket, control without guard | 1 | Protected deletion rejected **after** Worker updated to `unbound`. |
+| `sst deploy`, restored declaration | 0 | Worker bound again. |
+| `sst deploy`, omitted bucket, production guard | 1 | Two-step-deprovision error; all resource state identical; Worker still bound. |
+
+Raw SST exports after failed Up are not byte-identical: the deployment manifest
+and secrets-provider metadata change. The test compares the complete resources
+array and pending operations, and preserves both raw exports for inspection;
+no resource input, output, protection or binding changes with the guard.
+
+### Rollback and intentional deprovision
+
+For a runtime rollback set `enabled: false` while keeping `provisioned: true`,
+then review `bunx --no-install sst diff --stage <stage>` and deploy the same
+stage/config. Expect only a Worker update. Read back the binding, bucket name,
+r2.dev disabled state and retained record links before enabling again. To roll
+back application code after provisioning, preserve this S6 infrastructure and
+guard; do not deploy a pre-S6 resource program that omits the bucket. Before any
+provisioning, a rollback to the preceding revision is safe after confirming the
+attachment bucket/binding is absent. Configuration flags are not a deprovision
+mechanism.
+
+Intentional deprovision requires two separately reviewed infrastructure edits,
+with backups of objects, SQLite attachment links and private SST state first:
+
+1. Disable runtime access. Keep `provisioned: true` and the bucket declaration,
+   explicitly remove only the `ATTACHMENTS` binding from the Worker transform,
+   and change protection to false on both component and bucket child. Keep
+   `retainOnDelete: true` and the r2.dev control disabled. Review diff, deploy,
+   and verify the binding is absent, bucket remains private and state records
+   the bucket as unprotected. Rollback this step by restoring the binding and
+   both protection options, then deploy with `provisioned: true`.
+2. Only after that readback, explicitly remove the bucket and disabled public
+   domain control from the program and remove the attachments config section.
+   The guard can now confirm the binding is absent. Review diff and deploy;
+   retention detaches the bucket from state rather than deleting objects.
+   Verify the Worker has no binding and the retained bucket/data still exist
+   privately. Reattachment requires a reviewed import of that exact retained
+   bucket into the protected declaration before restoring the binding; do not
+   create a replacement bucket or assume setting the flag restores it.
+
+Any later permanent deletion of retained objects/bucket is a separate, explicit
+operator action after backup and reference review, never part of ordinary
+rollback or a config toggle. Do not drop attachment tables as part of OFF or
+infrastructure rollback. **Unverified:** previous stack outputs are not consumed
+by the in-program guard, and the independent live reads are not an atomic lock
+against concurrent external routing/binding edits. Keep app/stage/account/zone/
+host identity fixed during upgrade and avoid concurrent deployments; changing
+that identity requires a separately reviewed migration.
 
 ## Minimal deployment token
 

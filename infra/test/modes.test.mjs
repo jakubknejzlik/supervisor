@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { output } from '@pulumi/pulumi';
 const captured = vi.hoisted(() => []);
 vi.mock('@pulumi/cloudflare', () => Object.fromEntries([
-  'ZeroTrustAccessPolicy', 'ZeroTrustAccessApplication', 'WorkersCustomDomain', 'WorkersScriptSubdomain',
+  'ZeroTrustAccessPolicy', 'ZeroTrustAccessApplication', 'WorkersCustomDomain', 'WorkersScriptSubdomain', 'R2ManagedDomain',
 ].map(kind => [kind, class {
   constructor(name, args, opts) {
     captured.push({ kind, name, args, opts });
@@ -14,7 +14,14 @@ vi.mock('@pulumi/cloudflare', () => Object.fromEntries([
 }])));
 import { parseDeploymentConfig, codexCallbackId } from '../config.ts';
 import { supervisor } from '../supervisor.ts';
-vi.stubGlobal('sst', { cloudflare: { Worker: class {
+vi.stubGlobal('$app', { name: 'supervisor', stage: 'test' });
+vi.stubGlobal('sst', { cloudflare: { Bucket: class {
+  constructor(name, args, opts) {
+    const bucketOpts = {}; args.transform.bucket({}, bucketOpts);
+    captured.push({ kind: 'Bucket', name, args: { accountId: args.accountId }, opts, bucketOpts });
+    this.name = output('synthetic-private-bucket');
+  }
+}, Worker: class {
   constructor(name, args) {
     captured.push({ kind: 'Worker', name, args });
     this.nodes = { worker: { scriptName: output('sample-worker') } };
@@ -22,10 +29,11 @@ vi.stubGlobal('sst', { cloudflare: { Worker: class {
 } } });
 afterAll(() => vi.unstubAllGlobals());
 const value = input => output(input).promise();
-async function graph(mode, connectorCallbackPattern, mcpClients, updateCheck) {
+async function graph(mode, connectorCallbackPattern, mcpClients, updateCheck, attachments) {
   captured.length = 0;
   const input = JSON.parse(readFileSync('examples/deploy.config.example.json', 'utf8'));
   delete input.hostname;
+  if (attachments) input.attachments = attachments;
   if (updateCheck) input.updateCheck = updateCheck;
   if (mode === 'split') Object.assign(input, { dashboardHostname: 'dashboard.example.invalid', mcpHostname: 'mcp.example.invalid' });
   else Object.assign(input, { hostname: 'dashboard.example.invalid', ...(mode === 'legacy' ? { legacyMcpHostname: 'mcp.example.invalid' } : {}) });
@@ -36,8 +44,12 @@ async function graph(mode, connectorCallbackPattern, mcpClients, updateCheck) {
   );
   if (mcpClients) input.mcpClients = mcpClients;
   const result = supervisor(parseDeploymentConfig(input, '00000000000000000000000000000000'));
+  const workerArgs = captured.find(e => e.kind === 'Worker').args;
+  const script = { bindings: [] }; workerArgs.transform.worker(script);
+  const bindings = await value(script.bindings);
+  const storage = captured.filter(e => e.kind === 'Bucket').map(({ opts, bucketOpts }) => ({ opts, bucketOpts }));
   const entries = await Promise.all(captured.map(async ({ kind, name, args }) => ({ kind, name, args: await value(args) })));
-  return { result, entries, audiences: JSON.parse(entries.find(e => e.kind === 'Worker').args.environment.ACCESS_AUDS) };
+  return { result, entries, bindings, storage, audiences: JSON.parse(entries.find(e => e.kind === 'Worker').args.environment.ACCESS_AUDS) };
 }
 it('keeps every split app, policy and domain name/argument unchanged when adding legacy migration paths', async () => {
   const split = await graph('split');
@@ -224,4 +236,28 @@ it.each(['single', 'split', 'legacy'])('keeps Codex callbacks on every MCP app a
       allowAnyOnLocalhost: false, allowAnyOnLoopback: false,
     });
   }
+});
+
+// These comparisons include all Access arguments, DO migrations and binding
+// transforms. Only the runtime environment flag may differ once provisioned.
+it.each(['single', 'split', 'legacy'])('keeps default storage absent and toggles only env after provisioning in %s mode', async mode => {
+  const baseline = await graph(mode);
+  const explicitDefault = await graph(mode, undefined, undefined, undefined, { provisioned: false, enabled: false });
+  expect(JSON.stringify(explicitDefault.entries)).toBe(JSON.stringify(baseline.entries));
+  expect(baseline.entries.some(e => /Bucket|R2/.test(e.kind))).toBe(false);
+  expect(baseline.bindings.some(b => b.name === 'ATTACHMENTS')).toBe(false);
+  expect(baseline.entries.find(e => e.kind === 'Worker').args.environment).not.toHaveProperty('ATTACHMENTS_ENABLED');
+  const on = await graph(mode, undefined, undefined, undefined, { provisioned: true, enabled: true });
+  const off = await graph(mode, undefined, undefined, undefined, { provisioned: true, enabled: false });
+  expect(on.storage).toEqual([{ opts: { protect: true, retainOnDelete: true }, bucketOpts: { protect: true, retainOnDelete: true } }]);
+  expect(on.bindings).toEqual(off.bindings);
+  expect(on.bindings.filter(b => b.name === 'ATTACHMENTS')).toEqual([{ name: 'ATTACHMENTS', type: 'r2_bucket', bucketName: 'synthetic-private-bucket' }]);
+  expect(on.entries.find(e => e.kind === 'R2ManagedDomain').args.enabled).toBe(false);
+  expect(on.entries.find(e => e.kind === 'Worker').args.environment.ATTACHMENTS_ENABLED).toBe('true');
+  expect(off.entries.find(e => e.kind === 'Worker').args.environment.ATTACHMENTS_ENABLED).toBe('false');
+  off.entries.find(e => e.kind === 'Worker').args.environment.ATTACHMENTS_ENABLED = 'true';
+  expect(JSON.stringify(off.entries)).toBe(JSON.stringify(on.entries));
+  const additions = on.entries.filter(e => !baseline.entries.some(b => b.name === e.name));
+  expect(additions.map(e => [e.kind, e.name])).toEqual([['Bucket', 'Attachments'], ['R2ManagedDomain', 'AttachmentsPublicAccess']]);
+  expect(on.entries.filter(e => e.kind !== 'Worker' && !additions.includes(e))).toEqual(baseline.entries.filter(e => e.kind !== 'Worker'));
 });

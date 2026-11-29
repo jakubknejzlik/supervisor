@@ -27,3 +27,5 @@ export function prepareSst() {
   }
   console.log('SST 4.17.1 / Cloudflare 6.24.0: verified local compatibility patches');
 }
+
+if (import.meta.main) prepareSst();

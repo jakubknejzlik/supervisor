@@ -11,7 +11,7 @@
   ],
   "scripts": {
     "dev": "bun scripts/dev.ts",
-    "test": "bun run build:assets && vitest run",
+    "test": "bun scripts/prepare-sst.ts && bun run build:assets && vitest run",
     "test:e2e": "bun run build:assets && node scripts/e2e-local.mjs && bunx --no-install playwright test && SUPERVISOR_TEST_ATTACHMENTS=true bunx --no-install playwright test && bun run test:packaging",
     "typecheck": "bun run build:assets && tsc --noEmit && tsc -p tsconfig.tools.json && tsc -p tsconfig.dashboard.json && bun scripts/typecheck-infra.ts",
     "build:assets": "bun scripts/build.ts --assets-only",
@@ -207,7 +207,15 @@
     "cli/upload.mjs",
     "docs/uploader.md",
     "infra/test/__snapshots__/modes.test.mjs.snap",
-    "cli/test/setup-baseline.json"
+    "cli/test/setup-baseline.json",
+    "infra/attachment-guard.ts",
+    "infra/worker-name.ts",
+    "infra/test/attachment-guard.test.mjs",
+    "infra/test/worker-name.test.mjs",
+    "infra/test/offline-protection.test.mjs",
+    "setup/cloudflare.mjs",
+    "setup/cloudflare.d.mts",
+    "scripts/attachment-offline-proof.mjs"
   ],
   "engines": {
     "node": ">=22"
