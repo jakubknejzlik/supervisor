@@ -45,6 +45,7 @@ const value = input => pulumi.output(input).promise();
 let graph, config, bindings;
 beforeAll(async () => {
   vi.stubGlobal('fetch', () => { throw new Error('Network is forbidden in resource mocks'); });
+  vi.stubGlobal('$app', { name: 'sample-app', stage: 'test' });
   vi.stubGlobal('sst', { cloudflare: { Worker: WorkerDouble } });
   const input = JSON.parse(readFileSync('examples/deploy.config.example.json', 'utf8'));
   delete input.hostname;
@@ -109,7 +110,7 @@ it('attaches domains after Access and alternate URL controls to the same new scr
   expect(captured.constructors.find(entry => entry.kind === 'WorkersScriptSubdomain').opts.dependsOn).toEqual([graph.worker]);
   for (const entry of captured.constructors.filter(entry => entry.kind === 'WorkersCustomDomain')) {
     expect(entry.opts.dependsOn).toEqual([...graph.access.map(({ app }) => app), graph.alternateUrls]);
-    expect(await value(entry.resource.service)).toBe('sample-worker');
+    expect(await value(entry.resource.service)).toBe(await value(graph.worker.nodes.worker.scriptName));
     expect(await value(entry.resource.enabled)).toBe(true);
     expect(await value(entry.resource.previewsEnabled)).toBe(false);
     expect(await value(entry.resource.zoneId)).toBe(config.zoneId);

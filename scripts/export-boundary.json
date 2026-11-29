@@ -660,6 +660,46 @@
     {
       "from": "cli/test/setup-baseline.json",
       "to": "cli/test/setup-baseline.json"
+    },
+    {
+      "from": "infra/attachment-guard.ts",
+      "to": "infra/attachment-guard.ts"
+    },
+    {
+      "from": "infra/worker-name.ts",
+      "to": "infra/worker-name.ts"
+    },
+    {
+      "from": "infra/test/attachment-guard.test.mjs",
+      "to": "infra/test/attachment-guard.test.mjs"
+    },
+    {
+      "from": "infra/test/worker-name.test.mjs",
+      "to": "infra/test/worker-name.test.mjs"
+    },
+    {
+      "from": "infra/test/offline-protection.test.mjs",
+      "to": "infra/test/offline-protection.test.mjs"
+    },
+    {
+      "from": "setup/cloudflare.mjs",
+      "to": "setup/cloudflare.mjs"
+    },
+    {
+      "from": "setup/cloudflare.d.mts",
+      "to": "setup/cloudflare.d.mts"
+    },
+    {
+      "from": "scripts/attachment-offline-proof.mjs",
+      "to": "scripts/attachment-offline-proof.mjs"
+    },
+    {
+      "from": "apps/worker/src/base-path.ts",
+      "to": "apps/worker/src/base-path.ts"
+    },
+    {
+      "from": "apps/worker/test/relay.mjs",
+      "to": "apps/worker/test/relay.mjs"
     }
   ]
 }

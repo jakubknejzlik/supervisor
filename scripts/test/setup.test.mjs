@@ -70,7 +70,7 @@ it('preflight: nested zones select longest match; multiple accounts require expl
   expect((await check({ zones: [zone, nested] })).zoneName).toBe('sub.example.com');
   const foreign = { ...nested, account: { id: otherAccount } };
   await expect(check({ zones: [zone, foreign] })).rejects.toThrow('--account');
-  expect((await check({ zones: [zone, foreign], account })).zoneId).toBe(zoneId);
+  await expect(check({ zones: [zone, foreign], account })).rejects.toThrow('most-specific zone identity');
   await expect(check({ account: '4'.repeat(32) })).rejects.toThrow('No active parent');
 });
 it('preflight: occupied hostname rejected; exact own records accepted; replacements rejected', async () => {
