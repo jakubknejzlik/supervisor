@@ -101,7 +101,13 @@ detached HEAD), visits every historical tree path/mode, inspects every blob once
 and checks commit/annotated-tag metadata and ref names. Removed content and
 other-branch/tag-only objects remain in scope. Generic checks reject non-example
 emails, Slack IDs and account-ID shapes, with only specific reserved sample-ID
-and product-label exceptions. The exact private policy closes the name/domain/ID
+and product-label exceptions. One email exception exists: a commit object's
+`committer` header line whose name is `GitHub` and whose address is GitHub's
+`noreply` service mailbox at the `github.com` domain, followed by timestamp and
+offset. GitHub writes it for UI/web merges and it identifies no person. Only that
+exact name, address and header position are exempt; the same address as author, in a
+commit message, blob or tag, or under any other committer name is still a
+finding. The exact private policy closes the name/domain/ID
 boundary without embedding private values in source. Output contains only object
 identity, line and category. Ref identities contain
 the zero-based index in ref-name sort order, object SHA (`oid`) and SHA-256 of the
