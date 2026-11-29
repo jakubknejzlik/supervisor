@@ -634,6 +634,8 @@ for (const timezone of ['Pacific/Auckland', 'America/Los_Angeles']) test(`due da
 });
 
 test('prefixed unchanged service binding: live updates, reconnect resync and two viewer identities', async ({ browser }) => {
+  // Same close budget as the attachments forced-reconnect proof (45s close + resync headroom).
+  test.setTimeout(90000);
   const mount = '/supervisor';
   const relay = await runtime(keys.jwks, {
     relay: true,
@@ -664,7 +666,7 @@ test('prefixed unchanged service binding: live updates, reconnect resync and two
   const namespace = await relay.getDurableObjectNamespace('STORE', 'supervisor');
   const stub = namespace.get(namespace.idFromName('supervisor-store-v1'));
   const pages = [], observations = [], checkpoints = {};
-  let held = false, serverClose = [], committedVersion = null, writeCommittedHeld = false;
+  let held = false, serverClose = [], committedVersion = null, writeCommittedHeld = false, closeTiming = null;
   async function readSockets() {
     return Promise.all(pages.map(async (page, index) => ({
       page: index,
@@ -710,14 +712,25 @@ test('prefixed unchanged service binding: live updates, reconnect resync and two
     await expect(row(pages[1])).toHaveClass(/needs-you/);
     // Keep upgrades blocked until a write has committed with no live sockets.
     await stub.holdDashboardUpgrades(); held = true;
+    const closeStart = performance.now();
     serverClose = await stub.closeDashboardSockets();
     expect(serverClose).toHaveLength(tokens.length);
     // Observe native browser close rather than relying on Playwright's transport
     // notification, including CLOSED for each old socket as an independent check.
+    // Diagnostic: record when each client natively reaches CLOSED, measured from the
+    // server close call, within the same 45s close budget as the attachments proof.
+    closeTiming = { budgetMs: 45000, perPage: tokens.map(() => null), playwrightPerPage: tokens.map(() => null), allClosedMs: null };
     await expect.poll(async () => {
       checkpoints.beforeWrite = await readSockets();
-      return disconnected(checkpoints.beforeWrite);
-    }).toBe(true);
+      const elapsed = Math.round(performance.now() - closeStart);
+      checkpoints.beforeWrite.forEach((value, index) => {
+        if (closeTiming.perPage[index] == null && value.native?.clientClose != null && value.native.readyStates?.[0] === 3) closeTiming.perPage[index] = elapsed;
+        if (closeTiming.playwrightPerPage[index] == null && value.playwright.closed > 0) closeTiming.playwrightPerPage[index] = elapsed;
+      });
+      const done = disconnected(checkpoints.beforeWrite);
+      if (done && closeTiming.allClosedMs == null) closeTiming.allClosedMs = elapsed;
+      return done;
+    }, { timeout: closeTiming.budgetMs }).toBe(true);
     await patch(2, { name: 'Recovered after disconnect', requestedFrom: [{ issuer, sub: 'test-subject' }] });
     const updated = await stub.dashboard();
     committedVersion = updated.version; writeCommittedHeld = held;
@@ -775,7 +788,7 @@ test('prefixed unchanged service binding: live updates, reconnect resync and two
     checkpoints.final = await readSockets();
     const description = JSON.stringify({
       project: test.info().project.name, browserVersion: browser.version(), scenario: 'prefixed-reconnect',
-      serverCloseCount: serverClose.length, committedVersion, writeCommittedHeld, upgradesHeld: held, checkpoints,
+      serverCloseCount: serverClose.length, closeTiming, committedVersion, writeCommittedHeld, upgradesHeld: held, checkpoints,
     });
     test.info().annotations.push({ type: 'phase-timing', description });
     console.log('PHASE_TIMING ' + description);
