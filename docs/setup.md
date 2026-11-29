@@ -434,6 +434,42 @@ Keep app name, stage and account stable afterwards; changing them creates a
 separate installation. The graph does not adopt resources; resolve conflicting
 names/hosts before deployment instead of importing or replacing existing ownership.
 
+### Passkeys with One-time PIN
+
+In the Cloudflare dashboard, go to **Zero Trust -> Integrations -> Identity
+providers -> Add -> Passkeys**. Follow the
+[Cloudflare Passkeys guide](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/passkeys/)
+to configure the provider. Supervisor does not create or copy identity providers.
+
+Passkeys must also be enabled on the specific Access applications. Supervisor
+does this through the top-level `allowedIdps` field in `deploy.config.json`:
+`infra/supervisor.ts` applies the same list to both the dashboard and MCP Access
+apps, covering both hostnames in split mode (and the legacy MCP app if present).
+
+Find the Passkeys IdP ID (UUID) in the identity provider's details in the Zero
+Trust dashboard, or list providers with the read-only API request
+`GET /accounts/{account_id}/access/identity_providers` and use the Passkeys
+provider's `id`. Add it to the existing list, keeping `onetimepin` and any other
+allowed methods. For example, this fragment belongs at the config's top level:
+
+```json
+{
+  "allowedIdps": ["onetimepin", "<passkeys-idp-uuid>"]
+}
+```
+
+Replace `<passkeys-idp-uuid>` with the provider's UUID before deployment.
+
+To enroll, the user selects **Sign in with a passkey** on the Access login
+screen, then **Don't have a passkey? Set one up**. Only within that enrollment
+flow does Access verify the user's email with a one-time PIN; the user then saves
+the passkey and returns to sign in with it. See Cloudflare's
+[Enroll a passkey](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/passkeys/#enroll-a-passkey)
+section. The separate One-time PIN option remains available as a fallback.
+
+Access policy is evaluated separately regardless of the login method: configured
+`principals` and `policy.requires` / `policy.excludes` still apply.
+
 ### Destructive replacement (not a split-to-single migration)
 
 The graph never adopts resources, so a deployment onto hostnames that are already
