@@ -24,9 +24,11 @@ it('flag-off HTML, data, assets and WS upgrade preserve the captured S4 header s
     if(r.webSocket){r.webSocket.accept();r.webSocket.close();}else await r.text();
   }
 });
-it('flag-off tools/list and every tool schema equal captured S4 JSON',async()=>{
+it('flag-off preserves captured S4 tools and schemas alongside delete_record',async()=>{
   const r=await mf.dispatchFetch(new URL('/mcp',base),{method:'POST',headers:{'Cf-Access-Jwt-Assertion':m,'Content-Type':'application/json',Accept:'application/json, text/event-stream'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})});
-  expect(await r.json()).toEqual(baseline.tools);
+  const body = await r.json();
+  expect(body.result.tools.filter(t => t.name === 'delete_record')).toHaveLength(1);
+  expect({ ...body, result: { ...body.result, tools: body.result.tools.filter(t => t.name !== 'delete_record') } }).toEqual(baseline.tools);
 });
 it('flag-on adds document CSP only to dashboard HTML and preserves locale injection',async()=>{
   const keys=await fixture(); const enabled=await runtime(keys.jwks,{audiences:{'127.0.0.1':{dashboard:['baseline-d'],mcp:['baseline-m']}},extraBindings:{ATTACHMENTS_ENABLED:'true'}});

@@ -259,17 +259,27 @@ describe('SQLite DO via real MCP SDK', () => {
       expect(await audit('synthetic:reader')).toEqual([]);
     } finally { await reader.close(); }
   });
-  it('discovers strict JSON Schemas and annotations for all eight tools; no record delete', async () => {
+  it('discovers strict JSON Schemas and annotations for all nine tools including destructive delete', async () => {
     const { tools } = await client.listTools();
-    expect(tools.map(t => t.name).sort()).toEqual(['add_task_relationship', 'check_record', 'get_audit', 'get_record', 'list_records', 'list_task_relationships', 'remove_task_relationship', 'upsert_record']);
+    expect(tools.map(t => t.name).sort()).toEqual(['add_task_relationship', 'check_record', 'delete_record', 'get_audit', 'get_record', 'list_records', 'list_task_relationships', 'remove_task_relationship', 'upsert_record']);
     for (const t of tools) {
       const relationshipWrite = ['add_task_relationship', 'remove_task_relationship'].includes(t.name);
-      const recordWrite = ['upsert_record', 'check_record'].includes(t.name);
+      const recordWrite = ['upsert_record', 'check_record', 'delete_record'].includes(t.name);
       const write = recordWrite || relationshipWrite;
-      expect(t.annotations).toMatchObject({ readOnlyHint: !write, destructiveHint: false, idempotentHint: !recordWrite, openWorldHint: false });
+      expect(t.annotations).toMatchObject({ readOnlyHint: !write, destructiveHint: t.name === 'delete_record', idempotentHint: !recordWrite, openWorldHint: false });
       expect(t.inputSchema.type).toBe('object');
       expect(t.inputSchema.additionalProperties).toBe(false);
       if (recordWrite) expect(t.inputSchema.required).toContain('expectedRev');
+      if (t.name === 'delete_record') {
+        expect(t.inputSchema.required).toEqual(['id', 'expectedRev']);
+        expect(Object.keys(t.inputSchema.properties).sort()).toEqual(['expectedRev', 'id']);
+        expect(t.inputSchema.properties).toEqual({
+          id: tools.find(tool => tool.name === 'upsert_record').inputSchema.properties.id,
+          expectedRev: tools.find(tool => tool.name === 'upsert_record').inputSchema.properties.expectedRev,
+        });
+        expect(t.description).toContain('Permanently removes the record');
+        expect(t.description).toContain('supervisor:write');
+      }
       if (relationshipWrite) {
         expect(t.inputSchema.required).toEqual(['type', 'fromTaskId', 'toTaskId']);
         expect(t.inputSchema.properties.type.enum).toEqual(['relates_to', 'blocks']);

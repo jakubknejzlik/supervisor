@@ -445,3 +445,149 @@ it('serializes concurrent expired-lease takeovers to one renewed fence and never
   expect(await rows('pending_uploads')).toHaveLength(1); expect(await rows('file_operations')).toHaveLength(1);
   expect((await publish(holders[0].reservation)).outcome).toBe('committed');
 });
+
+const deleteTask = (id, expectedRev = 1) => call('delete_record', { id, expectedRev });
+const deleted = id => ({ value: { deleted: true, id, fromRev: 1 } });
+const deleteError = error => ({ error: { error } });
+async function watchChanges() {
+  const response = await mf.dispatchFetch('http://127.0.0.1/api/ws', {
+    headers: { 'Cf-Access-Jwt-Assertion': await keys.token(), Upgrade: 'websocket' },
+  });
+  expect(response.status).toBe(101);
+  const socket = response.webSocket, events = [];
+  socket.addEventListener('message', event => {
+    const data = JSON.parse(event.data);
+    if (data.type === 'changed') events.push(data);
+  });
+  socket.accept();
+  await drainEvents();
+  events.length = 0; // Ignore the initial socket resync before exercising delete.
+  return { socket, events };
+}
+const drainEvents = () => new Promise(resolve => setTimeout(resolve, 25));
+
+it.each(['prepared', 'pending', 'uncertain'])('guards delete before and after %s publication without any writes or broadcasts, then permits last unlink', async state => {
+  const id = `delete:publish:${state}`;
+  await stub.setAttachmentNow(Date.now());
+  await task(id);
+  const { reservation: r } = await reserve(id);
+  await sql.exec('UPDATE pending_uploads SET state=? WHERE operation_id=?', state, r.operationId);
+  const { socket, events } = await watchChanges();
+  try {
+    const before = await snapshot();
+    // Revision errors precede reservation errors, including at the MCP boundary.
+    expect(await deleteTask(id, 0)).toEqual({ error: { error: 'rev_conflict', currentRev: 1 } });
+    expect(await deleteTask(id)).toEqual(deleteError('record_has_pending_uploads'));
+    const mcp = async error => {
+      const response = await mf.dispatchFetch('http://127.0.0.1/mcp', {
+        method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': await keys.token(), 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'delete_record', arguments: { id, expectedRev: 1 } } }),
+      });
+      const body = await response.json();
+      expect(body.result.isError).toBe(true);
+      expect(JSON.parse(body.result.content[0].text)).toEqual({ error });
+    };
+    await mcp('record_has_pending_uploads');
+    expect(await snapshot()).toEqual(before);
+    await drainEvents(); expect(events).toEqual([]);
+    expect((await publish(r)).outcome).toBe('committed');
+    await drainEvents();
+    expect(events).toEqual([{ type: 'changed', version: before.version + 1, ids: [id] }]);
+    const published = await snapshot(), count = events.length;
+    expect(await deleteTask(id)).toEqual(deleteError('record_has_attachments'));
+    await mcp('record_has_attachments');
+    expect(await snapshot()).toEqual(published);
+    await drainEvents(); expect(events).toHaveLength(count);
+    expect((await unlink(r.fileId, id)).outcome).toBe('committed');
+    const unlinked = await snapshot();
+    expect(unlinked.links).toEqual([]);
+    expect(unlinked.pending[0].state).toBe('resolved');
+    expect(await deleteTask(id)).toEqual(deleted(id));
+    expect(await rows('task_files')).toEqual([]);
+    expect(await rows('records')).toEqual([]);
+    // A committed receipt replay after unlink/delete never restores a link.
+    expect(await publish(r)).toMatchObject({ outcome: 'committed', replay: true });
+    expect(await rows('task_files')).toEqual([]);
+  } finally { socket.close(); }
+});
+
+it('serializes delete against publish for twelve interleaved live reservations without an orphan link', async () => {
+  await stub.setAttachmentNow(Date.now());
+  for (let i = 0; i < 12; i++) {
+    const id = `delete:publish-race:${i}`;
+    await task(id); const { reservation: r } = await reserve(id);
+    const operations = i % 2 ? [() => publish(r), () => deleteTask(id)] : [() => deleteTask(id), () => publish(r)];
+    const results = await Promise.all(operations.map(operation => operation()));
+    const [removal, publication] = i % 2 ? results.reverse() : results;
+    expect(publication.outcome).toBe('committed');
+    expect(['record_has_pending_uploads', 'record_has_attachments']).toContain(removal.error?.error);
+    expect(await rows('records', `WHERE id='${id}'`)).toHaveLength(1);
+    expect(await rows('task_files', `WHERE task_id='${id}'`)).toHaveLength(1);
+    expect(await sql.exec('SELECT l.task_id FROM task_files l LEFT JOIN records r ON r.id=l.task_id WHERE r.id IS NULL')).toEqual([]);
+  }
+});
+
+it('serializes delete against reserve in both explicit orders and twelve interleaved races', async () => {
+  await stub.setAttachmentNow(Date.now());
+  const removed = 'delete:reserve-first-delete', reserved = 'delete:reserve-first-reserve';
+  await task(removed); expect(await deleteTask(removed)).toEqual(deleted(removed));
+  const before = await snapshot();
+  expect(await stub.reserveUpload(args(removed), identity)).toEqual({ outcome: 'rejected', error: 'record_not_found', objectDisposition: 'retain' });
+  expect(await snapshot()).toEqual(before);
+  await task(reserved); await reserve(reserved);
+  const live = await snapshot();
+  expect(await deleteTask(reserved)).toEqual(deleteError('record_has_pending_uploads'));
+  expect(await snapshot()).toEqual(live);
+  for (let i = 0; i < 12; i++) {
+    const id = `delete:reserve-race:${i}`;
+    await task(id);
+    const operations = i % 2 ? [() => stub.reserveUpload(args(id), identity), () => deleteTask(id)] : [() => deleteTask(id), () => stub.reserveUpload(args(id), identity)];
+    const results = await Promise.all(operations.map(operation => operation()));
+    const [removal, reservation] = i % 2 ? results.reverse() : results;
+    expect(Boolean(removal.value?.deleted) && reservation.outcome === 'reserved').toBe(false);
+    if (removal.value?.deleted) {
+      expect(reservation).toEqual({ outcome: 'rejected', error: 'record_not_found', objectDisposition: 'retain' });
+      expect(await rows('records', `WHERE id='${id}'`)).toEqual([]);
+    } else {
+      expect(reservation.outcome).toBe('reserved');
+      expect(removal).toEqual(deleteError('record_has_pending_uploads'));
+      expect(await rows('records', `WHERE id='${id}'`)).toHaveLength(1);
+    }
+  }
+});
+
+it.each(['prepared', 'pending', 'uncertain'].flatMap(state => [0, 1].map(offset => [state, offset])))('allows delete of %s reservation expired by %i ms and rejects late publication without mutation', async (state, offset) => {
+  await stub.setAttachmentNow(Date.now());
+  const id = `delete:expired:${state}:${offset}`;
+  await task(id); const { reservation: r } = await reserve(id);
+  await sql.exec('UPDATE pending_uploads SET state=? WHERE operation_id=?', state, r.operationId);
+  await stub.setAttachmentNow(r.expiresAt + offset);
+  expect(await deleteTask(id)).toEqual(deleted(id));
+  const before = await snapshot();
+  expect(await publish(r)).toEqual({ outcome: 'rejected', error: 'reservation_expired', objectDisposition: 'retain' });
+  expect(await snapshot()).toEqual(before);
+  expect(await rows('task_files')).toEqual([]);
+  expect(await rows('files')).toEqual([]);
+});
+
+it('prioritizes relationships over linked files over live reservations and permits terminally rejected reservations', async () => {
+  await stub.setAttachmentNow(Date.now());
+  const id = 'delete:precedence', other = 'delete:precedence:other';
+  await task(id); await task(other);
+  const { reservation: r } = await reserve(id); await publish(r);
+  await reserve(id);
+  const edge = { type: 'blocks', fromTaskId: other, toTaskId: id };
+  await call('add_task_relationship', edge);
+  expect(await deleteTask(id)).toEqual(deleteError('record_has_relationships'));
+  await call('remove_task_relationship', edge);
+  expect(await deleteTask(id)).toEqual(deleteError('record_has_attachments'));
+  await unlink(r.fileId, id);
+  expect(await deleteTask(id)).toEqual(deleteError('record_has_pending_uploads'));
+  const terminal = 'delete:rejected'; await task(terminal);
+  const { reservation } = await reserve(terminal), bad = proof(reservation); bad.verified.size++;
+  expect(await stub.publishUpload(bad, identity)).toMatchObject({ outcome: 'rejected', error: 'content_mismatch' });
+  expect(await deleteTask(terminal)).toEqual(deleted(terminal));
+  const before = await snapshot();
+  expect(await publish(reservation)).toMatchObject({ outcome: 'rejected', error: 'content_mismatch' });
+  expect(await snapshot()).toEqual(before);
+});

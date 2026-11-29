@@ -10,8 +10,8 @@ beforeAll(async () => {
 afterAll(async () => { await mf?.dispose(); });
 const headers = assertion => ({ 'Cf-Access-Jwt-Assertion': assertion });
 const read = () => mf.dispatchFetch('http://127.0.0.1/api/data.json', { headers: headers(owner) }).then(r => r.json());
-async function call(name, args) {
-  const res = await mf.dispatchFetch('http://127.0.0.1/mcp', { method: 'POST', headers: { ...headers(owner), 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+async function call(name, args, assertion = owner) {
+  const res = await mf.dispatchFetch('http://127.0.0.1/mcp', { method: 'POST', headers: { ...headers(assertion), 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
   const body = await res.json();
   if (body.result.isError && body.result.content[0].text.startsWith('MCP error')) return { error: 'invalid_arguments' };
   return JSON.parse(body.result.content[0].text);
@@ -162,6 +162,106 @@ const storage = instance => instance.unsafeGetDurableObjectStorage('', 'Supervis
 const relate = (fromTaskId, toTaskId, type = 'relates_to') => ({ type, fromTaskId, toTaskId });
 const listRelationships = taskId => call('list_task_relationships', { taskId });
 const view = (type, perspective, id, name = id, state = 'verification') => ({ type, perspective, otherTask: { id, name, state } });
+
+it('deletes one record with one audit/version/live event, preserves other rows and recreates at rev 1 with history', async () => {
+  const id = 'delete:success', other = 'delete:untouched';
+  for (const taskId of [id, other]) {
+    await call('upsert_record', { id: taskId, expectedRev: 0, patch: { name: taskId, custom: { preserved: true } } });
+    await call('check_record', { id: taskId, expectedRev: 1, source: 'manual', result: 'Existing check' });
+  }
+  const sql = await storage(mf);
+  const otherRows = await sql.exec('SELECT * FROM records WHERE id <> ? ORDER BY id', id);
+  const allAudit = await sql.exec('SELECT * FROM audit ORDER BY seq');
+  const history = await call('get_audit', { recordId: id });
+  const version = (await read()).version;
+  const { socket, events } = await ws();
+  const count = events.length;
+  try {
+    expect(await call('delete_record', { id, expectedRev: 2 })).toEqual({ deleted: true, id, fromRev: 2 });
+    expect(await call('get_record', { id })).toEqual({ error: 'record_not_found' });
+    expect(await call('list_records', { prefix: id })).toEqual([]);
+    const snapshot = await read();
+    expect(snapshot.records.some(record => record.id === id)).toBe(false);
+    expect(snapshot.version).toBe(version + 1);
+    expect(await sql.exec('SELECT * FROM records WHERE id <> ? ORDER BY id', id)).toEqual(otherRows);
+    const afterAudit = await sql.exec('SELECT * FROM audit ORDER BY seq');
+    expect(afterAudit.slice(0, -1)).toEqual(allAudit);
+    expect(afterAudit).toHaveLength(allAudit.length + 1);
+    const deletedAudit = {
+      seq: expect.any(Number), at: expect.any(String), actor, clientId: null, source: null,
+      tool: 'delete_record', recordId: id, fromRev: 2, toRev: 0, changedFields: ['deleted'], note: null,
+    };
+    expect(await call('get_audit', { recordId: id })).toEqual([deletedAudit, ...history]);
+    await tick();
+    expect(events.slice(count)).toEqual([{ type: 'changed', version: version + 1, ids: [id] }]);
+    expect(await call('delete_record', { id, expectedRev: 2 })).toEqual({ error: 'record_not_found' });
+    await tick();
+    expect(events).toHaveLength(count + 1);
+    expect((await read()).version).toBe(version + 1);
+    expect(await sql.exec('SELECT * FROM audit ORDER BY seq')).toEqual(afterAudit);
+    const fresh = await call('upsert_record', { id, expectedRev: 0, patch: { name: 'Fresh record' } });
+    expect(fresh).toEqual({ id, data: { name: 'Fresh record' }, rev: 1, checkedAt: null, updatedAt: expect.any(String) });
+    const recreatedHistory = await call('get_audit', { recordId: id });
+    expect(recreatedHistory).toEqual([
+      expect.objectContaining({ tool: 'upsert_record', recordId: id, fromRev: 0, toRev: 1 }), deletedAudit, ...history,
+    ]);
+    expect(await sql.exec('SELECT * FROM records WHERE id <> ? ORDER BY id', id)).toEqual(otherRows);
+  } finally { socket.close(); }
+});
+
+it.each(['wrong revision', 'missing zero revision', 'missing nonzero revision', 'read-only', 'extra field'])('rejects delete with %s without writes, audit, version or live events', async reason => {
+  const id = `delete:rejected:${reason}`;
+  const missing = reason.startsWith('missing');
+  if (!missing) await call('upsert_record', { id, expectedRev: 0, patch: { name: 'Preserved' } });
+  const sql = await storage(mf);
+  const records = await sql.exec('SELECT * FROM records ORDER BY id');
+  const audits = await sql.exec('SELECT * FROM audit ORDER BY seq');
+  const before = await read();
+  const assertion = reason === 'read-only' ? await keys.token({ email: 'reader@example.invalid', scope: 'supervisor:write' }) : owner;
+  const args = { id, expectedRev: reason === 'wrong revision' || reason === 'missing zero revision' ? 0 : 1, ...(reason === 'extra field' ? { extra: true } : {}) };
+  const expected = reason === 'wrong revision' ? { error: 'rev_conflict', currentRev: 1 }
+    : { error: missing ? 'record_not_found' : reason === 'read-only' ? 'insufficient_scope' : 'invalid_arguments' };
+  const { socket, events } = await ws();
+  const count = events.length;
+  try {
+    expect(await call('delete_record', args, assertion)).toEqual(expected);
+    if (reason === 'extra field') {
+      const ns = await mf.getDurableObjectNamespace('STORE');
+      const stub = ns.get(ns.idFromName('supervisor-store-v1'));
+      expect(JSON.parse(await stub.call('delete_record', args, { issuer, sub: 'test-subject', email: actor, clientId: null, capabilities: ['supervisor:write'] }))).toEqual({ error: { error: 'invalid_arguments' } });
+    }
+    expect(await sql.exec('SELECT * FROM records ORDER BY id')).toEqual(records);
+    expect(await sql.exec('SELECT * FROM audit ORDER BY seq')).toEqual(audits);
+    expect(await read()).toEqual({ ...before, generatedAt: expect.any(String) });
+    await tick(); expect(events).toHaveLength(count);
+  } finally { socket.close(); }
+});
+
+it.each([['blocks', 'from'], ['blocks', 'to'], ['relates_to', 'from'], ['relates_to', 'to']])('blocks deletion of a %s %s endpoint until its relationship is removed', async (type, endpoint) => {
+  const a = `delete:relationship:${type}:${endpoint}:a`, b = `delete:relationship:${type}:${endpoint}:b`;
+  for (const id of [a, b]) await call('upsert_record', { id, expectedRev: 0, patch: { name: id } });
+  const edge = relate(a, b, type), id = endpoint === 'from' ? a : b;
+  await call('add_task_relationship', edge);
+  const sql = await storage(mf);
+  const records = await sql.exec('SELECT * FROM records ORDER BY id');
+  const audits = await sql.exec('SELECT * FROM audit ORDER BY seq');
+  const edges = await sql.exec('SELECT * FROM task_relationships ORDER BY kind, from_id, to_id');
+  const before = await read();
+  const { socket, events } = await ws();
+  const count = events.length;
+  try {
+    expect(await call('delete_record', { id, expectedRev: 0 })).toEqual({ error: 'rev_conflict', currentRev: 1 });
+    expect(await call('delete_record', { id, expectedRev: 1 })).toEqual({ error: 'record_has_relationships' });
+    expect(await sql.exec('SELECT * FROM records ORDER BY id')).toEqual(records);
+    expect(await sql.exec('SELECT * FROM audit ORDER BY seq')).toEqual(audits);
+    expect(await sql.exec('SELECT * FROM task_relationships ORDER BY kind, from_id, to_id')).toEqual(edges);
+    expect(await read()).toEqual({ ...before, generatedAt: expect.any(String) });
+    await tick(); expect(events).toHaveLength(count);
+    expect(await call('remove_task_relationship', edge)).toEqual({ removed: true });
+    expect(await call('delete_record', { id, expectedRev: 1 })).toEqual({ deleted: true, id, fromRev: 1 });
+    expect(await sql.exec('SELECT * FROM records WHERE id <> ? ORDER BY id', id)).toEqual(records.filter(record => record.id !== id));
+  } finally { socket.close(); }
+});
 
 it('parallel symmetric adds canonicalize by binary order with one row, version, audit pair and committed invalidation', async () => {
   // UTF-16 order differs from SQLite UTF-8 BINARY order for these two IDs.

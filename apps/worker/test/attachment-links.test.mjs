@@ -5,7 +5,7 @@ import { runtime } from './runtime.mjs';
 
 const audiences = { dashboard: ['attachment-dashboard'], mcp: ['attachment-mcp'] };
 const names = ['attach_file', 'unlink_file', 'list_task_files'];
-const ordinaryNames = ['list_task_relationships', 'add_task_relationship', 'remove_task_relationship', 'list_records', 'get_record', 'upsert_record', 'check_record', 'get_audit'];
+const ordinaryNames = ['list_task_relationships', 'add_task_relationship', 'remove_task_relationship', 'list_records', 'get_record', 'upsert_record', 'delete_record', 'check_record', 'get_audit'];
 const a = 'synthetic:links-a', b = 'synthetic:links-b', c = 'synthetic:links-c';
 const bytes = Buffer.from('Synthetic linked attachment bytes');
 const sha = value => createHash('sha256').update(value).digest('hex');

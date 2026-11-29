@@ -7,8 +7,8 @@ uses the same authentication boundary. The production entrypoint never reads tes
 JWKS or accepts local synthetic assertions.
 
 The streamable HTTP endpoint is `/mcp`. Tools are `list_records`, `get_record`,
-`upsert_record`, `check_record`, `get_audit`, `list_task_relationships`,
-`add_task_relationship` and `remove_task_relationship`. There is no record delete tool. Writes
+`upsert_record`, `delete_record`, `check_record`, `get_audit`, `list_task_relationships`,
+`add_task_relationship` and `remove_task_relationship`. Writes
 require `supervisor:write`; reads require `supervisor:read`.
 
 The MCP `initialize` response reports the connected instance's application build
@@ -48,6 +48,65 @@ cannot set `waitingOnYou`; read/write capabilities remain independent.
 The store starts empty, accepts arbitrary record IDs and uses the stable singleton
 key `supervisor-store-v1` in a new namespace. There is no legacy import endpoint,
 service-token importer, automatic migration or private register dependency.
+
+## Delete record
+
+`delete_record` permanently removes an existing record and requires
+`supervisor:write`. Its strict input accepts only `id` (1–200 characters) and
+`expectedRev` (a nonnegative safe integer below `Number.MAX_SAFE_INTEGER`),
+using the same validators as `upsert_record`. MCP annotations are
+`destructiveHint: true`, `idempotentHint: false`, `readOnlyHint: false`.
+
+Example request and response:
+
+```json
+{"id":"sample:delete","expectedRev":2}
+```
+
+```json
+{"deleted":true,"id":"sample:delete","fromRev":2}
+```
+
+Checks run in order inside the same synchronous transaction as deletion:
+
+| Condition | Error example |
+| --- | --- |
+| Record missing, including a repeated delete | `{"error":"record_not_found"}` |
+| Revision differs from `expectedRev` | `{"error":"rev_conflict","currentRev":2}` |
+| Any relationship uses the record as either endpoint | `{"error":"record_has_relationships"}` |
+| Any `task_files` association exists for the record | `{"error":"record_has_attachments"}` |
+| An upload for the record is `prepared`, `pending` or `uncertain` with `expires_at > now` | `{"error":"record_has_pending_uploads"}` |
+
+There is no cascade: call `remove_task_relationship` for every relationship
+and `unlink_file` for every attachment before deleting. Live reservations are
+`pending_uploads` rows in `prepared`, `pending` or `uncertain` state with
+`expires_at > attachmentNow()` (milliseconds) and `arguments.taskId` equal to
+the record ID. Expired reservations do not block deletion; publication rejects
+them at `expires_at <= attachmentNow()`, and also checks that the task exists.
+Resolved reservations only replay committed receipts; rejected, deleting and
+deleted reservations cannot publish new links. Reservations for a missing task
+receive `record_not_found`. Both new errors use the existing `StoreError.code`
+RPC/MCP error mapping. A read-only identity receives `{"error":"insufficient_scope"}`.
+Extra fields or invalid values are rejected by MCP input validation
+(`invalid_arguments` at the store RPC boundary). These failures change no
+record, audit row or store version and send no invalidation.
+
+Success removes the row from `get_record`, `list_records` and dashboard snapshots.
+It keeps all previous audit rows and appends exactly one row with
+`tool: "delete_record"`, the record ID, `fromRev` equal to the removed revision,
+`toRev: 0`, `changedFields: ["deleted"]`, the verified identity's actor/clientId,
+and null source/note. `get_audit {recordId}` still returns this history after
+deletion. The transaction increments the store version once; after commit the
+existing WebSocket event is `{type: "changed", version, ids: [id]}`.
+Other records, including their revisions and timestamps, are untouched.
+
+A later `upsert_record` with the same ID and `expectedRev: 0` creates a fresh
+record at rev 1, while retaining the old audit history, delete row and new
+upsert row. For example:
+
+```json
+{"id":"sample:delete","expectedRev":0,"patch":{"name":"Fresh sample"}}
+```
 
 ## Task category
 

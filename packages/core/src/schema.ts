@@ -29,6 +29,7 @@ export const schemas = {
   list_records: z.object({ prefix: z.string().max(200).optional(), category: category.optional(), limit }).strict(),
   get_record: z.object({ id }).strict(),
   upsert_record: z.object({ id, expectedRev, patch: recordPatch }).strict(),
+  delete_record: z.object({ id, expectedRev }).strict(),
   check_record: z.object({
     id, expectedRev, result: z.string().min(1).max(4000),
     source: z.enum(['slack', 'github', 'api', 'manual']),
@@ -41,9 +42,13 @@ export const schemas = {
 export type Tool = keyof typeof schemas;
 export type Capability = 'supervisor:read' | 'supervisor:write';
 export type Identity = { issuer: string; sub: string; email: string; clientId: string | null; capabilities: Capability[] };
-export const isWrite = (tool: Tool) => tool === 'upsert_record' || tool === 'check_record' || tool === 'add_task_relationship' || tool === 'remove_task_relationship';
+export const isWrite = (tool: Tool) => tool === 'upsert_record' || tool === 'delete_record' || tool === 'check_record' || tool === 'add_task_relationship' || tool === 'remove_task_relationship';
+export type StoreErrorCode = 'unknown_tool' | 'insufficient_scope' | 'invalid_arguments'
+  | 'record_not_found' | 'rev_conflict' | 'checkedAt_requires_check_tool'
+  | 'self_relationship' | 'record_has_relationships'
+  | 'record_has_attachments' | 'record_has_pending_uploads';
 export class StoreError extends Error {
-  constructor(public code: string, public currentRev?: number) { super(code); }
+  constructor(public code: StoreErrorCode, public currentRev?: number) { super(code); }
 }
 export type RecordValue = { id: string; data: Record<string, unknown>; rev: number; checkedAt: string | null; updatedAt: string };
 // Display defaults only; never rewrite the stored data returned by MCP.

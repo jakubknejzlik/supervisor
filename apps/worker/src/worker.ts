@@ -72,11 +72,11 @@ export function createWorker(testKey?: JWTVerifyGetKey, attachmentIO?: (io: Atta
         const server = new McpServer({ name: 'supervisor-live', version: build.version });
         for (const name of Object.keys(schemas) as Tool[]) {
           server.registerTool(name, {
-            description: `${name}: requires ${isWrite(name) ? 'supervisor:write' : 'supervisor:read'} application capability.${name === 'upsert_record' ? ' Optional patch.dueDate: real calendar date YYYY-MM-DD; null clears it; omission preserves it.' : ''}`,
+            description: `${name}: requires ${isWrite(name) ? 'supervisor:write' : 'supervisor:read'} application capability.${name === 'delete_record' ? ' Permanently removes the record; remove all task relationships and unlink attachments first; live upload reservations block deletion.' : ''}${name === 'upsert_record' ? ' Optional patch.dueDate: real calendar date YYYY-MM-DD; null clears it; omission preserves it.' : ''}`,
             inputSchema: attachments && name === 'upsert_record'
               ? schemas.upsert_record.extend({ patch: schemas.upsert_record.shape.patch.extend({ attachmentCount: z.never().optional() }) })
               : schemas[name],
-            annotations: { readOnlyHint: !isWrite(name), destructiveHint: false, idempotentHint: !isWrite(name) || name === 'add_task_relationship' || name === 'remove_task_relationship', openWorldHint: false },
+            annotations: { readOnlyHint: !isWrite(name), destructiveHint: name === 'delete_record', idempotentHint: !isWrite(name) || name === 'add_task_relationship' || name === 'remove_task_relationship', openWorldHint: false },
           }, async (args: Record<string, unknown>) => {
             try {
               // RPC errors do not preserve custom properties: serialize inside DO boundary below.

@@ -746,10 +746,21 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
     // Synchronous SQLite transaction: revision test, record and audit commit together.
     const result = this.ctx.storage.transactionSync(() => {
       const old = this.row(id);
+      if (tool === 'delete_record' && !old) throw new StoreError('record_not_found');
       const currentRev = old?.rev ?? 0;
       if (expectedRev !== currentRev) throw new StoreError('rev_conflict', currentRev);
       if (tool === 'check_record' && !old) throw new StoreError('record_not_found');
       const at = new Date().toISOString();
+      if (tool === 'delete_record') {
+        if (sql.exec('SELECT 1 FROM task_relationships WHERE from_id = ? OR to_id = ? LIMIT 1', id, id).toArray().length) throw new StoreError('record_has_relationships');
+        if (sql.exec('SELECT 1 FROM task_files WHERE task_id = ? LIMIT 1', id).toArray().length) throw new StoreError('record_has_attachments');
+        // Use the same clock/expiry boundary as publishUpload. Even uncertain
+        // reservations cannot publish after grace; the alarm owns R2 cleanup.
+        if (sql.exec("SELECT 1 FROM pending_uploads WHERE state IN ('prepared','pending','uncertain') AND expires_at > ? AND json_extract(arguments,'$.taskId') = ? LIMIT 1", this.attachmentNow(), id).toArray().length) throw new StoreError('record_has_pending_uploads');
+        sql.exec('DELETE FROM records WHERE id = ?', id);
+        sql.exec('INSERT INTO audit (at, actor, clientId, source, tool, recordId, fromRev, toRev, changedFields, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', at, identity.email, identity.clientId, null, tool, id, currentRev, 0, '["deleted"]', null);
+        return { value: { deleted: true, id, fromRev: currentRev }, version: this.bump() };
+      }
       const data = old ? JSON.parse(old.data) : {};
       const check = args as import('zod').z.infer<typeof schemas.check_record>;
       const patch = tool === 'upsert_record' ? (args as { patch: Record<string, unknown> }).patch : {
@@ -767,10 +778,10 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       changedFields.push('rev', 'updatedAt');
       sql.exec('INSERT INTO records (id, data, rev, checkedAt, updatedAt) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data, rev=excluded.rev, checkedAt=excluded.checkedAt, updatedAt=excluded.updatedAt', id, JSON.stringify(merged), currentRev + 1, checkedAt, at);
       sql.exec('INSERT INTO audit (at, actor, clientId, source, tool, recordId, fromRev, toRev, changedFields, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', at, identity.email, identity.clientId, tool === 'check_record' ? check.source : null, tool, id, currentRev, currentRev + 1, JSON.stringify(changedFields), tool === 'check_record' ? check.result : null);
-      return { record: { id, data: merged, rev: currentRev + 1, checkedAt, updatedAt: at }, version: this.bump() };
+      return { value: { id, data: merged, rev: currentRev + 1, checkedAt, updatedAt: at }, version: this.bump() };
     });
     await this.broadcast(result.version, [id]);
-    return result.record;
+    return result.value;
   }
   async dashboard() {
     // This snapshot is one synchronous read, not the paginated MCP list default.
