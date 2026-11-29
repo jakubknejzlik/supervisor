@@ -11,6 +11,14 @@ export class AuthError extends Error {
 export function routeClass(path: string): 'mcp' | 'dashboard' {
   return path === '/mcp' ? 'mcp' : 'dashboard';
 }
+function validAudiences(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length > 0 && value.every(a => typeof a === 'string' && a.length > 0);
+}
+export function mcpDisabled(hostname: string, env: AuthEnv): boolean {
+  const configured = JSON.parse(env.ACCESS_AUDS);
+  const host = configured && Object.hasOwn(configured, hostname) ? configured[hostname] : undefined;
+  return host !== undefined && !validAudiences(host?.mcp);
+}
 const keySets = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 async function assertion(request: Request, env: AuthEnv, testKey?: JWTVerifyGetKey) {
   const token = request.headers.get('Cf-Access-Jwt-Assertion');
@@ -20,7 +28,7 @@ async function assertion(request: Request, env: AuthEnv, testKey?: JWTVerifyGetK
   const host = configured && Object.hasOwn(configured, url.hostname) ? configured[url.hostname] : undefined;
   const kind = routeClass(url.pathname);
   const audiences = host && !Array.isArray(host) && Object.hasOwn(host, kind) ? host[kind] : undefined;
-  if (!Array.isArray(audiences) || !audiences.length || !audiences.every(a => typeof a === 'string' && a.length > 0) || !/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(env.ACCESS_TEAM_DOMAIN)) throw new AuthError(403);
+  if (!validAudiences(audiences) || !/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(env.ACCESS_TEAM_DOMAIN)) throw new AuthError(403);
   const issuer = `https://${env.ACCESS_TEAM_DOMAIN}`;
   let remoteKey = keySets.get(issuer);
   if (!testKey && !remoteKey) {

@@ -207,7 +207,9 @@
     "cli/upload.mjs",
     "docs/uploader.md",
     "infra/test/__snapshots__/modes.test.mjs.snap",
-    "cli/test/setup-baseline.json"
+    "cli/test/setup-baseline.json",
+    "apps/worker/src/base-path.ts",
+    "apps/worker/test/relay.mjs"
   ],
   "engines": {
     "node": ">=22"

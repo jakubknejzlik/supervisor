@@ -1,10 +1,11 @@
+import { basePath, stripBasePath, dashboardHtml } from './base-path';
 import { negotiateLocale, translate, displayTimezone } from '@supervisor/core/i18n';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { readRequestBody } from '@modelcontextprotocol/sdk/server/requestBody.js';
 import { isJsonContentType } from '@modelcontextprotocol/sdk/shared/mediaType.js';
 import type { JWTVerifyGetKey } from 'jose';
-import { authenticate, AuthError, type AuthEnv } from './auth';
+import { authenticate, mcpDisabled, AuthError, type AuthEnv } from './auth';
 import { z } from 'zod';
 import { schemas, isWrite, type Tool } from '@supervisor/core/schema';
 import { SupervisorStore, type StoreEnv } from './store';
@@ -15,16 +16,28 @@ import { build } from './build';
 import { releaseNotice, type UpdateEnv } from './releases';
 import { attachmentLinkCall, attachmentLinkSchemas, registerAttachmentLinks, attachmentsAvailable, downloadAttachment, isUpload, validateUpload, transferUpload, toolError, uploadSchema, uploadOutputSchema, type AttachmentEnv, type AttachmentIO, type ValidatedUpload } from './attachments';
 export { SupervisorStore };
-export type Env = AuthEnv & StoreEnv & UpdateEnv & AttachmentEnv & { STORE: DurableObjectNamespace<SupervisorStore>; DISPLAY_TIMEZONE?: string };
+export type Env = AuthEnv & StoreEnv & UpdateEnv & AttachmentEnv & { STORE: DurableObjectNamespace<SupervisorStore>; DISPLAY_TIMEZONE?: string; BASE_PATHS?: string };
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow' };
 
 export function createWorker(testKey?: JWTVerifyGetKey, attachmentIO?: (io: AttachmentIO) => AttachmentIO): ExportedHandler<Env> {
   return {
     async fetch(request, env, ctx) {
       const url = new URL(request.url);
+      let base;
+      try { base = basePath(url.hostname, env.BASE_PATHS); }
+      catch { return new Response(null, { status: 500, headers }); }
+      const path = stripBasePath(url.pathname, base);
+      if (path === null || (base && path.startsWith('/mcp'))) return new Response(null, { status: 404, headers });
+      if (path !== url.pathname) {
+        url.pathname = path;
+        request = new Request(url, request) as typeof request;
+      }
       const store = env.STORE.get(env.STORE.idFromName('supervisor-store-v1'));
       let identity;
-      try { identity = await authenticate(request, env, testKey); }
+      try {
+        if (url.pathname === '/mcp' && mcpDisabled(url.hostname, env)) return new Response(null, { status: 404, headers });
+        identity = await authenticate(request, env, testKey);
+      }
       catch (e) { return Response.json({ error: 'forbidden' }, { status: e instanceof AuthError ? e.status : 403, headers }); }
       const locale = negotiateLocale(request.headers.get('Accept-Language'));
       // Access owns discovery. Never serve metadata or an asset at these paths.
@@ -39,7 +52,7 @@ export function createWorker(testKey?: JWTVerifyGetKey, attachmentIO?: (io: Atta
         if (request.method !== 'GET') return new Response(null, { status: 405, headers });
         return Response.json(await releaseNotice(build.version, env, ctx), { headers });
       }
-      const attachments = attachmentsAvailable(request, env);
+      const attachments = attachmentsAvailable(request, env, Boolean(base));
       if (url.pathname === '/api/data.json') {
         if (!identity.capabilities.includes('supervisor:read')) return Response.json({ error: 'insufficient_scope' }, { status: 403, headers });
         if (request.method !== 'GET') return new Response(null, { status: 405, headers });
@@ -161,7 +174,7 @@ export function createWorker(testKey?: JWTVerifyGetKey, attachmentIO?: (io: Atta
       if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(null, { status: 405, headers });
       const asset = assets[url.pathname === '/' ? '/index.html' : url.pathname];
       if (!asset) return new Response(translate(locale, 'notFoundPage'), { status: 404, headers });
-      const body = asset.type.startsWith('text/html') ? asset.body.replace('<head>', `<head><meta name="supervisor-locale" content="${locale}">`) : asset.body;
+      const body = asset.type.startsWith('text/html') ? dashboardHtml(asset.body, base).replace('<head>', `<head><meta name="supervisor-locale" content="${locale}">`) : asset.body;
       return new Response(request.method === 'HEAD' ? null : body, { headers: { ...headers, 'Content-Type': asset.type, ...(attachments && asset.type.startsWith('text/html') ? { 'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" } : {}) } });
     },
   };

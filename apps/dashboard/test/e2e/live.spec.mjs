@@ -632,3 +632,126 @@ for (const timezone of ['Pacific/Auckland', 'America/Los_Angeles']) test(`due da
   await expect(page.locator('#sort')).toHaveValue('due-asc');
   await expect(page.locator('#rows .record-title-button')).toHaveText(['Pinned', 'Done', 'Early', 'Today', 'Soon', 'Later', 'Invalid']);
 });
+
+test('prefixed unchanged service binding: live updates, reconnect resync and two viewer identities', async ({ browser }) => {
+  const mount = '/supervisor';
+  const relay = await runtime(keys.jwks, {
+    relay: true,
+    audiences: {
+      '127.0.0.1': { dashboard: ['relay-dashboard'] },
+      'writer.example.invalid': { dashboard: ['writer-dashboard'], mcp: ['relay-writer'] },
+    },
+    extraBindings: { BASE_PATHS: JSON.stringify({ '127.0.0.1': mount }) },
+  });
+  const origin = await relay.ready;
+  const writer = await keys.token({ aud: 'relay-writer' });
+  async function tool(name, args) {
+    const response = await relay.dispatchFetch('https://writer.example.invalid/mcp', {
+      method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': writer, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    });
+    expect(response.status).toBe(200);
+    const result = (await response.json()).result;
+    expect(result.isError).not.toBe(true);
+    return JSON.parse(result.content[0].text);
+  }
+  const patch = (expectedRev, data) => tool('upsert_record', { id: 'relay:identity', expectedRev, patch: data });
+  const tokens = await Promise.all([
+    keys.token({ aud: 'relay-dashboard' }),
+    keys.token({ aud: 'relay-dashboard', sub: 'relay-reader', email: 'reader@example.invalid' }),
+  ]);
+  const contexts = [];
+  const namespace = await relay.getDurableObjectNamespace('STORE', 'supervisor');
+  const stub = namespace.get(namespace.idFromName('supervisor-store-v1'));
+  let held = false;
+  try {
+    await patch(0, { name: 'Relay request', state: 'review', status: 'Initial', requestedFrom: [{ issuer, sub: 'test-subject' }] });
+    const pages = [], observations = [];
+    for (const token of tokens) {
+      const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
+      contexts.push(context);
+      const page = await context.newPage(); pages.push(page);
+      const observation = { documents: 0, requests: [], sockets: [], frames: [], closed: 0, errors: [] }; observations.push(observation);
+      page.on('pageerror', error => observation.errors.push(error.message));
+      page.on('request', request => {
+        if (request.resourceType() === 'document') observation.documents++;
+        observation.requests.push(new URL(request.url()).pathname);
+      });
+      page.on('websocket', socket => {
+        const index = observation.sockets.length; observation.sockets.push(socket.url());
+        socket.on('close', () => observation.closed++);
+        socket.on('framereceived', ({ payload }) => {
+          try { observation.frames.push({ socket: index, ...JSON.parse(String(payload)) }); } catch { /* pong */ }
+        });
+      });
+      await page.goto(new URL(mount + '/', origin).href);
+      await expect(page.locator('meta[name="supervisor-base"]')).toHaveAttribute('content', mount + '/');
+      await expect(page.locator('#connection-status')).toHaveText('Live');
+      await page.evaluate(() => { window.__relayDocument = 'preserved'; });
+    }
+    const row = page => page.locator('[data-record-id="relay:identity"]');
+    await expect(row(pages[0])).toHaveClass(/needs-you/);
+    await expect(row(pages[1])).not.toHaveClass(/needs-you/);
+    await patch(1, { name: 'Live update', requestedFrom: [{ email: 'reader@example.invalid' }] });
+    for (const page of pages) await expect(row(page)).toContainText('Live update');
+    await expect(row(pages[0])).not.toHaveClass(/needs-you/);
+    await expect(row(pages[1])).toHaveClass(/needs-you/);
+    // Keep upgrades blocked until a write has committed with no live sockets.
+    await stub.holdDashboardUpgrades(); held = true;
+    await stub.closeDashboardSockets();
+    await expect.poll(() => observations.every(value => value.closed >= 1)).toBe(true);
+    await patch(2, { name: 'Recovered after disconnect', requestedFrom: [{ issuer, sub: 'test-subject' }] });
+    const updated = await stub.dashboard();
+    await stub.releaseDashboardUpgrades(); held = false;
+    for (const [index, page] of pages.entries()) {
+      await expect(row(page)).toContainText('Recovered after disconnect');
+      await expect(page.locator('#connection-status')).toHaveText('Live');
+      // Reconnect resync uses the existing changed/empty-ids protocol.
+      await expect.poll(() => observations[index].frames.some(frame => frame.socket > 0 && frame.type === 'changed' && frame.ids?.length === 0 && frame.version >= updated.version)).toBe(true);
+      expect(await page.evaluate(() => window.__relayDocument)).toBe('preserved');
+      expect(observations[index].documents).toBe(1);
+      expect(observations[index].errors).toEqual([]);
+      expect(observations[index].sockets.length).toBeGreaterThanOrEqual(2);
+      for (const socket of observations[index].sockets) {
+        const url = new URL(socket);
+        expect(url.host).toBe(new URL(origin).host);
+        expect(url.pathname).toBe(mount + '/api/ws');
+      }
+      expect(observations[index].requests).toEqual(expect.arrayContaining([mount + '/app.js', mount + '/api/data.json', mount + '/api/release.json']));
+      expect(observations[index].requests.every(path => path.startsWith(mount + '/'))).toBe(true);
+      expect(await row(page).locator('.copy-link-fallback input').inputValue()).toBe(new URL(mount + '/?record=relay%3Aidentity', origin).href);
+      await page.locator('#waiting-you').check();
+    }
+    await expect(row(pages[0])).toBeVisible();
+    await expect(row(pages[1])).toHaveCount(0);
+    if (process.env.SUPERVISOR_TEST_ATTACHMENTS === 'true') {
+      const { png } = await import('../../../worker/test/preview-fixtures.mjs');
+      const { createHash, randomUUID } = await import('node:crypto');
+      const { file } = await tool('upload_file', {
+        taskId: 'relay:identity', name: 'Synthetic relay.png', contentType: 'image/png',
+        size: png.length, sha256: createHash('sha256').update(png).digest('hex'),
+        idempotencyKey: randomUUID(), dataBase64: png.toString('base64'),
+      });
+      const page = pages[0];
+      await row(page).getByRole('button', { name: 'Recovered after disconnect', exact: true }).click();
+      const attachment = page.locator(`.attachment-row[data-file-id="${file.id}"]`);
+      await expect(attachment).toBeVisible();
+      const filePath = mount + '/api/tasks/relay%3Aidentity/files/' + file.id;
+      await expect(attachment.getByRole('link', { name: 'Download', exact: true })).toHaveAttribute('href', filePath + '/download');
+      await attachment.getByRole('button', { name: 'Preview', exact: true }).click();
+      await expect(attachment.locator('img')).toHaveAttribute('src', filePath + '/preview');
+      await expect.poll(() => attachment.locator('img').evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+      const downloaded = await contexts[0].request.get(new URL(filePath + '/download', origin).href);
+      expect(downloaded.status()).toBe(200);
+      expect((await downloaded.body()).equals(png)).toBe(true);
+      expect(observations[0].requests).toEqual(expect.arrayContaining([mount + '/api/tasks/relay%3Aidentity/files', filePath + '/preview']));
+      expect(observations[0].requests.every(path => path.startsWith(mount + '/'))).toBe(true);
+    }
+    const mcp = await contexts[0].request.get(new URL(mount + '/mcp', origin).href);
+    expect(mcp.status()).toBe(404);
+  } finally {
+    if (held) await stub.releaseDashboardUpgrades();
+    await Promise.all(contexts.map(context => context.close()));
+    await relay.dispose();
+  }
+});

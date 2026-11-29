@@ -660,6 +660,14 @@
     {
       "from": "cli/test/setup-baseline.json",
       "to": "cli/test/setup-baseline.json"
+    },
+    {
+      "from": "apps/worker/src/base-path.ts",
+      "to": "apps/worker/src/base-path.ts"
+    },
+    {
+      "from": "apps/worker/test/relay.mjs",
+      "to": "apps/worker/test/relay.mjs"
     }
   ]
 }
