@@ -26,6 +26,21 @@ const labels = {
   en: { search: 'Search dashboard', close: 'Close details', copy: 'Copy link', next: 'Next step', waiting: 'Waiting on you', state: 'Review', live: 'Live', language: 'Interface language' },
   cs: { search: 'Hledat v přehledu', close: 'Zavřít detail', copy: 'Kopírovat odkaz', next: 'Další krok', waiting: 'Čeká na tebe', state: 'Ke kontrole', live: 'Živě', language: 'Jazyk rozhraní' },
 };
+async function recordPickerState(select, browser, detail) {
+  const state = await select.evaluate(async node => {
+    const supported = CSS.supports('selector(:open)'), deadline = performance.now() + 2000;
+    let open = supported ? node.matches(':open') : null;
+    while (supported && !open && performance.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      open = node.matches(':open');
+    }
+    return { supported, open, focused: node === document.activeElement };
+  });
+  const description = JSON.stringify({ project: test.info().project.name, browserVersion: browser.version(), ...detail, ...state });
+  test.info().annotations.push({ type: 'picker-state', description });
+  console.log('PICKER_STATE ' + description);
+  return state;
+}
 for (const locale of ['en', 'cs']) test(`${locale}: reload and WS refresh preserve locale, generated labels and viewer projection`, async ({ browser }) => {
   const context = await contextFor(browser, locale === 'cs' ? 'en;q=1,cs;q=0.1' : 'cs;q=1,en;q=0.1', [locale === 'cs' ? 'en' : 'cs']);
   try {
@@ -415,12 +430,11 @@ test('locale chevron preserves native hit testing, text space and keyboard input
         });
         await page.mouse.click(geometry.language.x + geometry.language.width / 2, geometry.language.y + geometry.language.height / 2);
         // Native picker state depends on the engine/OS, even when :open parses.
+        const open = await recordPickerState(locale, browser, { control: 'locale', width, choice });
         if (browserName === 'chromium') {
-          expect(await locale.evaluate(() => CSS.supports('selector(:open)'))).toBe(true);
-          await expect.poll(() => locale.evaluate(node => node.matches(':open'))).toBe(true);
+          expect(open.supported).toBe(true);
+          expect(open.open).toBe(true);
         }
-        const open = await locale.evaluate(node => ({ supported: CSS.supports('selector(:open)'), open: CSS.supports('selector(:open)') ? node.matches(':open') : null, focused: node === document.activeElement }));
-        if (browserName === 'chromium') expect(open.open).toBe(true);
         expect(open.focused).toBe(true);
         await locale.selectOption(choice === 'en' ? 'cs' : 'en');
         await page.keyboard.press('Escape');
@@ -474,9 +488,10 @@ for (const scheme of ['light', 'dark']) test(`filter arrows: ${scheme} spacing, 
         await page.mouse.click(x, y);
         await expect(select).toBeFocused();
         // Native picker state depends on the engine/OS, even when :open parses.
+        const picker = await recordPickerState(select, browser, { control: id, scheme, fraction });
         if (browserName === 'chromium') {
-          expect(await select.evaluate(() => CSS.supports('selector(:open)'))).toBe(true);
-          await expect.poll(() => select.evaluate(node => node.matches(':open'))).toBe(true);
+          expect(picker.supported).toBe(true);
+          expect(picker.open).toBe(true);
         }
         // OS picker navigation differs; keyboard typeahead is tested separately above.
         await select.selectOption(value);

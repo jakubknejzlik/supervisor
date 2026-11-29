@@ -1,6 +1,7 @@
 import { test, expect, newContext, screenshot, assertFunctionalCSP } from './proof.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { fixture } from '../../../worker/test/fixture.mjs';
 import { runtime } from '../../../worker/test/runtime.mjs';
 import { png, eml, htmlEml, txt } from '../../../worker/test/preview-fixtures.mjs';
@@ -88,23 +89,133 @@ test('1-to-1 replacement with the same count closes old preview and shows new fi
   await expect.poll(()=>holding).toBe(true);release();
   await expect(row(page,old)).toHaveCount(0);await expect(row(page,fresh)).toBeVisible();await expect(page.locator('.attachment-preview img')).toHaveCount(0);await expect(page.locator('.attachments')).toContainText('No longer available');
 });
-test('server close during change reconnects with ids:[] and refreshes without reload',async({page})=>{
+// Map remote monotonic clocks to the runner using the shortest of three RPCs.
+// Half the round trip bounds calibration uncertainty; no wall clocks are mixed.
+async function calibrateClock(read) {
+  let best;
+  for (let i = 0; i < 3; i++) {
+    const before = performance.now(), remote = await read(), after = performance.now();
+    const sample = { offset: (before + after) / 2 - remote, uncertainty: (after - before) / 2 };
+    if (!best || sample.uncertainty < best.uncertainty) best = sample;
+  }
+  return best;
+}
+async function observeReconnect(page, id) {
+  await page.addInitScript(({ path, id }) => {
+    const state = window.__reconnectTiming = { sockets: 0, clientClose: null, clientOpen: null, frames: [], fetches: [], rows: {} };
+    let delivery = null;
+    const bodyReads = [];
+    window.__readReconnectTiming = async () => { await Promise.allSettled(bodyReads); return state; };
+    const NativeSocket = window.WebSocket;
+    window.WebSocket = class extends NativeSocket {
+      constructor(...args) {
+        super(...args);
+        if (new URL(String(args[0]), location.href).pathname !== '/api/ws') return;
+        const index = state.sockets++;
+        this.addEventListener('close', () => { if (index === 0) state.clientClose = performance.now(); });
+        this.addEventListener('open', () => { if (index > 0 && state.clientOpen === null) state.clientOpen = performance.now(); });
+        this.addEventListener('message', event => {
+          try {
+            const frame = JSON.parse(event.data);
+            if (frame.type !== 'changed' || !Array.isArray(frame.ids)) return;
+            const observed = { time: performance.now(), socket: index, version: frame.version, ids: frame.ids };
+            state.frames.push(observed);
+            if (!frame.ids.length || frame.ids.includes(id)) delivery = observed;
+          } catch {}
+        });
+      }
+    };
+    const nativeFetch = window.fetch;
+    window.fetch = function (...args) {
+      const url = new URL(args[0] instanceof Request ? args[0].url : String(args[0]), location.href);
+      const timing = url.pathname === path ? { request: performance.now(), response: null, status: null, frame: delivery } : null;
+      if (timing) {
+        state.fetches.push(timing);
+        const signal = args[1]?.signal ?? (args[0] instanceof Request ? args[0].signal : null);
+        if (signal?.aborted) timing.aborted = performance.now();
+        else signal?.addEventListener('abort', () => { timing.aborted = performance.now(); }, { once: true });
+      }
+      const pending = nativeFetch.apply(this, args);
+      if (timing) pending.then(response => {
+        timing.response = performance.now(); timing.status = response.status;
+        // Observe a clone: never delay or consume the product's response body.
+        bodyReads.push(response.clone().json().then(body => { timing.version = body.version; timing.fileIds = body.files?.map(file => file.fileId); }).catch(() => {}));
+      }, () => { timing.error = performance.now(); });
+      return pending;
+    };
+    new MutationObserver(() => {
+      for (const node of document.querySelectorAll('.attachment-row[data-file-id]')) {
+        const box = node.getBoundingClientRect();
+        if (box.width && box.height && getComputedStyle(node).visibility !== 'hidden') state.rows[node.dataset.fileId] ??= performance.now();
+      }
+    }).observe(document, { childList: true, subtree: true, attributes: true });
+  }, { path: listPath(id), id });
+}
+for (const forced of [true, false]) test(forced ? 'missed changes are recovered by resync' : 'natural reconnect timing', async ({ page, browser }) => {
   test.setTimeout(60000);
-  const sockets=[],frames=[];
-  page.on('websocket',ws=>{sockets.push(ws);ws.on('framereceived',event=>{try{frames.push({socket:ws,event:JSON.parse(event.payload)});}catch{}});});
-  const id=await task(),old=await upload(id,png,'Synthetic before disconnect.png','image/png');await open(page,id);await expect(row(page,old)).toBeVisible();
-  expect(sockets).toHaveLength(1);
-  const closed=sockets[0].waitForEvent('close',{timeout:45000});
-  await page.evaluate(()=>{window.__sameDocument=true;});
-  await stub.closeDashboardSockets();await unlink(id,old.id);const fresh=await upload(id,png,'Synthetic after reconnect.png','image/png');
-  const {version}=await tool('list_task_files',{taskId:id});
-  // Native close handshakes can outlast the 5s DOM assertion budget on Linux WebKit.
-  // Wait for the transport and its real resync frame, then require a prompt UI refresh.
-  await closed;
-  await expect.poll(()=>frames.some(({socket,event:e})=>socket!==sockets[0]&&e.type==='changed'&&e.ids.length===0&&e.version>=version),{timeout:10000}).toBe(true);
-  await expect(page.locator('#connection-status')).toHaveText('Live');
-  await expect(row(page,fresh)).toBeVisible();await expect(row(page,old)).toHaveCount(0);
-  expect(await page.evaluate(()=>window.__sameDocument)).toBe(true);
+  const id = await task(), old = await upload(id, png, 'Synthetic before disconnect.png', 'image/png');
+  await observeReconnect(page, id);
+  await open(page, id); await expect(row(page, old)).toBeVisible();
+  expect(await page.evaluate(() => window.__reconnectTiming.sockets)).toBe(1);
+  await page.evaluate(() => { window.__sameDocument = true; });
+  const pageClock = await calibrateClock(() => page.evaluate(() => performance.now()));
+  const serverClock = await calibrateClock(() => stub.dashboardClock());
+  if (forced) await stub.holdDashboardUpgrades();
+  let serverClose = [], fresh, mutationVersions = {}, mutationsComplete = null, upgradesReleased = null;
+  const outcomeBudget = 55000, t0 = performance.now();
+  try {
+    serverClose = await stub.closeDashboardSockets();
+    if (forced) {
+      // No live client socket during either write; no new server socket can be
+      // accepted until the gate is released after both commits below.
+      await expect.poll(() => page.evaluate(() => window.__reconnectTiming.clientClose), { timeout: 45000 }).not.toBeNull();
+    }
+    mutationVersions.unlink = (await unlink(id, old.id)).version;
+    fresh = await upload(id, png, 'Synthetic after reconnect.png', 'image/png');
+    mutationVersions.upload = (await tool('list_task_files', { taskId: id })).version;
+    mutationsComplete = performance.now() - t0;
+    if (forced) {
+      expect(await page.evaluate(() => window.__reconnectTiming.clientOpen)).toBeNull();
+      await stub.releaseDashboardUpgrades(); upgradesReleased = performance.now() - t0;
+      await expect.poll(() => page.evaluate(() => window.__reconnectTiming.frames.find(frame => frame.socket > 0 && !frame.ids.length) ?? null), { timeout: 10000 }).not.toBeNull();
+      const resync = await page.evaluate(() => window.__reconnectTiming.frames.find(frame => frame.socket > 0 && !frame.ids.length));
+      // Only A requires the FIRST resync to include the mutations.
+      expect(resync.version).toBeGreaterThanOrEqual(mutationVersions.upload);
+      const remaining = Math.max(1, 5000 - ((performance.now() - pageClock.offset) - resync.time));
+      await Promise.all([expect(row(page, fresh)).toBeVisible({ timeout: remaining }), expect(row(page, old)).toHaveCount(0, { timeout: remaining })]);
+      const visible = await page.evaluate(fileId => window.__reconnectTiming.rows[fileId], fresh.id);
+      expect(visible - resync.time, 'DOM visible within 5s of first resync').toBeLessThanOrEqual(5000);
+      await expect(page.locator('#connection-status')).toHaveText('Live');
+    } else {
+      // B has one deadline from the close call, regardless of the delivery path.
+      const remaining = Math.max(1, outcomeBudget - (performance.now() - t0));
+      await Promise.all([expect(row(page, fresh)).toBeVisible({ timeout: remaining }), expect(row(page, old)).toHaveCount(0, { timeout: remaining })]);
+      expect(performance.now() - t0, 'user-visible outcome within close-relative budget').toBeLessThanOrEqual(outcomeBudget);
+    }
+    expect(await page.evaluate(() => window.__sameDocument)).toBe(true);
+  } finally {
+    if (forced) await stub.releaseDashboardUpgrades();
+    const timing = await page.evaluate(() => window.__readReconnectTiming());
+    const relative = (value, clock = pageClock) => value == null ? null : Math.round((value + clock.offset - t0) * 1000) / 1000;
+    const frameTiming = frame => frame ? { ...frame, time: relative(frame.time) } : null;
+    const resyncFrames = timing.frames.filter(frame => frame.socket > 0 && !frame.ids.length);
+    const fetches = timing.fetches.filter(fetch => relative(fetch.request) >= 0).map(fetch => ({ ...fetch, request: relative(fetch.request), response: relative(fetch.response), frame: frameTiming(fetch.frame), ...(fetch.error == null ? {} : { error: relative(fetch.error) }), ...(fetch.aborted == null ? {} : { aborted: relative(fetch.aborted) }) }));
+    const domRow = relative(timing.rows[fresh?.id]);
+    // A superseded fetch can finish reading its clone without rendering. Credit
+    // the last completed, non-aborted generation before the row first appeared.
+    const delivered = fetches.findLast(fetch => domRow != null && fetch.response != null && fetch.response <= domRow && (fetch.aborted == null || fetch.aborted >= domRow) && fetch.fileIds?.includes(fresh?.id) && !fetch.fileIds.includes(old.id));
+    const description = JSON.stringify({
+      project: test.info().project.name, browserVersion: browser.version(), scenario: forced ? 'missed-changes' : 'natural', unit: 'ms', t0: 'closeDashboardSockets call',
+      clockUncertainty: { server: serverClock.uncertainty, page: pageClock.uncertainty },
+      serverClose: relative(serverClose[0], serverClock), clientClose: relative(timing.clientClose), clientOpen: relative(timing.clientOpen),
+      resyncFrame: relative(resyncFrames[0]?.time), attachmentsFetch: resyncFrames.length ? fetches.find(fetch => fetch.request >= relative(resyncFrames[0].time)) ?? null : null, domRow,
+      deliveryPath: delivered?.frame ? (delivered.frame.ids.length ? 'targeted-changed' : 'resync') : null,
+      deliveryFrame: delivered?.frame ?? null, mutationVersions, mutationsComplete, upgradesReleased, outcomeBudget: forced ? null : outcomeBudget,
+      resyncFrames: resyncFrames.map(frameTiming), changedFrames: timing.frames.filter(frame => relative(frame.time) >= 0).map(frameTiming), attachmentsFetches: fetches,
+    });
+    test.info().annotations.push({ type: 'phase-timing', description });
+    console.log('PHASE_TIMING ' + description);
+  }
 });
 test('over-100-id broadcast ids:[] refreshes open attachment list',async({page})=>{
   await page.routeWebSocket('**/api/ws',ws=>{const server=ws.connectToServer();server.onMessage(message=>{try{const e=JSON.parse(String(message));if(e.type==='changed'&&e.ids.length)return;}catch{}ws.send(message);});});

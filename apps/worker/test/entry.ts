@@ -6,7 +6,31 @@ import { SupervisorStore as ProductionStore } from '../src/store';
 // Test-only clock injection. Production RPC has no clock override.
 export class SupervisorStore extends ProductionStore {
   private testNow?: number;
-  closeDashboardSockets() { for (const socket of this.ctx.getWebSockets()) socket.close(1011, 'Synthetic server reconnect'); }
+  private dashboardUpgradeGate?: Promise<void>;
+  private releaseDashboardUpgrade?: () => void;
+  dashboardClock() { return performance.now(); }
+  holdDashboardUpgrades() {
+    this.dashboardUpgradeGate = new Promise(resolve => { this.releaseDashboardUpgrade = resolve; });
+  }
+  releaseDashboardUpgrades() {
+    this.releaseDashboardUpgrade?.();
+    this.dashboardUpgradeGate = undefined;
+    this.releaseDashboardUpgrade = undefined;
+  }
+  override async fetch(request: Request) {
+    // Hold before ProductionStore accepts a socket or sends its first resync.
+    // Awaiting this promise allows mutation/release RPCs to proceed in the DO.
+    if (new URL(request.url).pathname === '/api/ws') await this.dashboardUpgradeGate;
+    return super.fetch(request);
+  }
+  closeDashboardSockets() {
+    const serverClose = [];
+    for (const socket of this.ctx.getWebSockets()) {
+      serverClose.push(performance.now());
+      socket.close(1011, 'Synthetic server reconnect');
+    }
+    return serverClose;
+  }
   async broadcastTestResync(ids: string[]) { return this['broadcast']((await this.dashboard()).version, ids); }
   setAttachmentNow(now: number) { this.testNow = now; }
   protected override attachmentNow(): number { return this.testNow ?? (Number((this.env as { TEST_ATTACHMENT_NOW?: string }).TEST_ATTACHMENT_NOW || 0) || super.attachmentNow()); }
