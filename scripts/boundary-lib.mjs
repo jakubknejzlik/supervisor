@@ -160,7 +160,15 @@ export function scanBoundary(repo, { policyFile, generic = false, scratch, repor
     // The approved boundary contains text only (including SVG). Reject binary/invalid UTF-8.
     const text = content.toString('utf8');
     if (content.includes(0) || !Buffer.from(text).equals(content)) findings.push({ object: oid, line: 0, category: 'binary' });
-    findings.push(...inspectText(text, oid, policy));
+    let inspectedText = text;
+    if (type === 'commit') {
+      const headerEnd = text.indexOf('\n\n');
+      const header = headerEnd < 0 ? text : text.slice(0, headerEnd);
+      // GitHub UI/web merges set this public committer identity, which identifies no person.
+      inspectedText = header.replace(/^committer GitHub <noreply@github\.com> \d+ [+-]\d{4}$/gm, '') +
+        (headerEnd < 0 ? '' : text.slice(headerEnd));
+    }
+    findings.push(...inspectText(inspectedText, oid, policy));
     if (type === 'blob') checkedBlobs.add(oid);
     else metadata.push({ oid, content });
   }

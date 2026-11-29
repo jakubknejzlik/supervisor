@@ -17,11 +17,14 @@ const literals = Object.fromEntries(['A', 'D', 'C', 'S', 'P', 'E'].map(category 
 writeFileSync(policy, JSON.stringify({ version: 1, literals }));
 const scan = repo => scanBoundary(repo, { policyFile: policy, scratch });
 const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
-function fixture(name) {
+function fixture(name, identity = {}) {
   const repo = join(scratch, name); mkdirSync(repo);
   git(repo, 'init', '--quiet', '--initial-branch=main', '--template=');
   writeFileSync(join(repo, 'README.md'), 'Synthetic fixture\n');
-  git(repo, 'add', '.'); git(repo, '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Initial');
+  git(repo, 'add', '.');
+  execFileSync('git', ['-C', repo, '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Initial'], {
+    env: { ...env, ...identity }, stdio: 'pipe',
+  });
   return repo;
 }
 function commit(repo, message) {
@@ -201,6 +204,69 @@ function capturedScan(repo, mode, label) {
   expect(result.stderr).toContain('Boundary failed');
   return JSON.parse(outputs[0]);
 }
+
+const githubEmail = ['noreply', 'github.com'].join('@');
+it.each(['generic', 'complete'].flatMap(mode => ['+0100', '-0700'].map(offset => ({ mode, offset }))))(
+  '$mode scan accepts the exact GitHub web-flow committer header ($offset)', ({ mode, offset }) => {
+    const repo = fixture(`github-committer-${mode}-${offset}`, {
+      GIT_COMMITTER_NAME: 'GitHub', GIT_COMMITTER_EMAIL: githubEmail,
+      GIT_COMMITTER_DATE: `2000-01-01T00:00:00${offset}`,
+    });
+    expect(scanBoundary(repo, { ...(mode === 'generic' ? { generic: true } : { policyFile: policy }), scratch }))
+      .toMatchObject({ complete: mode === 'complete', findings: [] });
+  },
+);
+
+it.each(['generic', 'complete'])('%s scan still flags GitHub web-flow email in the author header', mode => {
+  const repo = fixture(`github-author-${mode}`, {
+    GIT_AUTHOR_NAME: 'GitHub', GIT_AUTHOR_EMAIL: githubEmail,
+    GIT_COMMITTER_NAME: 'GitHub', GIT_COMMITTER_EMAIL: githubEmail,
+  });
+  expect(capturedScan(repo, mode, `github-author-${mode}`).findings).toEqual([
+    { object: git(repo, 'rev-parse', 'HEAD'), line: 2, category: 'email' },
+  ]);
+});
+
+it.each(['generic', 'complete'])('%s scan still flags GitHub web-flow email in the commit message and preserves line numbers', mode => {
+  const repo = fixture(`github-message-${mode}`);
+  execFileSync('git', ['-C', repo, '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm',
+    `committer GitHub <${githubEmail}> 1795985128 +0100`], {
+    env: { ...env, GIT_COMMITTER_NAME: 'GitHub', GIT_COMMITTER_EMAIL: githubEmail }, stdio: 'pipe',
+  });
+  expect(capturedScan(repo, mode, `github-message-${mode}`).findings).toEqual([
+    { object: git(repo, 'rev-parse', 'HEAD'), line: 6, category: 'email' },
+  ]);
+});
+
+it.each(['generic', 'complete'])('%s scan still flags the web-flow email under a different committer name', mode => {
+  const repo = fixture(`github-other-name-${mode}`, {
+    GIT_COMMITTER_NAME: 'Someone', GIT_COMMITTER_EMAIL: githubEmail,
+  });
+  expect(capturedScan(repo, mode, `github-other-name-${mode}`).findings).toEqual([
+    { object: git(repo, 'rev-parse', 'HEAD'), line: 3, category: 'email' },
+  ]);
+});
+
+it.each(['generic', 'complete'])('%s scan still flags a personal committer email on a non-example domain', mode => {
+  const repo = fixture(`personal-committer-${mode}`, {
+    GIT_COMMITTER_NAME: 'Person', GIT_COMMITTER_EMAIL: ['person', 'corp-sample.io'].join('@'),
+  });
+  expect(capturedScan(repo, mode, `personal-committer-${mode}`).findings).toEqual([
+    { object: git(repo, 'rev-parse', 'HEAD'), line: 3, category: 'email' },
+  ]);
+});
+
+it.each(['generic', 'complete'].flatMap(mode => ['blob', 'tag', 'path', 'ref'].map(kind => ({ mode, kind }))))(
+  '$mode scan still flags GitHub web-flow email in $kind objects or names', ({ mode, kind }) => {
+    const repo = fixture(`github-${mode}-${kind}`);
+    const header = `committer GitHub <${githubEmail}> 1795985128 +0100`;
+    if (kind === 'blob') { writeFileSync(join(repo, 'README.md'), header); commit(repo, 'Blob fixture'); }
+    else if (kind === 'tag') git(repo, '-c', 'tag.gpgsign=false', 'tag', '-a', 'synthetic-tag', '-m', header);
+    else if (kind === 'path') { writeFileSync(join(repo, githubEmail), 'Path fixture'); commit(repo, 'Path fixture'); }
+    else git(repo, 'branch', githubEmail);
+    expect(capturedScan(repo, mode, `github-${mode}-${kind}`).findings.some(item => item.category === 'email')).toBe(true);
+  },
+);
 
 it.each(['generic', 'complete'].flatMap(mode => ['branch', 'tag'].map(kind => ({ mode, kind }))))(
   'redacts rejected $kind names with verifiable ref identities in $mode mode', ({ mode, kind }) => {
