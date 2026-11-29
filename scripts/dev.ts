@@ -16,7 +16,7 @@ await mkdir('.local/dev', { recursive: true });
 let mf!: Awaited<ReturnType<typeof runtime>>;
 async function start() {
   await buildAssets();
-  mf = await runtime(keys.jwks, { port: smoke ? 0 : 8787, persist: resolve('.local/dev'), audiences: { '127.0.0.1': audiences, localhost: audiences }, extraBindings: { TEST_LOCAL_ASSERTION: JSON.stringify(assertions) } });
+  mf = await runtime(keys.jwks, { port: smoke ? 0 : 8787, persist: resolve('.local/dev'), audiences: { '127.0.0.1': audiences, localhost: audiences }, extraBindings: { TEST_LOCAL_ASSERTION: JSON.stringify(assertions), ...(process.argv.includes('--attachments') ? { ATTACHMENTS_ENABLED: 'true' } : {}) } });
   return await mf.ready;
 }
 const url = await start();

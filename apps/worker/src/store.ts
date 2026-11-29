@@ -22,7 +22,7 @@ export const UPLOAD_LEASE_MS = 5 * 60 * 1000;
 export const ATTACHMENT_ALARM_BACKOFF_MS = 60 * 1000;
 const attachmentId = z.string().min(1).max(200);
 const operationKey = z.string().uuid();
-const uploadArguments = z.object({
+export const uploadArguments = z.object({
   taskId: attachmentId,
   name: z.string().min(1).max(255).refine(value => !/[\/\\\x00-\x1f\x7f]/.test(value) && value !== '.' && value !== '..'),
   contentType: z.string().min(1).max(127).regex(/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/),
@@ -302,6 +302,19 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
         if (op.actor_issuer !== identity.issuer || op.actor_subject !== identity.sub || p.operation_id !== args.operationId || p.generation !== args.generation) rejectAttachment('invalid_arguments');
         return { outcome: 'known' as const, reservation: reservationView(p), pendingState: p.state, fileState: this.attachmentFile(p.file_id)?.state ?? null, taskIds: this.fileTaskIds(p.file_id), operationStatus: op.status, receipt: op.receipt ? JSON.parse(op.receipt) as FileReceipt : null };
       });
+    } catch (error) { return attachmentFailure(error); }
+  }
+  // Internal metadata-only authorization for each raw download. Never expose
+  // object keys in public receipts, lists or dashboard snapshots.
+  async downloadFile(raw: { taskId: string; fileId: string }, identity: Identity) {
+    try {
+      if (!identity.capabilities.includes('supervisor:read')) rejectAttachment('insufficient_scope');
+      const args = z.object({ taskId: attachmentId, fileId: attachmentId }).strict().parse(raw);
+      const file = this.ctx.storage.sql.exec<FileRow>(`SELECT f.* FROM files f
+        JOIN task_files l ON l.file_id=f.id WHERE l.task_id=? AND f.id=? AND f.state='ready'
+        AND EXISTS (SELECT 1 FROM file_operations o WHERE o.file_id=f.id AND o.operation='upload_file' AND o.status='committed')`, args.taskId, args.fileId).toArray()[0];
+      if (!file) rejectAttachment('file_not_found');
+      return { outcome: 'ready' as const, file: fileView(file), objectKey: file.object_key };
     } catch (error) { return attachmentFailure(error); }
   }
   async linkFile(raw: { fileId: string; taskIds: string[]; idempotencyKey: string }, identity: Identity) {

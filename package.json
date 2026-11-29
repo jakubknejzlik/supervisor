@@ -176,7 +176,10 @@
     "vitest.config.ts",
     "release-manifest.json",
     "apps/worker/test/store.test.mjs",
-    "apps/worker/test/attachments.test.mjs"
+    "apps/worker/test/attachments.test.mjs",
+    "apps/worker/src/attachments.ts",
+    "apps/worker/test/attachment-entry.ts",
+    "apps/worker/test/attachment-transfer.test.mjs"
   ],
   "engines": {
     "node": ">=22"

@@ -11,11 +11,12 @@ import { dashboardData } from './dashboard';
 import assets from './generated/assets';
 import { build } from './build';
 import { releaseNotice, type UpdateEnv } from './releases';
+import { attachmentsAvailable, downloadAttachment, isUpload, validateUpload, transferUpload, toolError, uploadSchema, uploadOutputSchema, type AttachmentEnv, type AttachmentIO, type ValidatedUpload } from './attachments';
 export { SupervisorStore };
-export type Env = AuthEnv & StoreEnv & UpdateEnv & { STORE: DurableObjectNamespace<SupervisorStore>; DISPLAY_TIMEZONE?: string };
+export type Env = AuthEnv & StoreEnv & UpdateEnv & AttachmentEnv & { STORE: DurableObjectNamespace<SupervisorStore>; DISPLAY_TIMEZONE?: string };
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow' };
 
-export function createWorker(testKey?: JWTVerifyGetKey): ExportedHandler<Env> {
+export function createWorker(testKey?: JWTVerifyGetKey, attachmentIO?: (io: AttachmentIO) => AttachmentIO): ExportedHandler<Env> {
   return {
     async fetch(request, env, ctx) {
       const url = new URL(request.url);
@@ -41,6 +42,18 @@ export function createWorker(testKey?: JWTVerifyGetKey): ExportedHandler<Env> {
         if (request.method !== 'GET') return new Response(null, { status: 405, headers });
         return Response.json(dashboardData(await store.dashboard(), identity, locale, displayTimezone(env.DISPLAY_TIMEZONE)), { headers });
       }
+      const attachments = attachmentsAvailable(request, env);
+      const io = () => {
+        const bindings = { store, bucket: env.ATTACHMENTS! };
+        return attachmentIO ? attachmentIO(bindings) : bindings;
+      };
+      const download = /^\/api\/tasks\/([^/]+)\/files\/([^/]+)\/download$/.exec(url.pathname);
+      if (download && attachments) {
+        if (!identity.capabilities.includes('supervisor:read')) return Response.json({ error: 'insufficient_scope' }, { status: 403, headers });
+        if (request.method !== 'GET') return new Response(null, { status: 405, headers });
+        try { return await downloadAttachment(decodeURIComponent(download[1]), decodeURIComponent(download[2]), identity, io()); }
+        catch { return Response.json({ error: 'invalid_arguments' }, { status: 400, headers }); }
+      }
       if (url.pathname === '/mcp') {
         const server = new McpServer({ name: 'supervisor-live', version: build.version });
         for (const name of Object.keys(schemas) as Tool[]) {
@@ -56,8 +69,37 @@ export function createWorker(testKey?: JWTVerifyGetKey): ExportedHandler<Env> {
             } catch { return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ error: 'internal_error' }) }] }; }
           });
         }
+        let batch = false;
+        let upload: ValidatedUpload | undefined;
+        let uploadError: ReturnType<typeof toolError> | undefined;
+        if (attachments) server.registerTool('upload_file', {
+          description: 'Upload private task content; requires supervisor:write. Use the dedicated programmatic client.',
+          inputSchema: uploadSchema, outputSchema: uploadOutputSchema,
+          annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        }, async () => {
+          if (!identity.capabilities.includes('supervisor:write')) return toolError('insufficient_scope');
+          if (batch) return toolError('upload_batch_unsupported');
+          return upload ? transferUpload(upload, identity, io()) : toolError('invalid_arguments');
+        });
         const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         await server.connect(transport);
+        if (attachments) {
+          const sdkMessage = transport.onmessage;
+          // The SDK still validates/routes the original JSON-RPC envelope and
+          // assembles batch responses. Reject upload entries before per-tool
+          // schema validation, including malformed/oversized batch arguments.
+          transport.onmessage = (message, extra) => {
+            if (isUpload(message) && 'id' in message && (typeof message.id === 'string' || typeof message.id === 'number')) {
+              const rejected = !identity.capabilities.includes('supervisor:write') ? toolError('insufficient_scope')
+                : batch ? toolError('upload_batch_unsupported') : uploadError;
+              if (rejected) {
+                void transport.send({ jsonrpc: '2.0', id: message.id, result: rejected }).catch(error => transport.onerror?.(error));
+                return;
+              }
+            }
+            sdkMessage?.(message, extra);
+          };
+        }
         try {
           let parsedBody: unknown;
           const accept = request.headers.get('accept');
@@ -68,6 +110,18 @@ export function createWorker(testKey?: JWTVerifyGetKey): ExportedHandler<Env> {
               const body = await readRequestBody(request.clone());
               if (!body.tooLarge) parsedBody = JSON.parse(body.text);
             } catch { /* Let the SDK produce its existing error from the original request. */ }
+          }
+          // Slice 3a owns parsing and the SDK cap above. Classify only its
+          // successfully parsed value; never consume or rewrite the envelope.
+          batch = Array.isArray(parsedBody);
+          if (attachments && isUpload(parsedBody)) {
+            if (identity.capabilities.includes('supervisor:write')) {
+              const checked = await validateUpload(parsedBody.params.arguments);
+              if ('error' in checked) {
+                if (checked.status === 413) return Response.json({ jsonrpc: '2.0', id: parsedBody.id ?? null, result: toolError(checked.error) }, { status: 413, headers });
+                uploadError = toolError(checked.error);
+              } else upload = checked.value;
+            }
           }
           const response = parsedBody === undefined
             ? await transport.handleRequest(request)

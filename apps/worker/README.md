@@ -11,7 +11,7 @@ see [setup](../../docs/setup.md) and [the MCP contract](../../docs/mcp-contract.
 
 ## Attachment lifecycle authority (issue #31, slice 2)
 
-Attachments remain unreachable through HTTP and MCP. The existing
+Attachments are disabled by default. The existing
 `SupervisorStore` singleton applies the `attachments-v1` SQL migration in one
 synchronous transaction, adding `files`, `task_files`, `file_operations`,
 `pending_uploads` and `schema_migrations`. Existing record and relationship
@@ -81,14 +81,93 @@ fenced rejection and rollback), and (c)/(d) (grace, shared links, retention,
 uncertainty and serialized link/claim barriers). They also exercise every new-table
 insert path, reserve/publish SQL rollback, active-lease ownership, controlled-clock
 takeover/restart/concurrency with fixed grace, and stale-fence cleanup safety before
-and after commit. They do not prove content survival or real downloads. Slice 3 must integrate MCP/R2 validation, PUT and
-three-outcome reconciliation, lost-response injection and authenticated
-HTTP download/hash assertions, plus the section-4 transport regressions. Slice 4
-must implement actual deletion, retry/late-write reconciliation, failed-delete
-and crash recovery, and the integrated section-8 content invariants. No R2
-binding, executor, routes or tools are added here. Generation replacement is not
-implemented in slice 2: slice 3 decides replacement when verification proves the
-old key unusable, and slice 4 collects the abandoned old key after its fixed grace.
-The current reservation replay/takeover is therefore not complete recovery.
-Listing, dashboard/preview safety, OAuth/live limits, deployment and coherent
-restore remain later gates.
+and after commit. Slice 3 adds local content-transfer evidence below; slice 4
+must implement deletion retries, late-write reconciliation and alarm recovery.
+
+## Local attachment transfer (issue #31, slice 3)
+
+The Worker accepts optional `ATTACHMENTS: R2Bucket` and
+`ATTACHMENTS_ENABLED: "true"` bindings. Any other flag value (including absence)
+leaves the existing tools and routes unchanged. The Miniflare runtime supplies a
+private local `ATTACHMENTS` bucket; enable with the explicit extra binding in
+`test/runtime.mjs`, or use `bun run dev --attachments` for local development.
+There are no infrastructure, deployed bucket, Access application or stage changes.
+A hostname must have both MCP and dashboard audiences configured, with no overlap;
+attachments fail closed on split-host or overlapping configurations. Existing
+ordinary routes keep their current authentication behavior.
+
+Only `upload_file` is exposed in this slice. Its strict input schema extends the
+metadata-only reservation schema with `dataBase64`; output has a structured receipt
+and the same JSON in text content. The Worker checks write capability, canonical
+base64, declared/decoded size (1 B–2 MiB), SHA-256 and metadata before reserving.
+Unknown properties, URL inputs, unsafe names, noncanonical encoding and empty
+content return typed `invalid_arguments`; size/hash mismatches return
+`content_mismatch`. Authorized single uploads over 2 MiB return HTTP 413 before
+tool dispatch. Other validation errors are HTTP 200 tool errors. An upload in a
+batch returns `upload_batch_unsupported`, including malformed/oversized upload
+arguments; ordinary entries, IDs, notifications and SDK batch assembly are
+preserved. No decoded bytes or base64 enter a DO call, SQLite, snapshots or audit.
+
+The already-reviewed parse-once path is unchanged: SDK **1.32.2**, eligible only
+for POST, Accept containing both `application/json` and `text/event-stream`, and
+SDK `isJsonContentType(Content-Type)`. It reuses SDK `readRequestBody` with its
+existing 4,194,304-byte default, successful `JSON.parse` once and the same
+`parsedBody`. Other methods/headers, failed reads and failed parses go to the SDK
+with the original unread request body. There is no new global cap, Content-Length
+gate, streaming classifier or envelope rewrite. Verified against local installed
+SDK sources `server/webStandardStreamableHttp.js`, `server/requestBody.js` and
+`shared/mediaType.js`; the eleven existing transport/cap tests remain unchanged.
+The upload-only dispatch guard uses the transport's public `onmessage`/`send`
+callbacks after SDK envelope validation so authorization, batch and typed upload
+validation errors precede SDK per-tool argument validation. All other messages
+are forwarded to the SDK callback unchanged.
+
+Transfer order is committed reservation -> checksum PUT -> fenced publish.
+R2 PUT uses `sha256` and `onlyIf: { etagDoesNotMatch: '*' }`; an existing object
+cannot be overwritten, even by a late old holder. An expired-lease takeover HEADs
+the original reserved key. Matching size and stored SHA-256 reuse it without PUT;
+absence permits a conditional PUT to the same key. A conditional PUT that loses
+the race also verifies the winner by HEAD. A missing checksum or mismatching
+object returns retryable `upload_pending` with original operation/file IDs,
+retaining the object and row without publishing, overwriting or deleting.
+
+Committed publish returns the original receipt. A missing/unknown publish answer
+is reconciled only by actor/operation/generation-bound `statusByObjectKey`:
+committed returns the original receipt, while unlinked/absent/unknown retains
+content and inventory and returns `upload_pending`. Lease ownership grants no
+cleanup authority. Only a typed `delete_reserved` result matching object key,
+generation **and fence** permits immediate deletion. A failed deletion retains
+the rejected row for the future executor. Retrying a committed operation never
+PUTs, deletes, relinks or adds audit/version changes. PUT uncertainty is separate:
+retain its durable reservation and retry the same idempotency key after lease
+expiry (`lease_held.retryAfter` is milliseconds).
+
+`GET /api/tasks/:taskId/files/:fileId/download` independently requires dashboard
+Access admission, read capability, a current task link and a ready committed file.
+It streams the R2 body, verifies stored size/SHA-256 metadata, and fails safely
+when content is missing or inconsistent. Responses always use
+`application/octet-stream`, attachment disposition with encoded filename,
+`nosniff`, private/no-store caching, no-referrer, restrictive sandbox CSP and
+`X-Content-SHA256` matching upload verification. No active content is served inline.
+A write-only caller can upload/replay without a readback; it cannot download.
+
+`attachment-transfer.test.mjs` runs the real Worker `/mcp` with synthetic signed
+Access assertions, real DO SQLite and real private R2. A separate test-only entry
+wraps actual calls with deterministic pre/post PUT and publish faults and overrides
+the DO clock; no sleeps, outbound provider requests or production fault bindings.
+Tests cover exact size boundaries, canonical encoding, batches, authorization,
+disabled/split-host fail-closed behavior, byte/hash downloads, both lost-answer
+paths, absent/mismatching takeover objects, conditional-write races, confirmed
+rejection/failed delete, unresolved reconciliation, single audit/version and
+metadata-only RPC. Existing lifecycle/record/transport tests remain in the gates.
+
+### Deferred
+
+- Generation replacement on a mismatching existing object: retain its original
+  key and pending inventory; decision remains slice 3b/4. No replacement implemented.
+- Alarm GC/deletion executor, backoff/late-write and crash recovery: slice 4.
+- Dashboard attachment projection, listing/preview UI and safe rendering: slice 5.
+  Existing link/unlink authority remains internal metadata-only RPC.
+- Own OAuth CLI/registration/token lifecycle: slice 1; not implemented here.
+- Isolated live Access/OAuth, deployed resource limits and release qualification:
+  slice 6. Local success does not enable production attachments.

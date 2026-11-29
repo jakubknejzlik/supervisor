@@ -536,6 +536,18 @@
     {
       "from": "apps/worker/test/attachments.test.mjs",
       "to": "apps/worker/test/attachments.test.mjs"
+    },
+    {
+      "from": "apps/worker/src/attachments.ts",
+      "to": "apps/worker/src/attachments.ts"
+    },
+    {
+      "from": "apps/worker/test/attachment-entry.ts",
+      "to": "apps/worker/test/attachment-entry.ts"
+    },
+    {
+      "from": "apps/worker/test/attachment-transfer.test.mjs",
+      "to": "apps/worker/test/attachment-transfer.test.mjs"
     }
   ]
 }

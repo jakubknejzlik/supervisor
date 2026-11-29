@@ -16,6 +16,7 @@
   "include": [
     "apps/worker/src/**/*.ts",
     "apps/worker/test/entry.ts",
+    "apps/worker/test/attachment-entry.ts",
     "packages/core/src/**/*.ts"
   ]
 }
