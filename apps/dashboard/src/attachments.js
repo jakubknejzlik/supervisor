@@ -1,11 +1,11 @@
 // One controller per detail dialog. Epochs cover task lifetime AND list resets.
-export function attachmentSection({ t, el, status }) {
+export function attachmentSection({ t, el, status, publicBase = '/' }) {
   let taskId = null, openSeq = 0, listGen = 0, nextCursor = null, loading = false;
   let root = null, rows = new Map(), notice = null;
   const requests = new Set();
   const tag = () => ({ taskId, openSeq, listGen });
   const current = x => x.taskId === taskId && x.openSeq === openSeq && x.listGen === listGen;
-  const url = id => '/api/tasks/' + encodeURIComponent(taskId) + '/files' + (id ? '/' + encodeURIComponent(id) : '');
+  const url = id => publicBase + 'api/tasks/' + encodeURIComponent(taskId) + '/files' + (id ? '/' + encodeURIComponent(id) : '');
   function resetPreviewContent(row) {
     row.preview.replaceChildren();
     for (const name of row.preview.getAttributeNames()) if (name.startsWith('data-attachment-')) row.preview.removeAttribute(name);

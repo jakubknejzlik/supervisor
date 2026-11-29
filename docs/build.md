@@ -16,7 +16,10 @@ three upstream diagnostics each: two `normalizeCompatibility` argument errors
 Worker migrations, Managed OAuth DCR callback options and alternate URL control
 all typecheck with 6.24.0. Downgrading the provider does not fix those diagnostics.
 
-`scripts/prepare-sst.ts` first generates the local SDK using `sst install`.
+`scripts/prepare-sst.ts` first generates the local SDK using `sst install` with
+a temporary metadata-only config in the repository root. It removes that config
+afterward, including on failure. This permits cold installation before the real
+graph can import SST naming sources; no deployment graph or cloud state is run.
 It then applies two narrow, checksum-verified local source corrections listed in
 `scripts/sst-compatibility.json`: use the provider's actual optional compatibility
 property types; treat absent StaticSite bindings as an empty list. Both old/new
@@ -27,9 +30,9 @@ no shared package-cache file is changed. No provider or SST version floats.
 SDK sources. Third-party declaration files (.d.ts) are not checked (`skipLibCheck`).
 `infra/compatibility.ts` compiles the required API surface
 against the actual SST/provider declarations. This is local compatibility evidence,
-not a deployment/resource-graph proof. The root `run` refuses provisioning in this
-slice. SST's [Worker API](https://sst.dev/docs/component/cloudflare/worker/) and
-[configuration API](https://sst.dev/docs/reference/config/) describe the eventual
+not a deployment/resource-graph proof. Separate graph tests and the local SST
+protection fixture cover those behaviors. SST's [Worker API](https://sst.dev/docs/component/cloudflare/worker/) and
+[configuration API](https://sst.dev/docs/reference/config/) describe the
 boundary; the installed exact versions are the local typecheck authority.
 
 ## Typecheck scope

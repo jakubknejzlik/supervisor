@@ -253,3 +253,45 @@ These remaining steps are not run by local gates:
 Anonymous Access routing and discovery were observed as recorded in A. Signed-in
 cookie behavior, real connector compatibility, real cross-audience assertion
 rejection and provider update/migration behavior remain pending.
+
+## Mounting behind a relay
+
+Set the Worker's `BASE_PATHS` JSON binding by exact public hostname, independently
+of `ACCESS_AUDS`. For example (reserved values only):
+
+```text
+BASE_PATHS = { "relay.example.invalid": "/supervisor" }
+ACCESS_AUDS = {
+  "relay.example.invalid": { "dashboard": ["relay-dashboard-audience"] },
+  "supervisor.example.invalid": {
+    "dashboard": ["dashboard-audience"],
+    "mcp": ["mcp-audience"]
+  }
+}
+```
+
+Work Relay forwards the original request through its service binding unchanged:
+method, path including `/supervisor/`, query, body and all headers including
+`Cf-Access-Jwt-Assertion`. It adds no headers. Only Supervisor strips the prefix,
+exactly once, before exact route matching. No request header selects the mount.
+Work Relay owns the 308 redirect from `/supervisor` to `/supervisor/`.
+
+On a configured host only `<prefix>/` and paths below it are accepted. Unprefixed
+paths, `/supervisorX`, repeated `/supervisor/supervisor/...` and
+`/supervisor/mcp*` return 404. Prefixes use slash-separated letters, digits, `_`
+or `-`; a trailing slash is normalized. Invalid configuration fails closed with
+500. A missing hostname entry (or empty value) keeps the existing root behavior
+and HTML unchanged, even when another hostname has a prefix configured.
+
+Supervisor injects one `<meta name="supervisor-base" content="/supervisor/">`.
+The client resolves assets, data, release checks, same-origin WebSockets, record
+links and attachment URLs under that public base. Omitting the `mcp` audience
+also disables `/mcp` on a root-mounted dashboard-only host. Service-token
+assertions (`common_name`) remain forbidden (403) on authenticated routes.
+With `ATTACHMENTS_ENABLED=true`, the prefixed dashboard-only host can read
+attachments using its dashboard audience. The root-mounted upload/MCP host keeps
+the existing requirement for disjoint dashboard and MCP audiences.
+`waitingOnYou` uses the verified issuer + subject or normalized email.
+
+These bindings document a separately configured relay integration; the local
+synthetic tests make no Access, DNS or deployment changes.

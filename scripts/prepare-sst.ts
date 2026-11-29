@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import patches from './sst-compatibility.json';
@@ -13,8 +13,16 @@ export function applyCompatibilityPatch(source: string, patch: typeof patches[nu
 }
 export function prepareSst() {
   if (!existsSync('.sst/platform/config.d.ts')) {
-    const result = spawnSync('bunx', ['--no-install', 'sst', 'install'], { stdio: 'inherit', env: { ...process.env, SUPERVISOR_SDK_INSTALL: '1' } });
-    if (result.status !== 0) throw new Error('Local SST SDK installation failed');
+    // The real graph imports SST's naming source. On a cold checkout that SDK
+    // does not exist yet, and SST bundles run() even during install. Bootstrap
+    // from metadata only, in the project root so the SDK lands in root .sst/.
+    // Explicit stage also works in credential-free export homes without USER.
+    const installer = `.sst-install-${process.pid}.config.ts`;
+    writeFileSync(installer, `export default $config({ app() { return { name: 'supervisor', home: 'cloudflare', providers: { cloudflare: { version: '6.24.0' } } }; }, run() { return {}; } });\n`, { flag: 'wx' });
+    try {
+      const result = spawnSync('bunx', ['--no-install', 'sst', 'install', '--stage', 'sdk', '--config', installer], { stdio: 'inherit', env: { ...process.env, SST_TELEMETRY_DISABLED: '1' } });
+      if (result.status !== 0) throw new Error('Local SST SDK installation failed');
+    } finally { rmSync(installer, { force: true }); }
   }
   const platform = JSON.parse(readFileSync('.sst/platform/package.json', 'utf8'));
   if (platform.dependencies['@pulumi/cloudflare'] !== '6.24.0') throw new Error('Unexpected SST platform provider pin');
@@ -27,3 +35,5 @@ export function prepareSst() {
   }
   console.log('SST 4.17.1 / Cloudflare 6.24.0: verified local compatibility patches');
 }
+
+if (import.meta.main) prepareSst();
