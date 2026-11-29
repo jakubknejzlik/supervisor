@@ -11,7 +11,7 @@ import { dashboardData } from './dashboard';
 import assets from './generated/assets';
 import { build } from './build';
 import { releaseNotice, type UpdateEnv } from './releases';
-import { attachmentsAvailable, downloadAttachment, isUpload, validateUpload, transferUpload, toolError, uploadSchema, uploadOutputSchema, type AttachmentEnv, type AttachmentIO, type ValidatedUpload } from './attachments';
+import { attachmentLinkCall, attachmentLinkSchemas, registerAttachmentLinks, attachmentsAvailable, downloadAttachment, isUpload, validateUpload, transferUpload, toolError, uploadSchema, uploadOutputSchema, type AttachmentEnv, type AttachmentIO, type ValidatedUpload } from './attachments';
 export { SupervisorStore };
 export type Env = AuthEnv & StoreEnv & UpdateEnv & AttachmentEnv & { STORE: DurableObjectNamespace<SupervisorStore>; DISPLAY_TIMEZONE?: string };
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow' };
@@ -81,6 +81,7 @@ export function createWorker(testKey?: JWTVerifyGetKey, attachmentIO?: (io: Atta
           if (batch) return toolError('upload_batch_unsupported');
           return upload ? transferUpload(upload, identity, io()) : toolError('invalid_arguments');
         });
+        if (attachments) registerAttachmentLinks(server, store, identity);
         const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         await server.connect(transport);
         if (attachments) {
@@ -89,6 +90,16 @@ export function createWorker(testKey?: JWTVerifyGetKey, attachmentIO?: (io: Atta
           // assembles batch responses. Reject upload entries before per-tool
           // schema validation, including malformed/oversized batch arguments.
           transport.onmessage = (message, extra) => {
+            const link = attachmentLinkCall(message);
+            if (link && (typeof link.id === 'string' || typeof link.id === 'number')) {
+              const capability = link.name === 'list_task_files' ? 'supervisor:read' : 'supervisor:write';
+              const error = !identity.capabilities.includes(capability) ? 'insufficient_scope'
+                : !attachmentLinkSchemas[link.name].safeParse(link.args).success ? 'invalid_arguments' : undefined;
+              if (error) {
+                void transport.send({ jsonrpc: '2.0', id: link.id, result: toolError(error) }).catch(error => transport.onerror?.(error));
+                return;
+              }
+            }
             if (isUpload(message) && 'id' in message && (typeof message.id === 'string' || typeof message.id === 'number')) {
               const rejected = !identity.capabilities.includes('supervisor:write') ? toolError('insufficient_scope')
                 : batch ? toolError('upload_batch_unsupported') : uploadError;

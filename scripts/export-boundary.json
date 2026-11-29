@@ -548,6 +548,10 @@
     {
       "from": "apps/worker/test/attachment-transfer.test.mjs",
       "to": "apps/worker/test/attachment-transfer.test.mjs"
+    },
+    {
+      "from": "apps/worker/test/attachment-links.test.mjs",
+      "to": "apps/worker/test/attachment-links.test.mjs"
     }
   ]
 }

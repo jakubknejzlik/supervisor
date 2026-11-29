@@ -28,6 +28,14 @@ export const uploadArguments = z.object({
   contentType: z.string().min(1).max(127).regex(/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/),
   size: z.number().int().min(1).max(2_097_152), sha256: z.string().regex(/^[a-f0-9]{64}$/), idempotencyKey: operationKey,
 }).strict();
+export const attachArguments = z.object({
+  fileId: z.string().uuid(), taskIds: z.array(attachmentId).min(1).max(100).refine(ids => new Set(ids).size === ids.length),
+  idempotencyKey: operationKey,
+}).strict();
+export const unlinkArguments = z.object({ fileId: z.string().uuid(), taskId: attachmentId, idempotencyKey: operationKey }).strict();
+export const listFilesArguments = z.object({
+  taskId: attachmentId, limit: z.number().int().min(1).max(100).default(100), cursor: z.string().min(1).max(512).optional(),
+}).strict();
 const reservationSchema = z.object({
   operationId: z.string().uuid(), fileId: z.string().uuid(), generation: z.number().int().positive(),
   objectKey: z.string(), fence: z.number().int().positive(), expiresAt: z.number(), leaseExpiresAt: z.number(),
@@ -153,9 +161,9 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       BEGIN SELECT RAISE(ABORT,'invalid lease takeover'); END;`);
     sql.exec("INSERT INTO schema_migrations (id,applied_at) VALUES ('attachments-v1', ?)", new Date().toISOString());
   }
-  private attachmentActor(identity: Identity) {
+  private attachmentActor(identity: Identity, capability: 'supervisor:read' | 'supervisor:write' = 'supervisor:write') {
     if (!identity || typeof identity.issuer !== 'string' || !identity.issuer.trim() || typeof identity.sub !== 'string' || !identity.sub.trim()) rejectAttachment('invalid_arguments');
-    if (!Array.isArray(identity.capabilities) || !identity.capabilities.includes('supervisor:write')) rejectAttachment('insufficient_scope');
+    if (!Array.isArray(identity.capabilities) || !identity.capabilities.includes(capability)) rejectAttachment('insufficient_scope');
   }
   private attachmentOperation(identity: Identity, operation: string, key: string, fingerprint: string) {
     const op = this.ctx.storage.sql.exec<OperationRow>('SELECT * FROM file_operations WHERE actor_issuer=? AND actor_subject=? AND operation=? AND idempotency_key=?', identity.issuer, identity.sub, operation, key).toArray()[0];
@@ -317,6 +325,47 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       return { outcome: 'ready' as const, file: fileView(file), objectKey: file.object_key };
     } catch (error) { return attachmentFailure(error); }
   }
+  private attachmentCursorKey?: Promise<CryptoKey>;
+  private cursorKey() {
+    return this.attachmentCursorKey ??= this.ctx.blockConcurrencyWhile(async () => {
+      let secret = await this.ctx.storage.get<Uint8Array>('attachment-cursor-key');
+      if (!secret) {
+        secret = crypto.getRandomValues(new Uint8Array(32));
+        await this.ctx.storage.put('attachment-cursor-key', secret);
+      }
+      return crypto.subtle.importKey('raw', secret, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+    });
+  }
+  async listTaskFiles(raw: { taskId: string; limit?: number; cursor?: string }, identity: Identity) {
+    try {
+      this.attachmentActor(identity, 'supervisor:read');
+      const args = listFilesArguments.parse(raw), key = await this.cursorKey();
+      let after = '';
+      if (args.cursor) {
+        // The MAC binds the keyset position to this task and DO, surviving restarts.
+        const match = /^([0-9a-f-]{36})\.([0-9a-f]{64})$/.exec(args.cursor);
+        if (!match || !z.string().uuid().safeParse(match[1]).success) return attachmentFailure(new AttachmentRejection('invalid_arguments'));
+        after = match[1];
+        const signature = Uint8Array.from(match[2].match(/../g)!, byte => parseInt(byte, 16));
+        if (!await crypto.subtle.verify('HMAC', key, signature, new TextEncoder().encode(JSON.stringify([args.taskId, after])))) rejectAttachment('invalid_arguments');
+      }
+      const page = this.ctx.storage.transactionSync(() => {
+        if (!this.row(args.taskId)) rejectAttachment('record_not_found');
+        const rows = this.ctx.storage.sql.exec<FileRow>(`SELECT f.* FROM files f
+          JOIN task_files l ON l.file_id=f.id WHERE l.task_id=? AND f.state='ready' AND f.id>?
+          AND EXISTS (SELECT 1 FROM file_operations o WHERE o.file_id=f.id AND o.operation='upload_file' AND o.status='committed')
+          ORDER BY f.id LIMIT ?`, args.taskId, after, args.limit + 1).toArray();
+        return { files: rows.slice(0, args.limit).map(fileView), more: rows.length > args.limit, version: this.state().version };
+      });
+      let nextCursor: string | null = null;
+      if (page.more) {
+        const last = page.files.at(-1)!.id;
+        const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(JSON.stringify([args.taskId, last])));
+        nextCursor = last + '.' + Array.from(new Uint8Array(mac), byte => byte.toString(16).padStart(2, '0')).join('');
+      }
+      return { outcome: 'listed' as const, files: page.files, nextCursor, version: page.version };
+    } catch (error) { return attachmentFailure(error); }
+  }
   async linkFile(raw: { fileId: string; taskIds: string[]; idempotencyKey: string }, identity: Identity) {
     return this.mutateFileLinks('link_file', raw, identity);
   }
@@ -327,35 +376,33 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
     try {
       const result = this.ctx.storage.transactionSync(() => {
         this.attachmentActor(identity);
-        const base = { fileId: z.string().uuid(), idempotencyKey: operationKey };
-        const args = operation === 'link_file'
-          ? z.object({ ...base, taskIds: z.array(attachmentId).min(1).max(100).refine(ids => new Set(ids).size === ids.length) }).strict().parse(raw)
-          : z.object({ ...base, taskId: attachmentId }).strict().parse(raw);
+        const args = operation === 'link_file' ? attachArguments.parse(raw) : unlinkArguments.parse(raw);
         const taskIds = 'taskIds' in args ? [...args.taskIds].sort() : [args.taskId];
         const fingerprint = canonical({ ...args, ...('taskIds' in args ? { taskIds } : {}) });
         const old = this.attachmentOperation(identity, operation, args.idempotencyKey, fingerprint);
-        if (old?.status === 'committed') return { outcome: 'committed' as const, receipt: JSON.parse(old.receipt!) as FileReceipt, replay: true, changed: false };
+        if (old?.status === 'committed') return { outcome: 'committed' as const, receipt: JSON.parse(old.receipt!) as FileReceipt, replay: true, changed: false, changedTaskIds: [] as string[] };
         const file = this.attachmentFile(args.fileId);
         if (!file) rejectAttachment('file_not_found');
         if (file.state === 'deleting' || file.state === 'deleted') rejectAttachment('file_deleting');
         const tasks = taskIds.map(id => this.row(id) ?? rejectAttachment('record_not_found'));
-        const at = new Date().toISOString(), operationId = crypto.randomUUID();
-        let changes = 0;
+        const at = new Date(this.attachmentNow()).toISOString(), operationId = crypto.randomUUID();
+        const changedTaskIds: string[] = [];
         for (const task of tasks) {
           const changed = operation === 'link_file'
             ? this.ctx.storage.sql.exec('INSERT OR IGNORE INTO task_files (task_id,file_id,actor_issuer,actor_subject,created_at) VALUES (?,?,?,?,?)', task.id, file.id, identity.issuer, identity.sub, at).rowsWritten
             : this.ctx.storage.sql.exec('DELETE FROM task_files WHERE task_id=? AND file_id=?', task.id, file.id).rowsWritten;
-          if (changed) { changes++; this.attachmentAudit(operation === 'link_file' ? 'linkFile' : 'unlinkFile', file.id, task, identity, at); }
+          if (changed > 0) { changedTaskIds.push(task.id); this.attachmentAudit(operation === 'link_file' ? 'linkFile' : 'unlinkFile', file.id, task, identity, at); }
         }
-        if (changes) {
+        const changed = changedTaskIds.length > 0;
+        if (changed) {
           const linked = this.fileTaskIds(file.id).length > 0;
           this.ctx.storage.sql.exec('UPDATE files SET state=?,retention_deadline=?,updated_at=? WHERE id=?', linked ? 'ready' : 'tombstoned', linked ? null : this.attachmentNow() + FILE_RETENTION_MS, at, file.id);
         }
-        const receipt: FileReceipt = { file: fileView(this.attachmentFile(file.id)!), taskIds: this.fileTaskIds(file.id), version: changes ? this.bump() : this.state().version, operationId, ...(operation === 'unlink_file' ? { removed: changes > 0 } : {}) };
+        const receipt: FileReceipt = { file: fileView(this.attachmentFile(file.id)!), taskIds: this.fileTaskIds(file.id), version: changed ? this.bump() : this.state().version, operationId, ...(operation === 'unlink_file' ? { removed: changed } : {}) };
         this.ctx.storage.sql.exec("INSERT INTO file_operations (id,file_id,generation,actor_issuer,actor_subject,operation,idempotency_key,fingerprint,status,receipt,created_at) VALUES (?,?,?,?,?,?,?,?,'committed',?,?)", operationId, file.id, file.generation, identity.issuer, identity.sub, operation, args.idempotencyKey, fingerprint, JSON.stringify(receipt), at);
-        return { outcome: 'committed' as const, receipt, replay: false, changed: changes > 0 };
+        return { outcome: 'committed' as const, receipt, replay: false, changed, changedTaskIds };
       });
-      await this.afterAttachment(result.changed ? result.receipt.version : undefined, result.receipt.taskIds);
+      await this.afterAttachment(result.changedTaskIds.length > 0 ? result.receipt.version : undefined, result.changedTaskIds);
       return { outcome: result.outcome, receipt: result.receipt, replay: result.replay };
     } catch (error) { return attachmentFailure(error); }
   }

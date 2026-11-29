@@ -60,10 +60,12 @@ Internal, metadata-only RPC methods:
   for this slice and never drive scheduling. The step reports claim/write counts
   and the scheduled `nextAlarmAt` for internal diagnostics.
 
-Publication/link/unlink never modify any record row. A changed transaction bumps
-only the store version once, with one attachment audit entry per changed task
-link, using its unchanged revision and a note containing only operation/file ID.
-Replays and no-op links/unlinks add no audit/version; alarms add neither.
+Publication/link/unlink never modify any record row. Publication bumps the store
+version once and writes one attachment audit entry. Link/unlink write one audit
+entry for each task whose association actually changes and bump the store version
+exactly once if any task changes. Each audit uses that task's unchanged revision
+and a note containing only operation/file ID. No-ops, replays and alarms add no
+audit/version. First-time no-ops still commit idempotent receipts.
 Notification failures after commit cannot change a successful receipt into a
 rejection. Every reserve/publish rejection carries `objectDisposition`:
 `retain` for ownership/transient errors, grace expiry, already-rejected requests,
@@ -96,7 +98,7 @@ A hostname must have both MCP and dashboard audiences configured, with no overla
 attachments fail closed on split-host or overlapping configurations. Existing
 ordinary routes keep their current authentication behavior.
 
-Only `upload_file` is exposed in this slice. Its strict input schema extends the
+`upload_file` exposes content transfer. Its strict input schema extends the
 metadata-only reservation schema with `dataBase64`; output has a structured receipt
 and the same JSON in text content. The Worker checks write capability, canonical
 base64, declared/decoded size (1 B–2 MiB), SHA-256 and metadata before reserving.
@@ -117,10 +119,11 @@ with the original unread request body. There is no new global cap, Content-Lengt
 gate, streaming classifier or envelope rewrite. Verified against local installed
 SDK sources `server/webStandardStreamableHttp.js`, `server/requestBody.js` and
 `shared/mediaType.js`; the eleven existing transport/cap tests remain unchanged.
-The upload-only dispatch guard uses the transport's public `onmessage`/`send`
+The upload dispatch guard uses the transport's public `onmessage`/`send`
 callbacks after SDK envelope validation so authorization, batch and typed upload
-validation errors precede SDK per-tool argument validation. All other messages
-are forwarded to the SDK callback unchanged.
+validation errors precede SDK per-tool argument validation. Slice 3b also checks
+link/list scopes and strict arguments at this dispatch boundary to return typed
+errors; other messages are forwarded to the SDK callback unchanged.
 
 Transfer order is committed reservation -> checksum PUT -> fenced publish.
 R2 PUT uses `sha256` and `onlyIf: { etagDoesNotMatch: '*' }`; an existing object
@@ -161,13 +164,68 @@ paths, absent/mismatching takeover objects, conditional-write races, confirmed
 rejection/failed delete, unresolved reconciliation, single audit/version and
 metadata-only RPC. Existing lifecycle/record/transport tests remain in the gates.
 
+### Public attachment links (slice 3b)
+
+All four attachment tools are registered only when the existing flag and audience
+checks above pass. Disabled tools are unknown tools, and the ordinary tool list,
+schemas and routes remain unchanged. Successful link/list results include text
+containing JSON and identical `structuredContent`; tool errors contain text JSON
+`{error}` with `isError:true` (HTTP 200).
+
+Strict input schemas reject unknown properties. File IDs and idempotency keys
+must be UUIDs. Task IDs are existing record IDs, strings of 1–200 characters.
+
+| Tool | Input | Result | Capability |
+| --- | --- | --- | --- |
+| `attach_file` | `{fileId, taskIds, idempotencyKey}`; 1–100 distinct task IDs | `{file, taskIds, version}`; all current links, sorted by task ID | `supervisor:write` |
+| `unlink_file` | `{fileId, taskId, idempotencyKey}` | `{fileId, taskId, removed, version}` | `supervisor:write` |
+| `list_task_files` | `{taskId, limit?, cursor?}`; integer limit 1–100, default 100; nonempty opaque cursor up to 512 characters | `{files, nextCursor, version}` | `supervisor:read` |
+
+Identity admission is the same synthetic-testable Access authentication path as
+`upload_file`; store methods also validate issuer/subject and capability.
+Attach/unlink reuse the existing DO link authority and perform no R2 reads,
+writes or deletion. Attach adds missing associations atomically after checking
+all tasks. An unclaimed `tombstoned` file can be attached: the transaction restores
+`ready` and cancels retention. `deleting` and `deleted` files return `file_deleting`.
+Unlink removes only the specified association. `removed:false` means that link
+was already absent. The last unlink atomically marks the file `tombstoned` with
+30-day retention, leaving the R2 object present. Downloads immediately require a
+remaining link through the requested task; another task's valid link still works.
+
+Each attach/unlink operation writes one audit entry per changed task and bumps
+the store version exactly once if any task changes. No-op associations write no
+audit and leave the version unchanged, while still committing a receipt. Receipts
+are scoped to actor issuer/subject, operation and idempotency key. The same key and canonical
+arguments return the original outcome even after later unlink/tombstone changes,
+without further mutation or audit. Attach treats task IDs as a sorted set for
+fingerprinting. Conflicting reuse returns `idempotency_conflict` with no mutation.
+
+List returns only ready, currently linked files with committed upload authority,
+in stable ascending file-ID order. A page and its version are read atomically;
+`nextCursor:null` means no further files. Cursors use a persisted DO-local HMAC
+key and bind their position to the task. Tampering or using a cursor for another
+task returns `invalid_arguments`. Pagination reads current links at each request;
+it does not freeze a snapshot across concurrent mutations.
+
+Errors: all three tools can return `invalid_arguments`, `insufficient_scope` and
+`record_not_found`; attach/unlink also return `file_not_found`, `file_deleting`
+and `idempotency_conflict`. Validation, authorization and rejected mutations
+leave links, records, version and audit unchanged.
+
+`attachment-links.test.mjs` exercises the public real Worker `/mcp` with synthetic
+Access assertions, real DO SQLite/R2 and an injected clock, without sleeps or
+provider requests. It covers the exact ordinary tools list when disabled, strict
+schemas, scope checks, per-changed-task audits, one version bump per change operation,
+no-op receipts without audit/version changes, replay/conflict, no R2 transfer on
+link changes, per-link download revocation, tombstone retention/relink, deletion
+claims, stable pagination and cursor tampering.
+
 ### Deferred
 
 - Generation replacement on a mismatching existing object: retain its original
-  key and pending inventory; decision remains slice 3b/4. No replacement implemented.
+  key and pending inventory; deferred to slice 4. No replacement implemented.
 - Alarm GC/deletion executor, backoff/late-write and crash recovery: slice 4.
 - Dashboard attachment projection, listing/preview UI and safe rendering: slice 5.
-  Existing link/unlink authority remains internal metadata-only RPC.
 - Own OAuth CLI/registration/token lifecycle: slice 1; not implemented here.
 - Isolated live Access/OAuth, deployed resource limits and release qualification:
   slice 6. Local success does not enable production attachments.

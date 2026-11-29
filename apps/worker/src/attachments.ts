@@ -1,6 +1,7 @@
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { Identity } from '@supervisor/core/schema';
-import { uploadArguments, type SupervisorStore, type UploadArguments, type UploadReservation } from './store';
+import { attachArguments, unlinkArguments, listFilesArguments, uploadArguments, type SupervisorStore, type UploadArguments, type UploadReservation } from './store';
 
 export type AttachmentEnv = { ATTACHMENTS_ENABLED?: string; ATTACHMENTS?: R2Bucket };
 export type AttachmentStore = Pick<SupervisorStore, 'reserveUpload' | 'publishUpload' | 'statusByObjectKey' | 'downloadFile'>;
@@ -17,9 +18,50 @@ export const uploadOutputSchema = z.object({
 export const toolError = (error: string, extra: Record<string, unknown> = {}) => ({
   isError: true as const, content: [{ type: 'text' as const, text: JSON.stringify({ error, ...extra }) }],
 });
-const success = (receipt: z.infer<typeof uploadOutputSchema>) => ({
+const success = (receipt: Record<string, unknown>) => ({
   structuredContent: receipt, content: [{ type: 'text' as const, text: JSON.stringify(receipt) }],
 });
+export const attachmentLinkSchemas = { attach_file: attachArguments, unlink_file: unlinkArguments, list_task_files: listFilesArguments };
+export function attachmentLinkCall(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const call = value as { method?: unknown; params?: { name?: unknown; arguments?: unknown }; id?: unknown };
+  const name = call.params?.name;
+  if (call.method === 'tools/call' && typeof name === 'string' && Object.hasOwn(attachmentLinkSchemas, name)) {
+    return { name: name as keyof typeof attachmentLinkSchemas, args: call.params?.arguments, id: call.id };
+  }
+}
+export function registerAttachmentLinks(server: McpServer, store: Pick<SupervisorStore, 'linkFile' | 'unlinkFile' | 'listTaskFiles'>, identity: Identity) {
+  const annotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+  server.registerTool('attach_file', {
+    description: 'Link an existing private file to tasks; requires supervisor:write.',
+    inputSchema: attachArguments, outputSchema: uploadOutputSchema.omit({ operationId: true }), annotations,
+  }, async args => {
+    const result = await store.linkFile(args, identity);
+    if (result.outcome !== 'committed') return toolError(result.error);
+    const { file, taskIds, version } = result.receipt;
+    return success({ file, taskIds, version });
+  });
+  server.registerTool('unlink_file', {
+    description: 'Remove one task/file association; requires supervisor:write.',
+    inputSchema: unlinkArguments,
+    outputSchema: z.object({ fileId: z.string(), taskId: z.string(), removed: z.boolean(), version: z.number() }), annotations,
+  }, async args => {
+    const result = await store.unlinkFile(args, identity);
+    if (result.outcome !== 'committed') return toolError(result.error);
+    return success({ fileId: args.fileId, taskId: args.taskId, removed: result.receipt.removed!, version: result.receipt.version });
+  });
+  server.registerTool('list_task_files', {
+    description: 'List ready files currently linked to a task; requires supervisor:read.',
+    inputSchema: listFilesArguments,
+    outputSchema: z.object({ files: z.array(uploadOutputSchema.shape.file), nextCursor: z.string().nullable(), version: z.number() }),
+    annotations: { ...annotations, readOnlyHint: true },
+  }, async args => {
+    const result = await store.listTaskFiles(args, identity);
+    if (result.outcome !== 'listed') return toolError(result.error);
+    const { files, nextCursor, version } = result;
+    return success({ files, nextCursor, version });
+  });
+}
 export function isUpload(value: unknown): value is { params: { arguments?: unknown }; id?: unknown } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const call = value as { method?: unknown; params?: { name?: unknown } };
