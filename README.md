@@ -22,6 +22,7 @@ bun run clean:proof          # isolated credential-free bundle-clone proof
 `bun run dev -- --smoke` checks startup and exits. Development listens only on
 loopback, watches UI/runtime/core source and preserves its local SQLite data in
 `.local/dev`. Source changes rebuild locally; refresh the browser afterwards.
+`SUPERVISOR_DEV_PORT` sets the dev port (integer 0–65535; default 8787, 0 selects a free port); `--smoke` always uses 0.
 
 The build reads only UI source, embeds five assets in the Worker and writes
 `dist/worker.mjs`. It never reads a register, inventories, records, Git or local
