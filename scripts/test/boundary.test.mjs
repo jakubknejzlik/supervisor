@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { afterAll, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, copyFileSync, symlinkSync, existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
+import { transpile } from 'typescript';
 import { boundary, inspectText, loadPolicy, scanBoundary, validateBoundary } from '../boundary-lib.mjs';
 
 const scratchParent = resolve(process.env.TMPDIR ?? '.local/tmp'); mkdirSync(scratchParent, { recursive: true });
@@ -28,6 +29,28 @@ function commit(repo, message) {
   git(repo, 'add', '--all'); git(repo, '-c', 'commit.gpgsign=false', 'commit', '-qm', message);
 }
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+// Execute the CLI's actual environment block without running an export.
+const exportSource = readFileSync('scripts/clean-export.ts', 'utf8');
+const exportEnvSource = exportSource.slice(exportSource.indexOf('const env:'), exportSource.indexOf('const gitExport ='));
+const exportEnv = new Function('process', 'join', 'isAbsolute', 'target', 'sandboxHome', 'temp',
+  transpile(exportEnvSource) + '\nreturn env;');
+it.each([undefined, '/shared/browser cache', 'relative/cache', '0', ''])(
+  'clean export handles explicit browser cache %s and preserves HOME isolation', browserPath => {
+    const caller = { HOME: '/caller/home', XDG_CONFIG_HOME: '/caller/config', BUN_INSTALL_CACHE_DIR: '/shared/bun' };
+    if (browserPath !== undefined) caller.PLAYWRIGHT_BROWSERS_PATH = browserPath;
+    const create = () => exportEnv({ env: caller }, join, isAbsolute, '/export', '/export/home', '/export/tmp');
+    if (browserPath !== undefined && !isAbsolute(browserPath)) {
+      expect(create).toThrow('PLAYWRIGHT_BROWSERS_PATH must be an absolute path');
+      return;
+    }
+    const result = create();
+    expect(result).toMatchObject({ HOME: '/export/home', TMPDIR: '/export/tmp', XDG_CONFIG_HOME: '/export/config',
+      BUN_INSTALL_CACHE_DIR: '/shared/bun' });
+    if (browserPath === undefined) expect(result).not.toHaveProperty('PLAYWRIGHT_BROWSERS_PATH');
+    else expect(result.PLAYWRIGHT_BROWSERS_PATH).toBe(browserPath);
+  },
+);
 
 it('fails closed on missing/incomplete policy, missing scanner and shallow history', () => {
   expect(() => loadPolicy()).toThrow('Protected policy required');

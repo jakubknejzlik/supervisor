@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { boundary, git, scanBoundary, validateBoundary } from './boundary-lib.mjs';
 
 const args = process.argv.slice(2);
@@ -37,6 +37,11 @@ const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, TMPDIR: temp, HOME: san
   GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z' };
 // Preserve the supplied shared cache exactly, including in the credential-free clone.
 if (process.env.BUN_INSTALL_CACHE_DIR) env.BUN_INSTALL_CACHE_DIR = process.env.BUN_INSTALL_CACHE_DIR;
+// Share only explicitly configured browser binaries; HOME and profiles stay isolated.
+if (process.env.PLAYWRIGHT_BROWSERS_PATH !== undefined) {
+  if (!isAbsolute(process.env.PLAYWRIGHT_BROWSERS_PATH)) throw new Error('PLAYWRIGHT_BROWSERS_PATH must be an absolute path');
+  env.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH;
+}
 const gitExport = (command: string[]) => execFileSync('git', ['-C', repo, ...command], { env, encoding: 'utf8' }).trim();
 const files: { from: string; to: string; blob: string; mode: string }[] = [];
 for (const { from, to } of manifest.files) {
@@ -82,7 +87,9 @@ if (!flags.has('--skip-proof')) {
   const commands = [['bun', 'install', '--frozen-lockfile'], ['bun', 'run', 'dev', '--', '--smoke'],
     ['bun', 'run', 'dev', '--', '--smoke', '--sample'], ['bun', 'run', 'test'],
     ['bun', 'run', 'typecheck'], ['bun', 'run', 'build'], ['bun', 'run', 'bundle:check'],
-    ['bunx', '--no-install', 'playwright', 'install', 'chromium', 'webkit'], ['bun', 'run', 'test:e2e']];
+    // A shared cache can contain revisions still needed by other callers.
+    ['bunx', '--no-install', 'playwright', 'install', ...(env.PLAYWRIGHT_BROWSERS_PATH ? ['--no-remove'] : []),
+      'chromium', 'webkit'], ['bun', 'run', 'test:e2e']];
   for (const [command, ...parameters] of commands) {
     const result = spawnSync(command, parameters, { cwd: clone, env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
     const output = (result.stdout ?? '') + (result.stderr ?? '');
