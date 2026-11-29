@@ -6,6 +6,8 @@ import { SupervisorStore as ProductionStore } from '../src/store';
 // Test-only clock injection. Production RPC has no clock override.
 export class SupervisorStore extends ProductionStore {
   private testNow?: number;
+  closeDashboardSockets() { for (const socket of this.ctx.getWebSockets()) socket.close(1011, 'Synthetic server reconnect'); }
+  async broadcastTestResync(ids: string[]) { return this['broadcast']((await this.dashboard()).version, ids); }
   setAttachmentNow(now: number) { this.testNow = now; }
   protected override attachmentNow(): number { return this.testNow ?? (Number((this.env as { TEST_ATTACHMENT_NOW?: string }).TEST_ATTACHMENT_NOW || 0) || super.attachmentNow()); }
 }

@@ -9,7 +9,7 @@ export async function fixture() {
     jwks: { keys: [jwk] },
     async token(overrides = {}, key = privateKey, kid = 'test-key') {
       const now = Math.floor(Date.now() / 1000);
-      return new SignJWT({ iss: issuer, aud: audience, sub: 'test-subject', email: actor, iat: now, exp: now + 600, ...overrides })
+      return new SignJWT({ iss: issuer, aud: process.env.SUPERVISOR_TEST_ATTACHMENTS === 'true' ? [audience + '-d', audience + '-m'] : audience, sub: 'test-subject', email: actor, iat: now, exp: now + 600, ...overrides })
         .setProtectedHeader({ alg: 'RS256', kid }).sign(key);
     },
   };

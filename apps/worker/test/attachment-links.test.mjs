@@ -178,7 +178,11 @@ it('preserves the exact ordinary tools list with the flag disabled and rejects a
   await start(false);
   const disabled = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
   expect(disabled.result.tools.map(t => t.name)).toEqual(ordinaryNames);
-  expect(disabled.result.tools).toEqual(enabled.result.tools.filter(t => ![...names, 'upload_file'].includes(t.name)));
+  const ordinary = enabled.result.tools.filter(t => ![...names, 'upload_file'].includes(t.name));
+  const patch = ordinary.find(t => t.name === 'upsert_record').inputSchema.properties.patch.properties;
+  expect(patch.attachmentCount).toEqual({ not: {} });
+  delete patch.attachmentCount; // Reservation belongs only to the enabled feature.
+  expect(disabled.result.tools).toEqual(ordinary);
   for (const name of names) {
     const response = await rpc(envelope(name, {}));
     expect(response.result.isError).toBe(true);

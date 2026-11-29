@@ -4,9 +4,11 @@
   "license": "Apache-2.0",
   "type": "module",
   "dependencies": {
-    "@supervisor/core": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@supervisor/core": "workspace:*",
+    "htmlparser2": "12.0.0",
     "jose": "6.1.3",
+    "postal-mime": "4.2.1",
     "zod": "3.25.76"
   }
 }

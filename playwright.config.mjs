@@ -5,6 +5,7 @@ export default defineConfig({
   use: { headless: true, trace: 'retain-on-failure' },
   projects: [
     { name: 'desktop', use: { viewport: { width: 1280, height: 720 } } },
+    { name: 'webkit-mobile', use: { ...devices['iPhone 13'] } },
     { name: 'mobile', use: { ...devices['iPhone 13'], defaultBrowserType: 'chromium' } },
   ],
 });

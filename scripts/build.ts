@@ -13,6 +13,7 @@ export async function buildAssets() {
   const files: Record<string, [string, string]> = {
     'index.html': ['apps/dashboard/index.html', 'text/html; charset=utf-8'],
     'style.css': ['apps/dashboard/src/style.css', 'text/css; charset=utf-8'],
+    'chevron.svg': ['apps/dashboard/public/chevron.svg', 'image/svg+xml'],
     'favicon.svg': ['apps/dashboard/public/favicon.svg', 'image/svg+xml'],
     'favicon-review.svg': ['apps/dashboard/public/favicon-review.svg', 'image/svg+xml'],
   };

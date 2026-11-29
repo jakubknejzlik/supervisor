@@ -740,6 +740,7 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
     const { id, expectedRev } = args as { id: string; expectedRev: number };
     if (tool === 'upsert_record') {
       const patch = (args as { patch: object }).patch;
+      if (this.env.ATTACHMENTS_ENABLED === 'true' && Object.hasOwn(patch, 'attachmentCount')) throw new StoreError('invalid_arguments');
       if (Object.hasOwn(patch, 'checkedAt') || Object.hasOwn(patch, 'lastCheck')) throw new StoreError('checkedAt_requires_check_tool');
     }
     // Synchronous SQLite transaction: revision test, record and audit commit together.
@@ -775,8 +776,11 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
     // This snapshot is one synchronous read, not the paginated MCP list default.
     const version = this.state().version;
     const records = this.ctx.storage.sql.exec<Row>('SELECT * FROM records ORDER BY id').toArray()
-      .map(row => ({ ...decode(row), relationships: [] as RelationshipView[] }));
+      .map(row => ({ ...decode(row), attachmentCount: 0, relationships: [] as RelationshipView[] }));
     const byId = new Map(records.map(record => [record.id, record]));
+    for (const row of this.ctx.storage.sql.exec<{ task_id: string; count: number }>("SELECT l.task_id,count(*) AS count FROM task_files l JOIN files f ON f.id=l.file_id WHERE f.state='ready' GROUP BY l.task_id")) {
+      const record = byId.get(row.task_id); if (record) record.attachmentCount = row.count;
+    }
     // One ordered edge read; appending both perspectives preserves per-task order.
     for (const edge of this.ctx.storage.sql.exec<Edge>('SELECT kind, from_id, to_id FROM task_relationships ORDER BY kind, from_id, to_id')) {
       const from = byId.get(edge.from_id), to = byId.get(edge.to_id);

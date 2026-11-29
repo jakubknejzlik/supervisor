@@ -1,5 +1,20 @@
 import en from "./en";
 const cs = {
+  "attachments": "Přílohy",
+  "loadMore": "Načíst další",
+  "preview": "Náhled",
+  "hidePreview": "Skrýt náhled",
+  "download": "Stáhnout",
+  "previewUnavailable": "Náhled není k dispozici",
+  "noLongerAvailable": "Již není k dispozici",
+  "truncated": "Náhled je zkrácen",
+  "emailFrom": "Od",
+  "emailTo": "Komu",
+  "emailCc": "Kopie",
+  "emailDate": "Datum",
+  "emailSubject": "Předmět",
+  "noAttachments": "Žádné přílohy",
+
   "releaseAvailable": "Je dostupný Supervisor v{latest} (nainstalováno v{installed})",
   "releaseNotes": "Poznámky k vydání",
   "howToUpdate": "Jak aktualizovat",

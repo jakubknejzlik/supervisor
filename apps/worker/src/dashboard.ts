@@ -7,10 +7,10 @@ import { build } from './build';
 import { normalizeLinks } from '@supervisor/core/links';
 export { normalizeLinks } from '@supervisor/core/links';
 
-export function dashboardData(snapshot: { version: number; records: (RecordValue & { relationships?: RelationshipView[] })[] }, viewer?: Identity, locale: Locale = 'en', timezone = 'UTC') {
+export function dashboardData(snapshot: { version: number; records: (RecordValue & { relationships?: RelationshipView[]; attachmentCount?: number })[] }, viewer?: Identity, locale: Locale = 'en', timezone = 'UTC', attachments = false) {
   const { records, version } = snapshot;
   return {
-    schemaVersion: 1, version, build, title: translate(locale, 'appTitle'), locale, timezone,
+    schemaVersion: 1, version, build, ...(attachments ? { attachmentsEnabled: true } : {}), title: translate(locale, 'appTitle'), locale, timezone,
     generatedAt: new Date().toISOString(), sourceRevision: `do:${version}`,
     repository: null, sourceCoverage: [],
     records: records.map(r => {
@@ -33,6 +33,7 @@ export function dashboardData(snapshot: { version: number; records: (RecordValue
         // Always overwrite any stored/client-supplied projection.
         waitingOnYou: waitingOnYou(r.data, viewer),
         relationships: r.relationships ?? [],
+        ...(attachments ? { attachmentCount: r.attachmentCount ?? 0 } : {}),
       };
     }),
   };

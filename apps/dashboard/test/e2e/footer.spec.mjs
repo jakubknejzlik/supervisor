@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, newContext, screenshot } from './proof.mjs';
 import { readFileSync } from 'node:fs';
 import { fixture } from '../../../worker/test/fixture.mjs';
 import { runtime } from '../../../worker/test/runtime.mjs';
@@ -18,7 +18,7 @@ for (const locale of ['en', 'cs']) for (const populated of [false, true]) {
     });
     const headers = { 'Cf-Access-Jwt-Assertion': assertion };
     const client = new Client({ name: 'footer-test', version: '1' });
-    const context = await browser.newContext({ ...test.info().project.use, extraHTTPHeaders: headers });
+    const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: headers });
     try {
       const base = String(await mf.ready);
       await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', base), { requestInit: { headers } }));
@@ -57,7 +57,7 @@ for (const locale of ['en', 'cs']) for (const populated of [false, true]) {
         expect(linkBox.y).toBeGreaterThanOrEqual(noticeBox.y + noticeBox.height + 8);
       };
       await assertFooter();
-      await page.screenshot({ path: test.info().outputPath(`footer-${locale}-${populated ? 'data' : 'empty'}.png`), fullPage: true });
+      await screenshot(page, { path: test.info().outputPath(`footer-${locale}-${populated ? 'data' : 'empty'}.png`), fullPage: true });
       await page.evaluate(() => { window.__footerDocument = 'same-document'; });
       const pushed = socket.waitForEvent('framereceived', { predicate: ({ payload }) => {
         const event = JSON.parse(String(payload));
@@ -78,9 +78,9 @@ for (const locale of ['en', 'cs']) for (const populated of [false, true]) {
 }
 
 for (const locale of ['en', 'cs']) {
-  test(`${locale}: sign out switches language without reload and supports keyboard and pointer activation`, async ({ browser }) => {
+  test(`${locale}: sign out switches language without reload and supports keyboard and pointer activation`, async ({ browser, browserName }) => {
     const mf = await runtime(keys.jwks);
-    const context = await browser.newContext({ ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion } });
+    const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion } });
     try {
       const base = String(await mf.ready);
       await context.addInitScript(locale => localStorage.setItem('supervisor.locale', locale), locale);
@@ -99,10 +99,11 @@ for (const locale of ['en', 'cs']) {
       await expect(signOut).toHaveText(label(locale));
       expect(navigations).toBe(1);
       await signOut.scrollIntoViewIfNeeded();
-      await page.screenshot({ path: test.info().outputPath(`sign-out-${locale}.png`) });
+      await screenshot(page, { path: test.info().outputPath(`sign-out-${locale}.png`) });
 
+      // Safari link tabbing: Alt+Tab, verified on clean 0cb00f2; Chromium keeps Tab.
       await page.locator('#reset').focus();
-      for (let tabs = 0; tabs < 10 && !await signOut.evaluate(node => node === document.activeElement); tabs++) await page.keyboard.press('Tab');
+      for (let tabs = 0; tabs < 10 && !await signOut.evaluate(node => node === document.activeElement); tabs++) await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab');
       await expect(signOut).toBeFocused();
       const ring = await signOut.evaluate(node => {
         const css = getComputedStyle(node);
@@ -110,7 +111,7 @@ for (const locale of ['en', 'cs']) {
       });
       expect(ring).toEqual({ visible: true, style: 'solid', width: '3px' });
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-      await page.screenshot({ path: test.info().outputPath(`sign-out-${locale}-focused.png`) });
+      await screenshot(page, { path: test.info().outputPath(`sign-out-${locale}-focused.png`) });
 
       // Prove native navigation only: the local Worker does not emulate Access logout.
       const target = new URL('/cdn-cgi/access/logout', base).href;

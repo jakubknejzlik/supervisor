@@ -320,3 +320,56 @@ alarm starvation and >100-item batches. It uses no real sleeps or provider calls
 - Live Cloudflare qualification, including real R2 late-write behavior and EML/image
   rendering: slice 6. Local success does not enable production attachments.
 - Tombstone expiry: not planned; the late-write boundary above prevents it.
+
+### Dashboard attachment previews (opt in)
+
+`ATTACHMENTS_ENABLED` remains off by default. With disjoint dashboard/MCP
+Access audiences and the bucket binding, the current dashboard lazily lists
+attachments and offers verified PNG/JPEG/WebP or inert email text. Other content
+remains a download. No file bytes or MIME metadata enter the dashboard snapshot;
+only authoritative attachment counts are projected after record data. Count
+patches are rejected in the store without changing existing MCP tool schemas.
+The HTML document CSP is enabled only with this feature. All installations serve
+one current client implementation; there is no frozen compatibility client.
+
+Email dependencies are pinned exactly: **postal-mime 4.2.1 (MIT)** and
+**htmlparser2 12.0.0 (MIT)**, with their transitive licenses retained by their
+packages. The pinned postal-mime source documents limits in
+`node_modules/postal-mime/src/types.ts:148` (depth), `:154` (aggregate headers),
+`:160` (parts), and `:165` (embedded messages). Their enforcement is in
+`src/mime-node.ts:107` (part count), `:123` (depth), and `:750` (header budget).
+These are package-relative paths under `apps/worker/node_modules`.
+
+Before ANY postal-mime call, a raw byte scan rejects inputs over 2 MiB, multipart
+depth over 8 (root depth 0), over 64 parts including the root, over 200 physical
+header lines per part, a header line over 16 KiB, or aggregate headers over 64 KiB.
+Malformed/ambiguous MIME fails closed. Postal-mime receives only bounded headers,
+with its own depth/part/header options also enabled. Embedded message attachments
+are opaque; their content is never parsed. Transfer decoding runs in 1 KiB chunks;
+text accumulation stops at 256 KiB UTF-8. HTML is tokenized incrementally by
+htmlparser2, dropping head/script/style/template and all attributes. Every returned
+field is a plain string or scalar; email content is never rendered as HTML.
+Parser failures return `422 preview_failed`; unsupported images return
+`415 preview_unsupported`. The UI retains the ordinary download link.
+
+`test/s4-baseline.json` is test-only status/header/tools-list evidence captured
+from the exact S4 commit by `node scripts/capture-s4-baseline.mjs`. It contains no
+compiled assets and is never imported into runtime code. Regeneration needs that
+commit available locally; normal tests consume only the JSON snapshot.
+
+Browser tests run with both feature settings. The unchanged full suite runs in
+Chromium desktop/mobile; WebKit mobile runs the unchanged live specs plus the
+new attachment scenarios. `SUPERVISOR_TEST_ATTACHMENTS=true`
+selects the CSP observer wrapper around unchanged existing specs; the test-only
+runtime/identity fixtures then use separate dashboard/MCP audiences. Production
+code never reads this test variable. Tests include real server-initiated reconnect,
+empty-id and over-100-id resyncs, paging and both task-lifetime/list-generation races.
+Screenshots remain local Playwright artifacts. Optional external synthetic QA runs
+with `node scripts/preview-qa.mjs /absolute/read-only/input-directory`, using real
+MCP uploads into local Miniflare and exact byte/SHA download checks.
+
+The browser runner adapts the pinned Playwright WebKit screenshot helper's
+`body {}` invalidation rule to toggling the existing external stylesheet and restores the installed tool
+in `finally`. This avoids the tool itself attempting an inline stylesheet under
+CSP. Application headers are untouched, `bypassCSP` is never used, and every
+`securitypolicyviolation` event still fails the observing tests.

@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, newContext, screenshot } from './proof.mjs';
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createServer } from 'node:http';
@@ -61,7 +61,7 @@ test('legacy names render ID fallbacks in sorted rows and task details', async (
 
 test('two pages: MCP write pushes without reload, preserving filters, open modal and scroll', async ({ browser }) => {
   const project = test.info().project.use;
-  const authContext = await browser.newContext({ ...project, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion } });
+  const authContext = await newContext(browser, { ...project, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion } });
   try {
     const pageA = await authContext.newPage(), pageB = await authContext.newPage();
     const errors = []; pageB.on('pageerror', e => errors.push(e.message));
@@ -94,7 +94,7 @@ test('two pages: MCP write pushes without reload, preserving filters, open modal
     expect(await pageB.evaluate(() => location.search)).toBe(before.query);
     expect(Math.abs(await pageB.evaluate(() => scrollY) - before.scroll)).toBeLessThanOrEqual(2);
     expect(navigations).toBe(1); expect(errors).toEqual([]);
-    await pageB.screenshot({ path: test.info().outputPath("dashboard.png"), fullPage: false });
+    await screenshot(pageB, { path: test.info().outputPath("dashboard.png"), fullPage: false });
   } finally { await authContext.close(); }
 });
 test('static build renders and polls without attempting a websocket', async ({ page }) => {
@@ -196,7 +196,7 @@ test('literal state all has its own option, filtering and exact URL round-trip',
 });
 
 async function withDashboard(browser, run, options = {}) {
-  const context = await browser.newContext({ ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion }, ...options });
+  const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion }, ...options });
   try { const page = await context.newPage(); await page.addInitScript(() => localStorage.setItem('supervisor.locale', 'cs')); await run(page, context); } finally { await context.close(); }
 }
 const directUrl = id => `${new URL(base).origin}/?record=${encodeURIComponent(id)}`;
@@ -260,7 +260,7 @@ test('modal fits viewport, scrolls under reachable close button, traps and retur
     expect(closeBounds.x + closeBounds.width).toBeLessThanOrEqual(viewport.width);
     expect(closeBounds.y + closeBounds.height).toBeLessThanOrEqual(viewport.height);
     expect(await page.evaluate(() => document.scrollingElement.scrollWidth <= innerWidth)).toBe(true);
-    await page.screenshot({ path: test.info().outputPath("record-modal.png") });
+    await screenshot(page, { path: test.info().outputPath("record-modal.png") });
     for (let i = 0; i < 8; i++) {
       await page.keyboard.press('Tab');
       expect(await page.evaluate(() => document.activeElement === document.body || !!document.activeElement.closest('dialog'))).toBe(true);
@@ -451,7 +451,7 @@ test('partial MCP links (production Agent C shapes) render in every agent tab an
   for (const [id, links] of Object.entries(shapes)) await client.callTool({ name: 'upsert_record', arguments: { id, expectedRev: 0, patch: { name: id, agent: 'Agent C', project: 'sample-c', state: 'running', stateLabel: 'Rozpracováno', links } } });
   await client.callTool({ name: 'upsert_record', arguments: { id: 'agent-b:full-links', expectedRev: 0, patch: { name: 'agent-b:full-links', agent: 'Agent B', state: 'running', stateLabel: 'Rozpracováno', links: { slack: [], changes: [], preview: [], issues: [], other: [] } } } });
   const project = test.info().project.use;
-  const context = await browser.newContext({ ...project, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion } });
+  const context = await newContext(browser, { ...project, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion } });
   try {
     const page = await context.newPage();
     const errors = []; page.on('pageerror', e => errors.push(e.message));
@@ -481,7 +481,7 @@ test('two authenticated viewers refetch their own attention after WS invalidatio
     requestedFrom: [{ issuer, sub: 'test-subject' }],
   } } });
   const tokens = [assertion, await keys.token({ sub: 'second-subject', email: 'reader@example.invalid' })];
-  const contexts = await Promise.all(tokens.map(token => browser.newContext({ ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } })));
+  const contexts = await Promise.all(tokens.map(token => newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } })));
   try {
     const pages = await Promise.all(contexts.map(context => context.newPage()));
     for (const page of pages) {
@@ -512,7 +512,7 @@ test('two authenticated viewers refetch their own attention after WS invalidatio
 });
 test('empty store displays only the All actor tab', async ({ browser }) => {
   const empty = await runtime(keys.jwks);
-  const context = await browser.newContext({ ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion } });
+  const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion } });
   try {
     const page = await context.newPage();
     await page.goto(String(await empty.ready));

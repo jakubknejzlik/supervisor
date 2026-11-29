@@ -82,7 +82,7 @@ if (!flags.has('--skip-proof')) {
   const commands = [['bun', 'install', '--frozen-lockfile'], ['bun', 'run', 'dev', '--', '--smoke'],
     ['bun', 'run', 'dev', '--', '--smoke', '--sample'], ['bun', 'run', 'test'],
     ['bun', 'run', 'typecheck'], ['bun', 'run', 'build'], ['bun', 'run', 'bundle:check'],
-    ['bunx', '--no-install', 'playwright', 'install', 'chromium'], ['bun', 'run', 'test:e2e']];
+    ['bunx', '--no-install', 'playwright', 'install', 'chromium', 'webkit'], ['bun', 'run', 'test:e2e']];
   for (const [command, ...parameters] of commands) {
     const result = spawnSync(command, parameters, { cwd: clone, env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
     const output = (result.stdout ?? '') + (result.stderr ?? '');

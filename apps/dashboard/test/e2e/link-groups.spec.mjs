@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, newContext, screenshot } from './proof.mjs';
 import { mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -41,7 +41,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => { await client?.close(); await mf?.dispose(); });
 
 for (const locale of ['en', 'cs']) test(`${locale}: named groups have distinct headings and only explicit next-action evidence`, async ({ browser }) => {
-  const context = await browser.newContext({ ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token, 'Accept-Language': locale } });
+  const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token, 'Accept-Language': locale } });
   try {
     const page = await context.newPage();
     const errors = []; page.on('pageerror', error => errors.push(error.message));
@@ -76,7 +76,7 @@ for (const locale of ['en', 'cs']) test(`${locale}: named groups have distinct h
     const screenshots = join(tmpdir(), 'supervisor-link-groups');
     mkdirSync(screenshots, { recursive: true });
     const prefix = join(screenshots, `${locale}-${test.info().project.name}`);
-    await page.screenshot({ path: `${prefix}-table.png`, fullPage: true });
+    await screenshot(page, { path: `${prefix}-table.png`, fullPage: true });
     // The shortcut list stays on one line even with all legacy groups plus a long custom name.
     expect(await shortcuts.evaluate(node => node.getBoundingClientRect().height)).toBeLessThanOrEqual(26);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -97,8 +97,8 @@ for (const locale of ['en', 'cs']) test(`${locale}: named groups have distinct h
       'Slack: Review discussion', `QA report: ${missing}`, `Approval: ${notRelevant}`, 'Agent state: queued',
     ]);
     await sources.scrollIntoViewIfNeeded();
-    await dialog.screenshot({ path: `${prefix}-detail.png` });
-    await dialog.locator('.modal-next-action').screenshot({ path: `${prefix}-next-action.png` });
+    await screenshot(dialog, { path: `${prefix}-detail.png` });
+    await screenshot(dialog.locator('.modal-next-action'), { path: `${prefix}-next-action.png` });
     await dialog.getByRole('button', { name: locale === 'en' ? 'Close details' : 'Zavřít detail' }).click();
     await noAction.getByRole('button', { name: 'Without next action', exact: true }).click();
     await expect(dialog.locator('.owner-action')).toHaveCount(0);

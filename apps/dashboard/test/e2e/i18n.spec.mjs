@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, newContext, screenshot } from './proof.mjs';
 import { readFileSync } from 'node:fs';
 import { fixture, issuer } from '../../../worker/test/fixture.mjs';
 import { runtime } from '../../../worker/test/runtime.mjs';
@@ -17,7 +17,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await client?.close(); await mf?.dispose(); });
 async function contextFor(browser, header = 'en;q=1,cs;q=0.3', languages = ['en-US']) {
-  const context = await browser.newContext({ ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token, 'Accept-Language': header } });
+  const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token, 'Accept-Language': header } });
   await context.route('**/*', route => route.continue({ headers: { ...route.request().headers(), 'accept-language': header } }));
   await context.addInitScript(languages => Object.defineProperty(navigator, 'languages', { value: languages }), languages);
   return context;
@@ -73,7 +73,7 @@ for (const locale of ['en', 'cs']) test(`${locale}: reload and WS refresh preser
     expect(await page.evaluate(() => document.scrollingElement.scrollWidth <= innerWidth)).toBe(true);
     const bounds = await page.locator('#locale').boundingBox();
     expect(bounds.width).toBeGreaterThanOrEqual(44); expect(bounds.height).toBeGreaterThanOrEqual(44);
-    await page.screenshot({ path: test.info().outputPath(`locale-${locale}.png`), fullPage: true });
+    await screenshot(page, { path: test.info().outputPath(`locale-${locale}.png`), fullPage: true });
   } finally { await context.close(); }
 });
 
@@ -212,7 +212,7 @@ test('native selects render separate 3px keyboard focus rings in both themes', a
 });
 
 test('keyboard select choices persist; System follows live changes at 360px', async ({ browser }) => {
-  const context = await browser.newContext({ viewport: { width: 360, height: 740 }, colorScheme: 'light', extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token, 'Accept-Language': 'en' } });
+  const context = await newContext(browser, { viewport: { width: 360, height: 740 }, colorScheme: 'light', extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token, 'Accept-Language': 'en' } });
   try {
     const page = await context.newPage(); const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.goto(base);
@@ -300,7 +300,7 @@ test('keyboard select choices persist; System follows live changes at 360px', as
 
 test('blocked theme storage stays usable in memory', async ({ browser }) => {
   for (const mode of ['getter', 'write', 'corrupt']) {
-    const context = await browser.newContext({ colorScheme: 'light', extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
+    const context = await newContext(browser, { colorScheme: 'light', extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
     try {
       await context.addInitScript(mode => {
         if (mode === 'getter') Object.defineProperty(window, 'localStorage', { get() { throw new Error('Blocked'); } });
@@ -328,7 +328,7 @@ test('blocked theme storage stays usable in memory', async ({ browser }) => {
 
 
 for (const width of [320, 360, 1280]) test(`native theme target and header geometry at ${width}px`, async ({ browser }) => {
-  const context = await browser.newContext({ viewport: { width, height: 800 }, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
+  const context = await newContext(browser, { viewport: { width, height: 800 }, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
   try {
     const page = await context.newPage();
     await page.goto(base);
@@ -535,6 +535,6 @@ for (const scheme of ['light', 'dark']) test(`filter arrows: ${scheme} spacing, 
     }
     await page.locator('.filters').scrollIntoViewIfNeeded();
     await page.locator('.filters select').last().blur();
-    await page.screenshot({ path: test.info().outputPath(`filters-${test.info().project.name}-${scheme}.png`) });
+    await screenshot(page, { path: test.info().outputPath(`filters-${test.info().project.name}-${scheme}.png`) });
   } finally { await context.close(); }
 });

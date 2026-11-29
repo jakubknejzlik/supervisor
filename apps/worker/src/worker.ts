@@ -5,8 +5,10 @@ import { readRequestBody } from '@modelcontextprotocol/sdk/server/requestBody.js
 import { isJsonContentType } from '@modelcontextprotocol/sdk/shared/mediaType.js';
 import type { JWTVerifyGetKey } from 'jose';
 import { authenticate, AuthError, type AuthEnv } from './auth';
+import { z } from 'zod';
 import { schemas, isWrite, type Tool } from '@supervisor/core/schema';
 import { SupervisorStore, type StoreEnv } from './store';
+import { previewAttachment, previewKind } from './previews';
 import { dashboardData } from './dashboard';
 import assets from './generated/assets';
 import { build } from './build';
@@ -37,16 +39,28 @@ export function createWorker(testKey?: JWTVerifyGetKey, attachmentIO?: (io: Atta
         if (request.method !== 'GET') return new Response(null, { status: 405, headers });
         return Response.json(await releaseNotice(build.version, env, ctx), { headers });
       }
+      const attachments = attachmentsAvailable(request, env);
       if (url.pathname === '/api/data.json') {
         if (!identity.capabilities.includes('supervisor:read')) return Response.json({ error: 'insufficient_scope' }, { status: 403, headers });
         if (request.method !== 'GET') return new Response(null, { status: 405, headers });
-        return Response.json(dashboardData(await store.dashboard(), identity, locale, displayTimezone(env.DISPLAY_TIMEZONE)), { headers });
+        return Response.json(dashboardData(await store.dashboard(), identity, locale, displayTimezone(env.DISPLAY_TIMEZONE), attachments), { headers });
       }
-      const attachments = attachmentsAvailable(request, env);
       const io = () => {
         const bindings = { store, bucket: env.ATTACHMENTS! };
         return attachmentIO ? attachmentIO(bindings) : bindings;
       };
+      const files = /^\/api\/tasks\/([^/]+)\/files$/.exec(url.pathname);
+      const preview = /^\/api\/tasks\/([^/]+)\/files\/([^/]+)\/preview$/.exec(url.pathname);
+      if ((files || preview) && attachments) {
+        if (!identity.capabilities.includes('supervisor:read')) return Response.json({ error: 'insufficient_scope' }, { status: 403, headers });
+        if (request.method !== 'GET') return new Response(null, { status: 405, headers });
+        try {
+          if (preview) return await previewAttachment(decodeURIComponent(preview[1]), decodeURIComponent(preview[2]), identity, io());
+          const result = await store.listTaskFiles({ taskId: decodeURIComponent(files![1]), ...(url.searchParams.has('cursor') ? { cursor: url.searchParams.get('cursor')! } : {}) }, identity);
+          if (result.outcome !== 'listed') return Response.json({ error: result.error }, { status: result.error === 'invalid_arguments' ? 400 : result.error === 'insufficient_scope' ? 403 : 404, headers });
+          return Response.json({ files: result.files.map(f => ({ fileId: f.id, name: f.name, mediaType: f.contentType, size: f.size, sha256: f.sha256, createdAt: f.createdAt, preview: previewKind(f) })), nextCursor: result.nextCursor, version: result.version }, { headers });
+        } catch { return Response.json({ error: 'invalid_arguments' }, { status: 400, headers }); }
+      }
       const download = /^\/api\/tasks\/([^/]+)\/files\/([^/]+)\/download$/.exec(url.pathname);
       if (download && attachments) {
         if (!identity.capabilities.includes('supervisor:read')) return Response.json({ error: 'insufficient_scope' }, { status: 403, headers });
@@ -59,7 +73,9 @@ export function createWorker(testKey?: JWTVerifyGetKey, attachmentIO?: (io: Atta
         for (const name of Object.keys(schemas) as Tool[]) {
           server.registerTool(name, {
             description: `${name}: requires ${isWrite(name) ? 'supervisor:write' : 'supervisor:read'} application capability.${name === 'upsert_record' ? ' Optional patch.dueDate: real calendar date YYYY-MM-DD; null clears it; omission preserves it.' : ''}`,
-            inputSchema: schemas[name],
+            inputSchema: attachments && name === 'upsert_record'
+              ? schemas.upsert_record.extend({ patch: schemas.upsert_record.shape.patch.extend({ attachmentCount: z.never().optional() }) })
+              : schemas[name],
             annotations: { readOnlyHint: !isWrite(name), destructiveHint: false, idempotentHint: !isWrite(name) || name === 'add_task_relationship' || name === 'remove_task_relationship', openWorldHint: false },
           }, async (args: Record<string, unknown>) => {
             try {
@@ -146,7 +162,7 @@ export function createWorker(testKey?: JWTVerifyGetKey, attachmentIO?: (io: Atta
       const asset = assets[url.pathname === '/' ? '/index.html' : url.pathname];
       if (!asset) return new Response(translate(locale, 'notFoundPage'), { status: 404, headers });
       const body = asset.type.startsWith('text/html') ? asset.body.replace('<head>', `<head><meta name="supervisor-locale" content="${locale}">`) : asset.body;
-      return new Response(request.method === 'HEAD' ? null : body, { headers: { ...headers, 'Content-Type': asset.type } });
+      return new Response(request.method === 'HEAD' ? null : body, { headers: { ...headers, 'Content-Type': asset.type, ...(attachments && asset.type.startsWith('text/html') ? { 'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" } : {}) } });
     },
   };
 }

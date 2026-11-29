@@ -1,3 +1,4 @@
+import { attachmentSection } from './attachments';
 import { normalizeLinks, usableLink, validLinkName } from '@supervisor/core/links';
 import { githubNotesUrl, parseStable } from '@supervisor/core/release-shared';
 import { parseDueDate, deadlineStatus } from '@supervisor/core/due-date';
@@ -387,6 +388,7 @@ if (typeof document !== 'undefined') {
   // Filters and the selected DO id share the query; copied links deliberately do not.
   let selectedRecordId = params.has('record') ? params.get('record') : null;
   const dialog = $('record-dialog'), modalContent = $('record-modal-content');
+  const attachments = attachmentSection({ t, el, status: text => { $('modal-link-status').textContent = text; } });
   let returnTrigger = null, returnRecordId = null, renderedRecordId = null;
   function syncRecordUrl(push = false) {
     const url = new URL(location.href);
@@ -442,10 +444,12 @@ if (typeof document !== 'undefined') {
   function openRecord(id, trigger, push = false) {
     // In-modal navigation keeps the row that opened this dialog as its return target.
     if (!dialog.open) { returnTrigger = trigger; returnRecordId = id; }
+    if (data.attachmentsEnabled === true) attachments.open(id);
     selectedRecordId = id;
     syncRecordUrl(push); renderRecordModal();
   }
   function closeRecord() {
+    attachments.close();
     selectedRecordId = null; syncRecordUrl();
     if (dialog.open) dialog.close();
     document.body.classList.remove('record-modal-open');
@@ -456,7 +460,7 @@ if (typeof document !== 'undefined') {
     (trigger || $('records')).focus({ preventScroll: true });
     returnTrigger = null; returnRecordId = null; renderedRecordId = null;
   }
-  function renderRecordModal() {
+  function renderRecordModal(localize = false) {
     if (selectedRecordId === null) return;
     const changedRecord = renderedRecordId !== selectedRecordId;
     const record = records.find(item => item.id === selectedRecordId);
@@ -473,7 +477,7 @@ if (typeof document !== 'undefined') {
     }
     const id = el('code', selectedRecordId, 'record-id'); id.id = 'record-modal-id'; id.setAttribute('aria-label', t('recordId'));
     $('record-modal-meta').replaceChildren(...meta, id);
-    if (changedRecord) {
+    if (changedRecord || localize) {
       $('record-modal-actions').replaceChildren(copyLinkControl(selectedRecordId));
       if (typeof navigator.share === 'function') {
         const share = el('button', t('share'), 'text-button'); share.type = 'button';
@@ -491,11 +495,12 @@ if (typeof document !== 'undefined') {
     const focusedHref = focused?.getAttribute('href');
     if (record) {
       modalContent.replaceChildren(detailContent(record));
-    } else modalContent.replaceChildren(el('p', t('notFound'), 'record-not-found'));
+      if (data.attachmentsEnabled === true) attachments.mount(modalContent.firstChild, selectedRecordId);
+    } else { attachments.close(); modalContent.replaceChildren(el('p', t('notFound'), 'record-not-found')); }
     // Preserve reading position on same-task WS updates; start each different task at the top.
     if (focused) {
       const replacement = focusedHref && [...modalContent.querySelectorAll('a')].find(link => link.getAttribute('href') === focusedHref);
-      (replacement || $('record-modal-close')).focus({ preventScroll: true });
+      (focused instanceof HTMLElement && focused.isConnected ? focused : replacement || $('record-modal-close')).focus({ preventScroll: true });
     }
     modalContent.scrollTop = scroll;
     if (!dialog.open) {
@@ -587,7 +592,7 @@ if (typeof document !== 'undefined') {
   setInterval(checkForUpdate, 60000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); });
   localeChanged = () => {
-    updateSummary(); render(); renderedRecordId = null; renderRecordModal();
+    updateSummary(); render(); renderRecordModal(true);
     $('link-status').textContent = ''; $('modal-link-status').textContent = '';
   };
   updateSummary();
@@ -631,7 +636,11 @@ if (typeof document !== 'undefined') {
       };
       socket.onmessage = event => {
         if (event.data === 'pong') { lastPong = Date.now(); return; }
-        try { if (SupervisorLive.needsRefresh(JSON.parse(event.data), currentVersion)) checkForUpdate(); } catch { /* ignore malformed frames */ }
+        try {
+          const change = JSON.parse(event.data);
+          if (data.attachmentsEnabled === true) attachments.changed(change);
+          if (SupervisorLive.needsRefresh(change, currentVersion)) checkForUpdate();
+        } catch { /* ignore malformed frames */ }
       };
       socket.onclose = reconnect;
       socket.onerror = () => { status(navigator.onLine ? 'reconnecting' : 'offline'); };

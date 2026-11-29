@@ -556,6 +556,50 @@
     {
       "from": "apps/worker/test/attachment-gc.test.mjs",
       "to": "apps/worker/test/attachment-gc.test.mjs"
+    },
+    {
+      "from": "apps/dashboard/public/chevron.svg",
+      "to": "apps/dashboard/public/chevron.svg"
+    },
+    {
+      "from": "apps/dashboard/src/attachments.js",
+      "to": "apps/dashboard/src/attachments.js"
+    },
+    {
+      "from": "apps/dashboard/test/e2e/attachments.spec.mjs",
+      "to": "apps/dashboard/test/e2e/attachments.spec.mjs"
+    },
+    {
+      "from": "apps/worker/src/previews.ts",
+      "to": "apps/worker/src/previews.ts"
+    },
+    {
+      "from": "apps/worker/test/attachment-contract.test.mjs",
+      "to": "apps/worker/test/attachment-contract.test.mjs"
+    },
+    {
+      "from": "apps/worker/test/preview-fixtures.mjs",
+      "to": "apps/worker/test/preview-fixtures.mjs"
+    },
+    {
+      "from": "apps/worker/test/previews.test.mjs",
+      "to": "apps/worker/test/previews.test.mjs"
+    },
+    {
+      "from": "apps/worker/test/s4-baseline.json",
+      "to": "apps/worker/test/s4-baseline.json"
+    },
+    {
+      "from": "scripts/capture-s4-baseline.mjs",
+      "to": "scripts/capture-s4-baseline.mjs"
+    },
+    {
+      "from": "scripts/preview-qa.mjs",
+      "to": "scripts/preview-qa.mjs"
+    },
+    {
+      "from": "apps/dashboard/test/e2e/proof.mjs",
+      "to": "apps/dashboard/test/e2e/proof.mjs"
     }
   ]
 }

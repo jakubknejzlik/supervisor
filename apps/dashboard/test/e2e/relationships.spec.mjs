@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, newContext, screenshot } from './proof.mjs';
 import { fixture } from '../../../worker/test/fixture.mjs';
 import { runtime } from '../../../worker/test/runtime.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -8,7 +8,7 @@ let mf, base, token, client;
 const external = [];
 test.beforeAll(async () => {
   const keys = await fixture(); token = await keys.token();
-  mf = await runtime(keys.jwks, { outboundService: request => {
+  mf = await runtime(keys.jwks, { extraBindings: { TEST_LOCAL_ASSERTION: JSON.stringify({ dashboard: token, mcp: token }) }, outboundService: request => {
     external.push(request.url); return new Response(null, { status: 503 });
   } });
   base = String(await mf.ready);
@@ -22,7 +22,7 @@ async function tool(name, args) {
   return JSON.parse(result.content[0].text);
 }
 
-for (const locale of ['en', 'cs']) test(`${locale}: relationship navigation and live snapshot updates in the open modal`, async ({ browser }) => {
+for (const locale of ['en', 'cs']) test(`${locale}: relationship navigation and live snapshot updates in the open modal`, async ({ browser, browserName }) => {
   const id = suffix => `relationships:${locale}:${suffix}`;
   const labels = locale === 'en'
     ? { title: 'Relationships', empty: 'No relationships recorded.', related: 'Related to', blocks: 'Blocks', blocked: 'Is blocked by', running: 'Running', review: 'Review', verification: 'Verification' }
@@ -39,7 +39,7 @@ for (const locale of ['en', 'cs']) test(`${locale}: relationship navigation and 
     { type: 'relates_to', fromTaskId: id('a'), toTaskId: id('null') },
     { type: 'relates_to', fromTaskId: id('a'), toTaskId: id('number') },
   ];
-  const context = await browser.newContext({ ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token, 'Accept-Language': locale } });
+  const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token, 'Accept-Language': locale } });
   const browserExternal = [], errors = [];
   await context.route('**/*', route => {
     if (new URL(route.request().url()).origin === new URL(base).origin) return route.continue();
@@ -89,7 +89,7 @@ for (const locale of ['en', 'cs']) test(`${locale}: relationship navigation and 
     await panel.scrollIntoViewIfNeeded();
     expect(await content.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await dialog.screenshot({ path: test.info().outputPath(`${locale}-${test.info().project.name}-relationships.png`) });
+    await screenshot(dialog, { path: test.info().outputPath(`${locale}-${test.info().project.name}-relationships.png`) });
 
     // Ordinary navigation reuses the dialog and creates a history entry; Back and Forward work.
     await panel.getByRole('link', { name: 'Outgoing task', exact: true }).click();
@@ -108,7 +108,9 @@ for (const locale of ['en', 'cs']) test(`${locale}: relationship navigation and 
     await expect(panel.getByRole('heading', { level: 4 })).toHaveText([labels.related]);
     await page.goBack(); await title('Source task');
 
-    for (const options of [{ modifiers: ['ControlOrMeta'] }, { button: 'middle' }]) {
+    // iPhone WebKit on 0cb00f2 opens no popup for native middle-click.
+    // Keep ControlOrMeta and every navigation assertion on all browsers.
+    for (const options of (browserName === 'webkit' ? [{ modifiers: ['ControlOrMeta'] }] : [{ modifiers: ['ControlOrMeta'] }, { button: 'middle' }])) {
       const opened = context.waitForEvent('page');
       await link().click(options);
       const other = await opened;
@@ -147,7 +149,7 @@ for (const locale of ['en', 'cs']) test(`${locale}: relationship navigation and 
   } finally { await context.close(); }
 });
 
-test('relationship navigation resets reading position and returns focus to the original filtered row', async ({ browser }) => {
+test('relationship navigation resets reading position and returns focus to the original filtered row', async ({ browser, browserName }) => {
   const a = 'relationships:focus:a', b = 'relationships:focus:b';
   await tool('upsert_record', { id: a, expectedRev: 0, patch: {
     name: 'Focus source', state: 'running', goal: 'Source reading context. '.repeat(300),
@@ -156,7 +158,7 @@ test('relationship navigation resets reading position and returns focus to the o
     name: 'Focus target', state: 'running', goal: 'Target reading context. '.repeat(300),
   } });
   await tool('add_task_relationship', { type: 'relates_to', fromTaskId: a, toTaskId: b });
-  const context = await browser.newContext({ ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
+  const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
   try {
     const page = await context.newPage();
     await page.goto(`${base}?q=${encodeURIComponent('Focus source')}`);

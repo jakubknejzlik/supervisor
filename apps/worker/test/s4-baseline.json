@@ -1,0 +1,825 @@
+{
+  "source": "0cb00f25a06bad67a560ab64afe2f363ba725717",
+  "records": [
+    {
+      "method": "GET",
+      "path": "/",
+      "status": 200,
+      "headers": [
+        [
+          "cache-control",
+          "private, no-store"
+        ],
+        [
+          "content-type",
+          "text/html; charset=utf-8"
+        ],
+        [
+          "mf-content-encoding",
+          "gzip"
+        ],
+        [
+          "referrer-policy",
+          "no-referrer"
+        ],
+        [
+          "transfer-encoding",
+          "chunked"
+        ],
+        [
+          "x-content-type-options",
+          "nosniff"
+        ],
+        [
+          "x-robots-tag",
+          "noindex, nofollow"
+        ]
+      ]
+    },
+    {
+      "method": "HEAD",
+      "path": "/",
+      "status": 200,
+      "headers": [
+        [
+          "cache-control",
+          "private, no-store"
+        ],
+        [
+          "content-type",
+          "text/html; charset=utf-8"
+        ],
+        [
+          "mf-content-encoding",
+          "gzip"
+        ],
+        [
+          "referrer-policy",
+          "no-referrer"
+        ],
+        [
+          "x-content-type-options",
+          "nosniff"
+        ],
+        [
+          "x-robots-tag",
+          "noindex, nofollow"
+        ]
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/index.html",
+      "status": 200,
+      "headers": [
+        [
+          "cache-control",
+          "private, no-store"
+        ],
+        [
+          "content-type",
+          "text/html; charset=utf-8"
+        ],
+        [
+          "mf-content-encoding",
+          "gzip"
+        ],
+        [
+          "referrer-policy",
+          "no-referrer"
+        ],
+        [
+          "transfer-encoding",
+          "chunked"
+        ],
+        [
+          "x-content-type-options",
+          "nosniff"
+        ],
+        [
+          "x-robots-tag",
+          "noindex, nofollow"
+        ]
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/app.js",
+      "status": 200,
+      "headers": [
+        [
+          "cache-control",
+          "private, no-store"
+        ],
+        [
+          "content-type",
+          "text/javascript; charset=utf-8"
+        ],
+        [
+          "mf-content-encoding",
+          "gzip"
+        ],
+        [
+          "referrer-policy",
+          "no-referrer"
+        ],
+        [
+          "transfer-encoding",
+          "chunked"
+        ],
+        [
+          "x-content-type-options",
+          "nosniff"
+        ],
+        [
+          "x-robots-tag",
+          "noindex, nofollow"
+        ]
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/style.css",
+      "status": 200,
+      "headers": [
+        [
+          "cache-control",
+          "private, no-store"
+        ],
+        [
+          "content-type",
+          "text/css; charset=utf-8"
+        ],
+        [
+          "mf-content-encoding",
+          "gzip"
+        ],
+        [
+          "referrer-policy",
+          "no-referrer"
+        ],
+        [
+          "transfer-encoding",
+          "chunked"
+        ],
+        [
+          "x-content-type-options",
+          "nosniff"
+        ],
+        [
+          "x-robots-tag",
+          "noindex, nofollow"
+        ]
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/data.json",
+      "status": 200,
+      "headers": [
+        [
+          "cache-control",
+          "private, no-store"
+        ],
+        [
+          "content-type",
+          "application/json"
+        ],
+        [
+          "mf-content-encoding",
+          "gzip"
+        ],
+        [
+          "referrer-policy",
+          "no-referrer"
+        ],
+        [
+          "transfer-encoding",
+          "chunked"
+        ],
+        [
+          "x-content-type-options",
+          "nosniff"
+        ],
+        [
+          "x-robots-tag",
+          "noindex, nofollow"
+        ]
+      ],
+      "json": {
+        "schemaVersion": 1,
+        "version": 0,
+        "build": {
+          "version": "0.1.0",
+          "commit": "0cb00f2"
+        },
+        "title": "Supervisor Dashboard",
+        "locale": "en",
+        "timezone": "UTC",
+        "generatedAt": "2026-11-29T01:36:39.157Z",
+        "sourceRevision": "do:0",
+        "repository": null,
+        "sourceCoverage": [],
+        "records": []
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/tasks/a/files",
+      "status": 404,
+      "headers": [
+        [
+          "cache-control",
+          "private, no-store"
+        ],
+        [
+          "content-type",
+          "text/plain;charset=UTF-8"
+        ],
+        [
+          "mf-content-encoding",
+          "gzip"
+        ],
+        [
+          "referrer-policy",
+          "no-referrer"
+        ],
+        [
+          "transfer-encoding",
+          "chunked"
+        ],
+        [
+          "x-content-type-options",
+          "nosniff"
+        ],
+        [
+          "x-robots-tag",
+          "noindex, nofollow"
+        ]
+      ],
+      "body": "Not found"
+    },
+    {
+      "method": "GET",
+      "path": "/api/tasks/a/files/f/preview",
+      "status": 404,
+      "headers": [
+        [
+          "cache-control",
+          "private, no-store"
+        ],
+        [
+          "content-type",
+          "text/plain;charset=UTF-8"
+        ],
+        [
+          "mf-content-encoding",
+          "gzip"
+        ],
+        [
+          "referrer-policy",
+          "no-referrer"
+        ],
+        [
+          "transfer-encoding",
+          "chunked"
+        ],
+        [
+          "x-content-type-options",
+          "nosniff"
+        ],
+        [
+          "x-robots-tag",
+          "noindex, nofollow"
+        ]
+      ],
+      "body": "Not found"
+    },
+    {
+      "method": "GET",
+      "path": "/api/tasks/a/files/f/download",
+      "status": 404,
+      "headers": [
+        [
+          "cache-control",
+          "private, no-store"
+        ],
+        [
+          "content-type",
+          "text/plain;charset=UTF-8"
+        ],
+        [
+          "mf-content-encoding",
+          "gzip"
+        ],
+        [
+          "referrer-policy",
+          "no-referrer"
+        ],
+        [
+          "transfer-encoding",
+          "chunked"
+        ],
+        [
+          "x-content-type-options",
+          "nosniff"
+        ],
+        [
+          "x-robots-tag",
+          "noindex, nofollow"
+        ]
+      ],
+      "body": "Not found"
+    },
+    {
+      "method": "GET",
+      "path": "/api/ws",
+      "status": 101,
+      "headers": [
+        [
+          "connection",
+          "Upgrade"
+        ],
+        [
+          "sec-websocket-accept",
+          "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        ],
+        [
+          "upgrade",
+          "websocket"
+        ]
+      ]
+    }
+  ],
+  "tools": {
+    "result": {
+      "tools": [
+        {
+          "name": "list_task_relationships",
+          "description": "list_task_relationships: requires supervisor:read application capability.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "taskId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            },
+            "required": [
+              "taskId"
+            ],
+            "additionalProperties": false,
+            "$schema": "http://json-schema.org/draft-07/schema#"
+          },
+          "annotations": {
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          }
+        },
+        {
+          "name": "add_task_relationship",
+          "description": "add_task_relationship: requires supervisor:write application capability.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "relates_to",
+                  "blocks"
+                ]
+              },
+              "fromTaskId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "toTaskId": {
+                "$ref": "#/properties/fromTaskId"
+              }
+            },
+            "required": [
+              "type",
+              "fromTaskId",
+              "toTaskId"
+            ],
+            "additionalProperties": false,
+            "$schema": "http://json-schema.org/draft-07/schema#"
+          },
+          "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          }
+        },
+        {
+          "name": "remove_task_relationship",
+          "description": "remove_task_relationship: requires supervisor:write application capability.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "relates_to",
+                  "blocks"
+                ]
+              },
+              "fromTaskId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "toTaskId": {
+                "$ref": "#/properties/fromTaskId"
+              }
+            },
+            "required": [
+              "type",
+              "fromTaskId",
+              "toTaskId"
+            ],
+            "additionalProperties": false,
+            "$schema": "http://json-schema.org/draft-07/schema#"
+          },
+          "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          }
+        },
+        {
+          "name": "list_records",
+          "description": "list_records: requires supervisor:read application capability.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "prefix": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "category": {
+                "type": "string",
+                "pattern": "^[^\\u0000-\\u001f\\u007f]*$",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 500
+              }
+            },
+            "additionalProperties": false,
+            "$schema": "http://json-schema.org/draft-07/schema#"
+          },
+          "annotations": {
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          }
+        },
+        {
+          "name": "get_record",
+          "description": "get_record: requires supervisor:read application capability.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false,
+            "$schema": "http://json-schema.org/draft-07/schema#"
+          },
+          "annotations": {
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          }
+        },
+        {
+          "name": "upsert_record",
+          "description": "upsert_record: requires supervisor:write application capability. Optional patch.dueDate: real calendar date YYYY-MM-DD; null clears it; omission preserves it.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "expectedRev": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740990
+              },
+              "patch": {
+                "type": "object",
+                "properties": {
+                  "links": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "label": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200,
+                            "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                          },
+                          "url": {
+                            "type": "string",
+                            "format": "uri"
+                          }
+                        },
+                        "required": [
+                          "label",
+                          "url"
+                        ],
+                        "additionalProperties": {}
+                      }
+                    }
+                  },
+                  "category": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]*$",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "dueDate": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "requestedFrom": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "issuer": {
+                              "type": "string",
+                              "format": "uri"
+                            },
+                            "sub": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "email": {
+                              "type": "string",
+                              "format": "email"
+                            }
+                          },
+                          "required": [
+                            "issuer",
+                            "sub"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "email": {
+                              "$ref": "#/properties/patch/properties/requestedFrom/items/anyOf/0/properties/email"
+                            }
+                          },
+                          "required": [
+                            "email"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "maxItems": 100
+                  },
+                  "waitingOnYou": {
+                    "not": {}
+                  },
+                  "relationships": {
+                    "not": {}
+                  }
+                },
+                "additionalProperties": {}
+              }
+            },
+            "required": [
+              "id",
+              "expectedRev",
+              "patch"
+            ],
+            "additionalProperties": false,
+            "$schema": "http://json-schema.org/draft-07/schema#"
+          },
+          "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          }
+        },
+        {
+          "name": "check_record",
+          "description": "check_record: requires supervisor:write application capability.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "expectedRev": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740990
+              },
+              "result": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "slack",
+                  "github",
+                  "api",
+                  "manual"
+                ]
+              },
+              "sourceRef": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              },
+              "claimedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "evidence": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
+                "maxItems": 50
+              }
+            },
+            "required": [
+              "id",
+              "expectedRev",
+              "result",
+              "source"
+            ],
+            "additionalProperties": false,
+            "$schema": "http://json-schema.org/draft-07/schema#"
+          },
+          "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          }
+        },
+        {
+          "name": "get_audit",
+          "description": "get_audit: requires supervisor:read application capability.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "recordId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 500
+              }
+            },
+            "additionalProperties": false,
+            "$schema": "http://json-schema.org/draft-07/schema#"
+          },
+          "annotations": {
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          }
+        }
+      ]
+    },
+    "jsonrpc": "2.0",
+    "id": 1
+  },
+  "extension": {
+    "id": "baseline:extension",
+    "data": {
+      "name": "Legacy extension",
+      "attachmentCount": 917
+    },
+    "rev": 1,
+    "checkedAt": null,
+    "updatedAt": "2026-11-29T01:36:39.174Z"
+  },
+  "extensionData": {
+    "schemaVersion": 1,
+    "version": 1,
+    "build": {
+      "version": "0.1.0",
+      "commit": "0cb00f2"
+    },
+    "title": "Supervisor Dashboard",
+    "locale": "en",
+    "timezone": "UTC",
+    "generatedAt": "2026-11-29T01:36:39.176Z",
+    "sourceRevision": "do:1",
+    "repository": null,
+    "sourceCoverage": [],
+    "records": [
+      {
+        "recordId": "baseline:extension",
+        "project": "",
+        "agent": "",
+        "kind": "Task",
+        "goal": "",
+        "owner": "",
+        "status": "",
+        "nextStep": "",
+        "waitingOn": "",
+        "sourceAt": null,
+        "evidenceType": "recorded_evidence",
+        "independentFunctionalTest": false,
+        "name": "Legacy extension",
+        "attachmentCount": 917,
+        "id": "baseline:extension",
+        "state": "verification",
+        "links": {},
+        "checkedAt": null,
+        "rev": 1,
+        "updatedAt": "2026-11-29T01:36:39.174Z",
+        "stateLabel": "Verification",
+        "checkLabel": null,
+        "generatedLabels": {
+          "state": "state_verification",
+          "kind": "task"
+        },
+        "waitingOnYou": false,
+        "relationships": []
+      }
+    ]
+  }
+}

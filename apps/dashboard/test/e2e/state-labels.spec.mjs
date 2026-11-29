@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, newContext, screenshot } from './proof.mjs';
 import { fixture, actor } from '../../../worker/test/fixture.mjs';
 import { runtime } from '../../../worker/test/runtime.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -24,7 +24,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => { await client?.close(); await mf?.dispose(); });
 
 for (const locale of ['en', 'cs']) test(`${locale}: lifecycle options, badges, legacy deep links and separate check details`, async ({ browser }) => {
-  const context = await browser.newContext({ ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token, 'Accept-Language': locale } });
+  const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token, 'Accept-Language': locale } });
   try {
     const page = await context.newPage();
     const errors = []; page.on('pageerror', error => errors.push(error.message));
@@ -45,7 +45,7 @@ for (const locale of ['en', 'cs']) test(`${locale}: lifecycle options, badges, l
     expect(await page.locator('#rows tr').evaluateAll(rows => rows.map(row => row.dataset.recordId).sort())).toEqual(['state:legacy', 'state:running-a', 'state:running-b']);
     const row = page.locator('[data-record-id="state:running-a"]');
     await expect(row.locator('.state-running')).toHaveText(running);
-    await page.screenshot({ path: test.info().outputPath(`states-${locale}.png`), fullPage: true });
+    await screenshot(page, { path: test.info().outputPath(`states-${locale}.png`), fullPage: true });
     await row.getByRole('button', { name: 'Sample running-a', exact: true }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.locator('.state-running')).toHaveText(running);
@@ -55,7 +55,7 @@ for (const locale of ['en', 'cs']) test(`${locale}: lifecycle options, badges, l
     await expect(checked).toContainText(legacy);
     await expect(dialog.locator('img')).toHaveCount(0);
     expect(await page.evaluate(() => window.__unsafeCheck)).toBeUndefined();
-    await page.screenshot({ path: test.info().outputPath(`state-detail-${locale}.png`), fullPage: true });
+    await screenshot(page, { path: test.info().outputPath(`state-detail-${locale}.png`), fullPage: true });
     await dialog.getByRole('button', { name: locale === 'en' ? 'Close details' : 'Zavřít detail' }).click();
     await page.getByRole('button', { name: 'Sample legacy', exact: true }).click();
     await expect(dialog).toContainText(legacy);
