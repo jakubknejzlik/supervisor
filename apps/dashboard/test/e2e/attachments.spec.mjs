@@ -89,11 +89,21 @@ test('1-to-1 replacement with the same count closes old preview and shows new fi
   await expect(row(page,old)).toHaveCount(0);await expect(row(page,fresh)).toBeVisible();await expect(page.locator('.attachment-preview img')).toHaveCount(0);await expect(page.locator('.attachments')).toContainText('No longer available');
 });
 test('server close during change reconnects with ids:[] and refreshes without reload',async({page})=>{
+  test.setTimeout(60000);
+  const sockets=[],frames=[];
+  page.on('websocket',ws=>{sockets.push(ws);ws.on('framereceived',event=>{try{frames.push({socket:ws,event:JSON.parse(event.payload)});}catch{}});});
   const id=await task(),old=await upload(id,png,'Synthetic before disconnect.png','image/png');await open(page,id);await expect(row(page,old)).toBeVisible();
-  const frames=[];page.on('websocket',ws=>ws.on('framereceived',event=>{try{frames.push(JSON.parse(event.payload));}catch{}}));
+  expect(sockets).toHaveLength(1);
+  const closed=sockets[0].waitForEvent('close',{timeout:45000});
   await page.evaluate(()=>{window.__sameDocument=true;});
   await stub.closeDashboardSockets();await unlink(id,old.id);const fresh=await upload(id,png,'Synthetic after reconnect.png','image/png');
-  await expect(row(page,fresh)).toBeVisible();await expect(row(page,old)).toHaveCount(0);await expect.poll(()=>frames.some(e=>e.type==='changed'&&e.ids.length===0)).toBe(true);
+  const {version}=await tool('list_task_files',{taskId:id});
+  // Native close handshakes can outlast the 5s DOM assertion budget on Linux WebKit.
+  // Wait for the transport and its real resync frame, then require a prompt UI refresh.
+  await closed;
+  await expect.poll(()=>frames.some(({socket,event:e})=>socket!==sockets[0]&&e.type==='changed'&&e.ids.length===0&&e.version>=version),{timeout:10000}).toBe(true);
+  await expect(page.locator('#connection-status')).toHaveText('Live');
+  await expect(row(page,fresh)).toBeVisible();await expect(row(page,old)).toHaveCount(0);
   expect(await page.evaluate(()=>window.__sameDocument)).toBe(true);
 });
 test('over-100-id broadcast ids:[] refreshes open attachment list',async({page})=>{

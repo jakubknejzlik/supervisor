@@ -375,7 +375,7 @@ for (const width of [320, 360, 1280]) test(`native theme target and header geome
   } finally { await context.close(); }
 });
 
-test('locale chevron preserves native hit testing, text space and keyboard input', async ({ browser }) => {
+test('locale chevron preserves native hit testing, text space and keyboard input', async ({ browser, browserName }) => {
   const context = await contextFor(browser);
   try {
     const page = await context.newPage();
@@ -414,11 +414,13 @@ test('locale chevron preserves native hit testing, text space and keyboard input
           document.querySelector('#locale').addEventListener('pointerdown', event => window.__localeClicks.push({ target: event.target.id, trusted: event.isTrusted }), { once: true });
         });
         await page.mouse.click(geometry.language.x + geometry.language.width / 2, geometry.language.y + geometry.language.height / 2);
-        if (await locale.evaluate(() => CSS.supports('selector(:open)'))) {
+        // Native picker state depends on the engine/OS, even when :open parses.
+        if (browserName === 'chromium') {
+          expect(await locale.evaluate(() => CSS.supports('selector(:open)'))).toBe(true);
           await expect.poll(() => locale.evaluate(node => node.matches(':open'))).toBe(true);
         }
         const open = await locale.evaluate(node => ({ supported: CSS.supports('selector(:open)'), open: CSS.supports('selector(:open)') ? node.matches(':open') : null, focused: node === document.activeElement }));
-        if (open.supported) expect(open.open).toBe(true);
+        if (browserName === 'chromium') expect(open.open).toBe(true);
         expect(open.focused).toBe(true);
         await locale.selectOption(choice === 'en' ? 'cs' : 'en');
         await page.keyboard.press('Escape');
@@ -438,7 +440,7 @@ test('locale chevron preserves native hit testing, text space and keyboard input
   } finally { await context.close(); }
 });
 
-for (const scheme of ['light', 'dark']) test(`filter arrows: ${scheme} spacing, clipping and native input`, async ({ browser }) => {
+for (const scheme of ['light', 'dark']) test(`filter arrows: ${scheme} spacing, clipping and native input`, async ({ browser, browserName }) => {
   const context = await contextFor(browser);
   try {
     const page = await context.newPage();
@@ -471,9 +473,11 @@ for (const scheme of ['light', 'dark']) test(`filter arrows: ${scheme} spacing, 
         expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.id, { x, y })).toBe(id);
         await page.mouse.click(x, y);
         await expect(select).toBeFocused();
-        // Chromium exposes native picker state, including in the mobile project.
-        expect(await select.evaluate(() => CSS.supports('selector(:open)'))).toBe(true);
-        await expect.poll(() => select.evaluate(node => node.matches(':open'))).toBe(true);
+        // Native picker state depends on the engine/OS, even when :open parses.
+        if (browserName === 'chromium') {
+          expect(await select.evaluate(() => CSS.supports('selector(:open)'))).toBe(true);
+          await expect.poll(() => select.evaluate(node => node.matches(':open'))).toBe(true);
+        }
         // OS picker navigation differs; keyboard typeahead is tested separately above.
         await select.selectOption(value);
         await page.keyboard.press('Escape');
