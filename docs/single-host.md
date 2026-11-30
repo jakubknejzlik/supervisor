@@ -176,24 +176,32 @@ class migration, store key and data remain untouched. Retiring the legacy host
 later is a separate deliberate removal after all clients move, not part of this
 creates-only migration.
 
-## Setup, permissions and proposed installer
+## Setup, permissions and installer
 
-See [setup](setup.md) for the full configuration and permission table, including
-Access Organizations Read and Identity Providers Read for proposed preflight.
-The current implementation consumes private config; it does not implement an
-interactive installer or make these preflight calls.
+The implemented [one-command setup](setup.md#one-command-self-hosted-setup)
+checks the toolchain before interactive prompts or API calls, runs read-only
+API preflight before dependency installation or SST commands, and creates private
+project configuration. Follow that guide for inputs, prerequisite checks and plan
+review.
+The SST plan can initialize its R2 state backend; applying the application plan
+requires explicit deployment consent.
 
-The proposed shortest flow asks for one hostname and the human's IdP login email,
-reads the exact active zone, team `auth_domain`, existing IdPs, token permissions,
-host conflicts and SST home, writes private config, shows a diff, then deploys
-only with appropriate authorization. It should fail before writes for a missing
-zone, organization, IdP, conflicting host or permissions outside the intended
-scope. A migration must recognize resources already owned by its own stack.
-An API IdP listing proves existence, never successful login.
+Token verification sends `GET /user/tokens/verify` with
+`Authorization: Bearer <token>` and requires HTTP `200`, `success === true` and
+`result.status === 'active'`. See the
+[deployment token permissions](setup.md#minimal-deployment-token) for the scoped
+grants, including Access Organizations Read and Identity Providers Read.
+Preflight cannot prove every later SST write permission or successful IdP login.
 
-Manual provider steps remain: activate/delegate the zone, enroll Zero Trust and
-choose a plan, configure an IdP, create the narrow deployment token, identify the
-actual IdP login email, log in to the dashboard, and approve client consent.
+See [setup troubleshooting](setup.md#setup-troubleshooting) for secure token
+retries and failures with the phase, command, redacted cause and log location.
+Use the [wildcard DNS diagnostics](setup.md#distinguish-wildcard-dns-from-an-occupied-hostname)
+to distinguish DNS answers from exact records and Worker Custom Domain bindings;
+an absent DNS record alone does not prove availability.
+
+Follow the [manual provider and client steps](setup.md#manual-provider-and-client-steps)
+for zone activation, Zero Trust enrollment, IdP configuration, token creation,
+the actual IdP login email, dashboard login and client consent.
 **Unverified:** Free-plan payment-method requirements and API creation of a new
 organization. An optional broad token-minting bootstrap is only a proposal and
 is not the default; it is unnecessary for this graph.
