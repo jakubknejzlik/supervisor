@@ -130,3 +130,20 @@ it('protects principal state and uses secret_text for the private capability map
   expect(root).toContain("input.stage === 'production' ? 'retain' : 'remove'");
   expect(root).toContain("protect: input.stage === 'production'");
 });
+it('keeps the default Access graph when allowedIdps is omitted', async () => {
+  const input = JSON.parse(readFileSync('examples/deploy.config.example.json', 'utf8'));
+  delete input.allowedIdps;
+  const applications = async input => {
+    const start = captured.constructors.length;
+    const result = supervisor(parseDeploymentConfig(input, config.accountId, config.stage));
+    await value(result.domains.map(domain => domain.urn));
+    return value(captured.constructors.slice(start)
+      .filter(entry => entry.kind === 'ZeroTrustAccessApplication').map(entry => entry.args));
+  };
+  const omitted = await applications(input);
+  const explicit = await applications({ ...input, allowedIdps: ['onetimepin'] });
+  expect(omitted).toHaveLength(2);
+  expect(explicit).toHaveLength(2);
+  for (const app of omitted) expect(app.allowedIdps).toEqual(['onetimepin']);
+  expect(omitted).toEqual(explicit);
+});
