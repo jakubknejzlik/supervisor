@@ -1,6 +1,6 @@
 ---
 name: supervisor
-description: Read and maintain tasks through the Supervisor MCP, and introduce stable releases according to the connected instance's deployed version.
+description: Read and maintain tasks through the Supervisor MCP, handle a selected dashboard record in a focused side chat, and introduce stable releases according to the connected instance's deployed version.
 ---
 
 # Supervisor
@@ -8,6 +8,25 @@ description: Read and maintain tasks through the Supervisor MCP, and introduce s
 Use the connected Supervisor MCP at `/mcp`. Read the
 [MCP contract](../../docs/mcp-contract.md) for field semantics and validation;
 discover the connected server's tool schemas before calling them.
+
+## Selected records and side chats
+
+When given a dashboard record link, a record ID, or a reply about the selected
+record in a focused side chat, read the
+[side-chat workflow](references/sidechat-workflow.md) before acting. It is the
+single detailed procedure for handoff, record reconciliation and host titles.
+General multi-record planning does not activate that procedure.
+
+The release package includes this skill and its reference under
+`skills/supervisor/`; setup copies both into the generated project using the
+export allowlist. On a clean installation, load that project's
+`skills/supervisor/SKILL.md` and follow the relative reference link. To make
+`$supervisor` discoverable, register or install the **whole skill directory**
+through the host's supported skill mechanism. Setup does not register host
+skills or configure an MCP connection. Connect the intended instance separately.
+Automatic agent discovery, communication tools, thread identity, title mutation
+and visible-title inspection depend on the host; packaged files alone do not
+prove those capabilities are available.
 
 ## Work with records
 
