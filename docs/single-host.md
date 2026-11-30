@@ -186,6 +186,9 @@ review.
 The SST plan can initialize its R2 state backend; applying the application plan
 requires explicit deployment consent.
 
+Interactive setup requires a **[Cloudflare user API token](https://developers.cloudflare.com/fundamentals/api/get-started/token-formats/#verify-a-token)**.
+Account-owned API tokens are not verified by the installer and are unsupported
+and unverified for this flow.
 Token verification sends `GET /user/tokens/verify` with
 `Authorization: Bearer <token>` and requires HTTP `200`, `success === true` and
 `result.status === 'active'`. See the
