@@ -43,9 +43,6 @@
       <div><span class="stat-number" id="stat-done">—</span><span data-i18n="statDone"></span></div>
     </section>
     <section class="workspace" aria-label="" data-i18n-aria-label="workspace">
-      <div class="agent-tabs" role="group" aria-label="" data-i18n-aria-label="categoryFilter">
-        <button type="button" data-category="" aria-pressed="true" data-i18n="allCategories"><span></span></button>
-      </div>
       <form class="filters" id="filters" role="search">
         <label class="search-label"><span data-i18n="search"></span><input id="search" type="search" placeholder="" data-i18n-placeholder="searchPlaceholder" autocomplete="off"></label>
         <label><span data-i18n="state"></span><select id="state"><option value="" data-i18n="allStates"></option></select></label>
@@ -53,10 +50,13 @@
         <label class="checkbox-label"><input id="waiting-you" type="checkbox"><span data-i18n="waitingYou"></span></label>
         <label class="checkbox-label"><input id="include-done" type="checkbox"><span data-i18n="includeDone"></span></label>
       </form>
-      <div class="table-heading"><p id="result-count" role="status" aria-live="polite"></p><button type="button" class="text-button" id="reset" data-i18n="reset"></button></div>
+      <div class="agent-tabs" role="group" aria-label="" data-i18n-aria-label="categoryFilter">
+        <button type="button" data-category="" aria-pressed="true" data-i18n="allCategories"><span></span></button>
+      </div>
+      <div class="table-heading"><p id="result-count" role="status" aria-live="polite"></p><button type="button" class="text-button" id="reset" hidden data-i18n="reset"></button></div>
       <div class="table-wrap" id="records" tabindex="-1">
         <table><caption class="sr-only" data-i18n="caption"></caption><thead><tr><th scope="col" data-i18n="taskAgent"></th><th scope="col" data-i18n="state"></th><th scope="col" data-i18n="checked"></th><th scope="col" data-i18n="links"></th><th scope="col"><span class="sr-only" data-i18n="copy"></span></th></tr></thead><tbody id="rows"></tbody></table>
-        <div id="empty" class="empty" hidden><h2 data-i18n="emptyTitle"></h2><p data-i18n="emptyHelp"></p></div>
+        <div id="empty" class="empty" hidden><h2 data-i18n="emptyTitle"></h2><p id="empty-help" data-i18n="emptyHelp"></p><button type="button" class="text-button" id="show-completed" hidden data-i18n="includeDone"></button></div>
       </div>
     </section>
     <footer><p data-i18n="footerChecked"></p><p data-i18n="footerEvidence"></p><span id="build-version"></span><p id="release-notice" hidden></p><p><a href="/cdn-cgi/access/logout" data-i18n="signOut"></a></p></footer>

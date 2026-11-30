@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { SupervisorLive as policy, SupervisorTheme as theme, compareRecords, recordStateLabel, recordCheckDetails } from '../src/app.js';
+import { SupervisorLive as policy, SupervisorTheme as theme, compareRecords, recordStateLabel, recordCheckDetails, matchesRecordFilters } from '../src/app.js';
 it('client version gating ignores duplicates, stale and malformed changes', () => {
   for (const event of [{ type: 'changed', version: 4 }, { type: 'changed', version: 5 }, { type: 'other', version: 6 }, { type: 'changed', version: '6' }, { type: 'changed', version: NaN }, null]) expect(policy.needsRefresh(event, 5)).toBe(false);
   expect(policy.needsRefresh({ type: 'changed', version: 6, ids: [] }, 5)).toBe(true);
@@ -103,4 +103,24 @@ it.each([
     locale === 'en' ? 'Checked — claimed by Not recorded via manual check' : 'Zkontrolováno — tvrzení od Nedoloženo přes ruční kontrolu',
     locale === 'en' ? 'Result: <script>sample</script>' : 'Výsledek: <script>sample</script>',
   ]);
+});
+
+it('shares search, state, completed and viewer predicates across categories', () => {
+  const records = [
+    { name: 'Café task', category: 'Sample', state: 'done', waitingOnYou: true },
+    { name: 'Cafe task', category: 'Other', state: 'review', waitingOnYou: true },
+    { name: 'Different task', category: 'Sample', state: 'review', waitingOnYou: false },
+  ];
+  const matching = filters => records.filter(record => matchesRecordFilters(record, filters));
+  expect(matching({})).toEqual(records.slice(1));
+  expect(matching({ query: ' CAFE ', you: true })).toEqual([records[1]]);
+  expect(matching({ query: 'cafe', you: true, done: true })).toEqual(records.slice(0, 2));
+  expect(matching({ state: 'done' })).toEqual([records[0]]);
+  expect(matching({ state: 'review', done: true, you: true })).toEqual([records[1]]);
+  expect(matching({ query: 'no match', done: true })).toEqual([]);
+  for (const field of ['implementer', 'jiraAssignee', 'goal', 'agent', 'owner', 'status', 'nextStep', 'waitingOn', 'recordId']) {
+    expect(matchesRecordFilters({ [field]: 'Café' }, { query: 'cafe' })).toBe(true);
+  }
+  expect(matchesRecordFilters({ nextAction: { label: 'Café' } }, { query: 'cafe' })).toBe(true);
+  expect(matchesRecordFilters({ category: 'Café' }, { query: 'cafe' })).toBe(true);
 });

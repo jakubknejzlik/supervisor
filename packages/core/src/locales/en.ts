@@ -58,6 +58,7 @@ const en = {
   "links": "Links",
   "copy": "Copy link",
   "emptyTitle": "No matching records",
+  "hiddenCompleted": "Completed records hidden: {count}. Include completed to show them.",
   "emptyHelp": "Try another search or clear the filters.",
   "signOut": "Sign out",
   "footerChecked": "Last checked is the check time of each record. Generating a new page does not mark other records as checked.",
