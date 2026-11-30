@@ -700,6 +700,18 @@
     {
       "from": "apps/worker/test/relay.mjs",
       "to": "apps/worker/test/relay.mjs"
+    },
+    {
+      "from": "scripts/e2e-remote-dashboard.mjs",
+      "to": "scripts/e2e-remote-dashboard.mjs"
+    },
+    {
+      "from": "scripts/test/remote-dashboard.test.mjs",
+      "to": "scripts/test/remote-dashboard.test.mjs"
+    },
+    {
+      "from": "apps/dashboard/test/e2e/remote-dashboard.spec.mjs",
+      "to": "apps/dashboard/test/e2e/remote-dashboard.spec.mjs"
     }
   ]
 }
