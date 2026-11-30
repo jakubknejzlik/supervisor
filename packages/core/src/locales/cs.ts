@@ -59,6 +59,7 @@ const cs = {
   "links": "Odkazy",
   "copy": "Kopírovat odkaz",
   "emptyTitle": "Žádný odpovídající záznam",
+  "hiddenCompleted": "Skryté hotové záznamy: {count}. Zobrazíte je volbou Včetně hotových.",
   "emptyHelp": "Zkuste jiné hledání nebo zrušte filtry.",
   "signOut": "Odhlásit se",
   "footerChecked": "Poslední kontrola je čas kontroly konkrétního záznamu. Nové vydání stránky ostatní záznamy nepřeznačuje.",

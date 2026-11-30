@@ -160,10 +160,14 @@ test('literal agent all has distinct tab labels, counts, filtering and exact URL
   await expect(page.locator('#rows .summary-row')).toHaveCount(2);
   await expect(page).toHaveURL('http://filters.test/');
   await literal.click();
+  await expect(page.locator('#reset')).toBeHidden();
+  await page.locator('#search').fill('no match');
+  await expect(tabs).toHaveText(['All 0', 'Agent Z 0', 'all 0']);
+  await expect(literal).toHaveAttribute('aria-pressed', 'true');
   await page.locator('#reset').click();
-  await expect(tabs.first()).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('#rows .summary-row')).toHaveCount(2);
-  await expect(page).toHaveURL('http://filters.test/');
+  await expect(literal).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#rows .summary-row')).toHaveCount(1);
+  await expect(page).toHaveURL('http://filters.test/?category=all');
 });
 
 test('literal state all has its own option, filtering and exact URL round-trip', async ({ page }) => {

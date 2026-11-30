@@ -24,6 +24,15 @@ export function compareRecords(a, b, sort, locale) {
   return (sort === 'checked-asc' ? at - bt : bt - at) || a.name.localeCompare(b.name, locale);
 }
 
+const fold = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+export function matchesRecordFilters(record, { query = '', state = null, done = false, you = false }) {
+  query = fold(query.trim());
+  return (state === null || record.state === state) &&
+    (done || record.state !== 'done' || state === 'done') &&
+    (!you || needsYou(record)) &&
+    (!query || fold([record.nextAction ? record.nextAction.label : '', record.implementer, record.jiraAssignee, record.name, record.goal, effectiveCategory(record), record.agent, record.owner, record.status, record.nextStep, record.waitingOn, record.recordId].join(' ')).includes(query));
+}
+
 export const recordStateLabel = (record, locale) => lifecycleLabel(locale, record.state);
 
 // Older snapshots may contain a check in stateLabel or generatedLabels.state.
@@ -141,7 +150,6 @@ if (typeof document !== 'undefined') {
   const controls = { search: $('search'), state: $('state'), sort: $('sort'), done: $('include-done'), you: $('waiting-you') };
   const params = new URLSearchParams(location.search);
   let category = params.get('category');
-  const fold = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const formatDate = value => formatTimestamp(value, locale, data.timezone || 'UTC');
   const stateLabel = record => recordStateLabel(record, locale);
   const kindLabel = record => record.generatedLabels?.kind ? t(record.generatedLabels.kind) : record.kind;
@@ -185,20 +193,24 @@ if (typeof document !== 'undefined') {
   controls.sort.value = ['checked-desc', 'checked-asc', 'name', 'due-asc'].includes(params.get('sort')) ? params.get('sort') : 'checked-desc';
   controls.done.checked = params.get('done') === '1' || selectedState() === 'done';
   controls.you.checked = params.get('you') === '1';
-  function updateCategories() {
+  function updateCategories(matching) {
     const categories = [...new Set(records.map(effectiveCategory).filter(Boolean))].sort();
     if (!categories.includes(category)) category = null;
     const tabs = document.querySelector('.agent-tabs');
-    tabs.replaceChildren();
-    for (const value of [null, ...categories]) {
-      const button = el('button', value === null ? t('allCategories') + ' ' : value + ' ');
-      button.type = 'button'; button.dataset.category = value ?? '';
-      button.append(el('span', String(records.filter(r => value === null || effectiveCategory(r) === value).length)));
-      button.addEventListener('click', () => { category = value; render(); });
-      tabs.append(button);
-    }
+    const previous = [...tabs.querySelectorAll('button')];
+    const buttons = [null, ...categories].map(value => {
+      let button = previous.find(node => node.getAttribute('data-category') === (value ?? ''));
+      if (!button || !button.querySelector('span')) {
+        button = el('button');
+        button.type = 'button'; button.dataset.category = value ?? '';
+        button.addEventListener('click', () => { category = value; render(); });
+      }
+      button.replaceChildren((value === null ? t('allCategories') : value) + ' ', el('span', String(matching.filter(r => value === null || effectiveCategory(r) === value).length)));
+      button.setAttribute('aria-pressed', String(value === category));
+      return button;
+    });
+    if (buttons.length !== previous.length || buttons.some((button, index) => button !== previous[index])) tabs.replaceChildren(...buttons);
   }
-  updateCategories();
   function cell(label, cls) {
     const td = el('td', undefined, cls); td.dataset.label = label; return td;
   }
@@ -362,20 +374,22 @@ if (typeof document !== 'undefined') {
     return tr;
   }
   function render() {
-    const query = fold(controls.search.value.trim());
     const state = selectedState();
-    const filtered = records.filter(record =>
-      (category === null || effectiveCategory(record) === category) &&
-      (state === null || record.state === state) &&
-      (controls.done.checked || record.state !== 'done' || state === 'done') &&
-      (!controls.you.checked || needsYou(record)) &&
-      (!query || fold([record.nextAction ? record.nextAction.label : '', record.implementer, record.jiraAssignee, record.name, record.goal, effectiveCategory(record), record.agent, record.owner, record.status, record.nextStep, record.waitingOn, record.recordId].join(' ')).includes(query))
-    );
+    const filters = { query: controls.search.value, state, done: controls.done.checked, you: controls.you.checked };
+    const matching = records.filter(record => matchesRecordFilters(record, filters));
+    updateCategories(matching);
+    const inCategory = record => category === null || effectiveCategory(record) === category;
+    const filtered = matching.filter(inCategory);
+    const hiddenCompleted = filtered.length || filters.done ? 0 : records.filter(record =>
+      record.state === 'done' && inCategory(record) && matchesRecordFilters(record, { ...filters, done: true })
+    ).length;
     filtered.sort((a, b) => compareRecords(a, b, controls.sort.value, locale));
     $('rows').replaceChildren(...filtered.map(recordRow));
     $('empty').hidden = filtered.length > 0;
+    $('empty-help').textContent = hiddenCompleted ? t('hiddenCompleted', { count: hiddenCompleted }) : t('emptyHelp');
+    $('show-completed').hidden = hiddenCompleted === 0;
+    $('reset').hidden = !filters.query && state === null && controls.sort.value === 'checked-desc' && !filters.done && !filters.you;
     $('result-count').textContent = t('resultCount', { shown: filtered.length, total: records.length });
-    (/** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll('[data-category]'))).forEach(button => button.setAttribute('aria-pressed', String(button.dataset.category === (category ?? ''))));
     const nextParams = new URLSearchParams();
     if (category !== null) nextParams.set('category', category);
     if (controls.search.value.trim()) nextParams.set('q', controls.search.value.trim());
@@ -528,8 +542,9 @@ if (typeof document !== 'undefined') {
   controls.search.addEventListener('input', render);
   [controls.state, controls.sort, controls.done, controls.you].forEach(control => control.addEventListener('change', render));
   $('reset').addEventListener('click', () => {
-    category = null; controls.search.value = ''; controls.state.selectedIndex = 0; controls.sort.value = 'checked-desc'; controls.done.checked = false; controls.you.checked = false; render();
+    controls.search.value = ''; controls.state.selectedIndex = 0; controls.sort.value = 'checked-desc'; controls.done.checked = false; controls.you.checked = false; render();
   });
+  $('show-completed').addEventListener('click', () => { controls.done.checked = true; render(); });
   function updateTab() {
     const attentionCount = records.filter(needsYou).length;
     document.title = attentionCount ? '(' + attentionCount + ') ' + t('appTitle') : t('appTitle');
@@ -562,7 +577,7 @@ if (typeof document !== 'undefined') {
     $('stat-open').textContent = String(records.filter(r => r.state !== 'done').length);
     $('stat-review').textContent = String(records.filter(r => ['review', 'verification'].includes(r.state)).length);
     $('stat-done').textContent = String(records.filter(r => r.state === 'done').length);
-    updateCategories(); updateStates();
+    updateStates();
   }
   function setStatus(node, key) { node.dataset.i18n = key; node.textContent = t(key); }
   let refreshing = false, refreshAgain = false;

@@ -102,7 +102,7 @@ for (const locale of ['en', 'cs']) {
       await screenshot(page, { path: test.info().outputPath(`sign-out-${locale}.png`) });
 
       // Safari link tabbing: Alt+Tab, verified on clean 0cb00f2; Chromium keeps Tab.
-      await page.locator('#reset').focus();
+      await page.locator('#records').focus();
       for (let tabs = 0; tabs < 10 && !await signOut.evaluate(node => node === document.activeElement); tabs++) await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab');
       await expect(signOut).toBeFocused();
       const ring = await signOut.evaluate(node => {
