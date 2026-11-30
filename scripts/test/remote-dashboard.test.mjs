@@ -1,10 +1,11 @@
 import { test, expect } from 'vitest';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
-import { stepRunner, parseOptions, assertPermissionResponse, assertSignedOut } from '../e2e-remote-dashboard.mjs';
+import { stepRunner, parseOptions, assertPermissionResponse, assertSignedOut, assertDownloadBytes } from '../e2e-remote-dashboard.mjs';
 import { issuer } from '../../apps/worker/test/fixture.mjs';
 
 test('failed step preserves assertion, stack, response, console and full-page screenshot with private output', async () => {
@@ -61,25 +62,78 @@ test('operator arguments require HTTPS and valid state/manifest and support expl
   } finally { await rm(directory, { recursive: true }); }
 });
 
-test('anonymous 200 with file bytes fails, including a successful login HTML response', async () => {
-  for (const bytes of [Buffer.from([137, 80, 78, 71]), Buffer.from('<html>login</html>'), Buffer.alloc(0)]) {
-    await expect(assertPermissionResponse({ status: () => 200, headers: () => ({}), body: async () => bytes })).rejects.toThrow('got 200');
+const fixtureBytes = Buffer.from([137, 80, 78, 71]);
+const file = { name: 'Synthetic.png', sha256: createHash('sha256').update(fixtureBytes).digest('hex') };
+const permissionResponse = (status, bytes, location) => ({ status: () => status, headers: () => ({ location }), body: async () => bytes });
+
+test('anonymous success and unexpected statuses fail even without fixture bytes', async () => {
+  for (const bytes of [Buffer.from('<html>login</html>'), Buffer.alloc(0)]) {
+    await expect(assertPermissionResponse(permissionResponse(200, bytes), issuer, file, fixtureBytes)).rejects.toThrow('got 200');
   }
-  for (const status of [401, 403]) await assertPermissionResponse({ status: () => status, headers: () => ({}) });
-  await expect(assertPermissionResponse({ status: () => 404, headers: () => ({}), body: async () => Buffer.alloc(0) })).rejects.toThrow('got 404');
+  await expect(assertPermissionResponse(permissionResponse(404, Buffer.alloc(0)), issuer, file, fixtureBytes)).rejects.toThrow('got 404');
 });
 
-test('Access-shaped URL cannot hide dashboard HTML after logout', async () => {
-  const response = { status: () => 200, text: async () => '<table id="rows"></table>' };
-  await expect(assertSignedOut({ goto: async () => response }, undefined, { observe() {} })).rejects.toThrow('dashboard HTML');
+test.each([200, 401, 403, 302])('anonymous %i with fixture bytes is rejected independently of status', async status => {
+  for (const bytes of [fixtureBytes, Buffer.concat([Buffer.from('prefix'), fixtureBytes, Buffer.from('suffix')])]) {
+    await expect(assertPermissionResponse(permissionResponse(status, bytes, '/cdn-cgi/access/login'), issuer, file, fixtureBytes))
+      .rejects.toThrow('contains fixture bytes');
+  }
 });
 
-test('permission redirects and signed-out dashboard must lead to Access paths', async () => {
-  const response = location => ({ status: () => 302, headers: () => ({ location }) });
-  await assertPermissionResponse(response('/cdn-cgi/access/login'), issuer);
-  await expect(assertPermissionResponse(response('/unrelated'), issuer)).rejects.toThrow('must lead to Access');
-  const login = { status: () => 200, text: async () => '<html>Authentication required</html>' };
-  const page = path => ({ goto: async () => login, url: () => new URL(path, issuer).href });
-  await assertSignedOut(page('/cdn-cgi/access/login'), issuer, { observe() {} });
-  await expect(assertSignedOut(page('/'), issuer, { observe() {} })).rejects.toThrow('must require Access');
+test.each([401, 403])('anonymous %i without fixture bytes is accepted after reading the body', async status => {
+  let read = false;
+  const response = permissionResponse(status, Buffer.from('Access denied'));
+  const body = response.body;
+  response.body = async () => { read = true; return body(); };
+  await assertPermissionResponse(response, issuer, file, fixtureBytes);
+  expect(read).toBe(true);
+});
+
+test('anonymous redirects read their body and must lead to Access', async () => {
+  await assertPermissionResponse(permissionResponse(302, Buffer.alloc(0), '/cdn-cgi/access/login'), issuer, file, fixtureBytes);
+  await expect(assertPermissionResponse(permissionResponse(302, Buffer.alloc(0), '/unrelated'), issuer, file, fixtureBytes))
+    .rejects.toThrow('must lead to Access');
+});
+
+function signedOutPage(status, html = 'Authentication required', location) {
+  return { context: () => ({ request: { get: async (url, options) => {
+    expect(url).toBe(issuer);
+    expect(options).toEqual({ maxRedirects: 0 });
+    return { status: () => status, text: async () => html, headers: () => ({ location }) };
+  } } }) };
+}
+
+test.each([401, 403])('sign-out %i at the original dashboard URL is accepted', async status => {
+  let observed;
+  await assertSignedOut(signedOutPage(status), issuer, { observe(response) { observed = response; } });
+  expect(observed.status()).toBe(status);
+});
+
+test('sign-out accepts initial Access and identity-provider login redirects', async () => {
+  const identity = new URL('/login', issuer);
+  identity.hostname = 'identity.' + identity.hostname;
+  for (const location of ['/cdn-cgi/access/login', identity.href]) {
+    await assertSignedOut(signedOutPage(302, '', location), issuer, { observe() {} });
+  }
+});
+
+test.each([200, 401, 403, 302])('sign-out %i cannot hide dashboard HTML', async status => {
+  await expect(assertSignedOut(signedOutPage(status, '<table id="rows"></table>', '/cdn-cgi/access/login'), issuer, { observe() {} }))
+    .rejects.toThrow('dashboard HTML');
+});
+
+test('sign-out rejects successful login HTML, invalid redirects and unexpected statuses', async () => {
+  for (const status of [200, 404, 500]) {
+    await expect(assertSignedOut(signedOutPage(status), issuer, { observe() {} })).rejects.toThrow('Unexpected Access response');
+  }
+  await expect(assertSignedOut(signedOutPage(302), issuer, { observe() {} })).rejects.toThrow('must include Location');
+  for (const location of [issuer, '#login', issuer.replace('https:', 'http:') + '/login']) {
+    await expect(assertSignedOut(signedOutPage(302, '', location), issuer, { observe() {} })).rejects.toThrow('must lead away');
+  }
+});
+
+test('download validates manifest SHA-256 and rejects mismatched or empty bytes', () => {
+  expect(() => assertDownloadBytes(fixtureBytes, file)).not.toThrow();
+  expect(() => assertDownloadBytes(Buffer.from('different bytes'), file)).toThrow('SHA-256 mismatch: Synthetic.png');
+  expect(() => assertDownloadBytes(Buffer.alloc(0), file)).toThrow('Download is empty');
 });

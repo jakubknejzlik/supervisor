@@ -88,10 +88,18 @@ export async function parseOptions(argv = process.argv.slice(2), env = process.e
     out: resolve(input['--out']), sharedUnlink: !!input['--shared-unlink'], signOut: !!input['--sign-out'] };
 }
 
-export async function assertPermissionResponse(response, baseUrl) {
+export function assertDownloadBytes(bytes, file) {
+  assert.ok(bytes.length > 0, 'Download is empty');
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), file.sha256, `SHA-256 mismatch: ${file.name}`);
+}
+
+export async function assertPermissionResponse(response, baseUrl, file, fixtureBytes) {
   const status = response.status(), headers = response.headers();
+  const bytes = await response.body();
+  assert.ok(createHash('sha256').update(bytes).digest('hex') !== file.sha256 && !bytes.includes(fixtureBytes),
+    'Unauthenticated response contains fixture bytes');
   if ([401, 403].includes(status)) return;
-  if (status < 300 || status >= 400) assert.fail(`Unauthenticated file URL must deny access, got ${status} (${(await response.body()).length} bytes)`);
+  if (status < 300 || status >= 400) assert.fail(`Unauthenticated file URL must deny access, got ${status} (${bytes.length} bytes)`);
   assert.ok(headers.location, 'Access redirect must include Location');
   const location = new URL(headers.location, baseUrl);
   assert.ok(location.protocol === 'https:' && location.pathname.startsWith('/cdn-cgi/access/'),
@@ -108,14 +116,17 @@ async function confirmUnlink({ taskId, fileId }) {
 }
 
 export async function assertSignedOut(page, baseUrl, runner) {
-  const response = await page.goto(baseUrl);
+  const response = await page.context().request.get(baseUrl, { maxRedirects: 0 });
   assert.ok(response, 'Dashboard reopen must return a response'); runner.observe(response);
-  assert.ok([200, 401, 403].includes(response.status()), `Unexpected Access response after sign-out: ${response.status()}`);
   const html = await response.text();
   assert.ok(!/supervisor-data-url|id=["'](?:rows|records|record-dialog)["']/i.test(html), 'Sign-out still serves dashboard HTML');
-  const url = new URL(page.url());
-  assert.ok(url.protocol === 'https:' && url.pathname.startsWith('/cdn-cgi/access/'),
-    'Dashboard must require Access authentication after sign-out');
+  const status = response.status();
+  if ([401, 403].includes(status)) return;
+  assert.ok(status >= 300 && status < 400, `Unexpected Access response after sign-out: ${status}`);
+  assert.ok(response.headers().location, 'Sign-out redirect must include Location');
+  const location = new URL(response.headers().location, baseUrl), dashboard = new URL(baseUrl);
+  assert.ok(location.protocol === 'https:' && (location.origin !== dashboard.origin || location.pathname !== dashboard.pathname),
+    'Sign-out redirect must lead away from the dashboard to authentication');
 }
 
 // Test dependencies allow the local server to verify native logout navigation only.
@@ -137,6 +148,7 @@ export async function runDashboard(options, { afterUnlink = confirmUnlink, verif
       const page = await context.newPage();
       page.setDefaultTimeout(15000); page.setDefaultNavigationTimeout(30000);
       const runner = await stepRunner(out, page, { prefix: project.name + '-', summary: results, project: project.name });
+      const fixtureBytes = new Map();
       let previewRequests = null;
       // Observe and abort remote loads before any fixture can request them.
       await context.route('**/*', async route => {
@@ -187,8 +199,8 @@ export async function runDashboard(options, { afterUnlink = confirmUnlink, verif
         const [item] = await Promise.all([page.waitForEvent('download'), node.getByRole('link', { name: 'Download', exact: true }).click()]);
         assert.equal(await item.failure(), null, 'Download failed');
         const bytes = await readFile(await item.path());
-        assert.ok(bytes.length > 0, 'Download is empty');
-        assert.equal(createHash('sha256').update(bytes).digest('hex'), file.sha256, `SHA-256 mismatch: ${file.name}`);
+        assertDownloadBytes(bytes, file);
+        fixtureBytes.set(file.fileId, bytes);
       }
       await runner.step('dashboard-connected', async () => {
         await page.goto(baseUrl); await page.locator('#locale').selectOption('en');
@@ -205,7 +217,7 @@ export async function runDashboard(options, { afterUnlink = confirmUnlink, verif
         try {
           for (const file of manifest.files) for (const action of ['preview', 'download']) {
             const response = await anonymous.request.get(filePath(manifest.taskId, file.fileId, action), { maxRedirects: 0 });
-            runner.observe(response); await assertPermissionResponse(response, baseUrl);
+            runner.observe(response); await assertPermissionResponse(response, baseUrl, file, fixtureBytes.get(file.fileId));
           }
         } finally { await anonymous.close(); }
       });
