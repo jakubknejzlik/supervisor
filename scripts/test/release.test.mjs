@@ -97,6 +97,18 @@ it('release workflow repeats every existing gate and grants write access only to
   expect(release).toContain('--prerelease --latest=false');
 });
 
+it('pins the E2E browser image to the installed Playwright version', () => {
+  const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
+  const e2e = ci.split('  e2e:\n')[1].split('  clean-proof:\n')[0];
+  const image = e2e.match(/^    container: mcr\.microsoft\.com\/playwright:v(\d+\.\d+\.\d+)-noble(?:@sha256:[a-f0-9]{64})?$/m);
+  expect(image, 'E2E must use a pinned official Playwright Noble image').not.toBeNull();
+  expect(image[1]).toBe(JSON.parse(readFileSync('package.json', 'utf8')).devDependencies['@playwright/test']);
+  expect(e2e).not.toMatch(/actions\/cache@|PLAYWRIGHT_BROWSERS_PATH|playwright install/);
+  expect(e2e).toContain('shell: bash');
+  expect(e2e).toContain('HOME: /root');
+  expect(e2e).toContain('git config --global --add safe.directory "$GITHUB_WORKSPACE"');
+});
+
 it('limits push checks to main and skips duplicate clean-export execution only on PRs', () => {
   const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
   expect(ci).toMatch(/^on:\n  push:\n    branches: \[main\]\n  pull_request:\n/m);

@@ -50,6 +50,7 @@ intermediate staging repository. Hosted integration CI checks out
 `github.event.pull_request.head.sha` (or `github.sha` on push) and passes that exact
 SHA to `clean:proof`. On PRs it uses `--skip-proof` for export, generic boundary
 scan and bundle clone validation; the parallel unit and E2E jobs cover execution.
+The E2E job uses the official Playwright Noble image, pinned to the `@playwright/test` version, with browsers and system dependencies preinstalled.
 On main pushes and releases the clean export runs the full proof. Its log records
 `Source <sha>`, `Tree <tree-hash>`,
 `Root <root-commit>`, `Files <count>` and `Boundary GENERIC ONLY @ <sha>`.

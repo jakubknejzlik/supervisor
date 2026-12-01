@@ -93,7 +93,26 @@ jobs:
   e2e:
     needs: scan
     runs-on: ubuntu-latest
+    container: mcr.microsoft.com/playwright:v1.65.1-noble
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The image runs as root; use its home rather than the runner's /github/home.
+      HOME: /root
     steps:
+      - name: Prepare container tools
+        run: |
+          if ! command -v git >/dev/null 2>&1; then
+            apt-get update
+            apt-get install -y --no-install-recommends git
+          fi
+          command -v base64 >/dev/null
+          # setup-bun needs unzip for downloads; let it reuse the official npm binary instead.
+          if ! command -v unzip >/dev/null 2>&1; then
+            npm install --global --prefix "$HOME/.bun" bun@1.4.3
+          fi
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Quiet checkout exact candidate for e2e
         env:
           SCAN_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -121,14 +140,6 @@ jobs:
         with:
           node-version: '22'
       - run: bun install --frozen-lockfile
-      - name: Use explicit browser cache
-        run: |
-          echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright" >> "$GITHUB_ENV"
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ hashFiles('bun.lock') }}
-      - run: bunx --no-install playwright install --with-deps chromium webkit
       - run: bun run test:e2e
   clean-proof:
     needs: scan
