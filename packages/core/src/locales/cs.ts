@@ -118,7 +118,6 @@ const cs = {
   "slack": "Slack",
   "slackMissing": "Slack nedoložen",
   "link": "Odkaz",
-  "resultCount": "Zobrazeno {shown} z {total} záznamů · položky na tobě jsou první",
   "copyFor": "Kopírovat odkaz: {name}",
   "copyField": "Odkaz ke zkopírování",
   "copied": "Odkaz zkopírován",

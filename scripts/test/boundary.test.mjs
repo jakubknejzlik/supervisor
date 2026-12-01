@@ -16,7 +16,7 @@ mkdirSync(env.HOME);
 const policy = join(scratch, 'policy.json');
 const literals = Object.fromEntries(['A', 'D', 'C', 'S', 'P', 'E'].map(category => [category, [`synthetic-forbidden-${category.toLowerCase()}`]]));
 writeFileSync(policy, JSON.stringify({ version: 1, literals }));
-const scan = repo => scanBoundary(repo, { policyFile: policy, scratch });
+const scan = repo => scanBoundary(repo, { allRefs: true, policyFile: policy, scratch });
 const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
 function fixture(name) {
   const repo = join(scratch, name); mkdirSync(repo);
@@ -183,7 +183,7 @@ it.each(['history', 'branch', 'tag-metadata', 'commit-metadata', 'ref', 'path'])
   else if (mode === 'ref') git(repo, 'branch', literals.A[0]);
   else { writeFileSync(join(repo, 'project-register.json'), '{}'); commit(repo, 'Forbidden path'); }
   const report = join(scratch, `${mode}.json`);
-  expect(() => scanBoundary(repo, { policyFile: policy, scratch, reportFile: report })).toThrow('Boundary failed');
+  expect(() => scanBoundary(repo, { allRefs: true, policyFile: policy, scratch, reportFile: report })).toThrow('Boundary failed');
   expect(JSON.parse(readFileSync(report)).findings.some(item => mode === 'path' ? item.category === 'path-or-mode' : item.category === 'A')).toBe(true);
 });
 
@@ -216,7 +216,7 @@ const rejectedEmail = ['synthetic-boundary-probe', 'synthetic.invalid'].join('@'
 function capturedScan(repo, mode, label) {
   const report = join(scratch, `${label}.json`);
   const result = spawnSync(process.execPath, ['scripts/scan-public-history.mjs', '--repo', repo,
-    ...(mode === 'generic' ? ['--generic'] : ['--policy', policy]), '--scratch', scratch, '--report', report],
+    '--all-refs', ...(mode === 'generic' ? ['--generic'] : ['--policy', policy]), '--scratch', scratch, '--report', report],
   { env, encoding: 'utf8' });
   const outputs = [readFileSync(report, 'utf8'), result.stdout, result.stderr];
   outputs.forEach(output => expect(output).not.toContain(rejectedEmail));
@@ -302,7 +302,10 @@ it.each(checkoutBlocks)('workflow $template / $name hides refs, subjects and Git
       const checkout = join(cwd, path);
       expect(git(checkout, 'rev-parse', 'HEAD')).toBe(sha);
       expect(git(checkout, 'log', '-1', '--format=%s')).toContain(rejectedEmail);
-      expect(git(checkout, 'for-each-ref', '--format=%(refname)')).toContain(rejectedEmail);
+      if (template === 'checks') {
+        expect(git(checkout, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/boundary-candidate');
+        expect(git(checkout, 'rev-list', '--count', 'HEAD')).toBe('2');
+      } else expect(git(checkout, 'for-each-ref', '--format=%(refname)')).toContain(rejectedEmail);
       expect(git(checkout, 'rev-parse', '--is-shallow-repository')).toBe('false');
     }
   }
@@ -319,7 +322,7 @@ it('generic precheck accepts a version tag at audited main and checks its annota
   const repo = fixture('version-tag');
   git(repo, '-c', 'tag.gpgsign=false', 'tag', '-a', 'v0.1.0', '-m', 'Release v0.1.0');
   expect(git(repo, 'rev-parse', 'v0.1.0^{}')).toBe(git(repo, 'rev-parse', 'main'));
-  expect(scanBoundary(repo, { generic: true, scratch })).toMatchObject({ findings: [], commits: 1 });
+  expect(scanBoundary(repo, { allRefs: true, generic: true, scratch })).toMatchObject({ findings: [], commits: 1 });
 });
 
 
@@ -351,4 +354,48 @@ it('protected release boundary checks tagger and notes against the exact private
     });
     expect(() => scan(repo)).toThrow('Boundary failed');
   }
+});
+
+
+it('candidate-only scan passes with an unrelated unapproved file; all-refs reports path-or-mode', () => {
+  const repo = fixture('candidate-isolation');
+  git(repo, 'checkout', '-qb', 'unrelated');
+  writeFileSync(join(repo, 'unapproved.txt'), 'Unrelated content\n'); commit(repo, 'Unrelated file');
+  git(repo, 'checkout', '-qb', 'candidate', 'main');
+  writeFileSync(join(repo, 'README.md'), 'Candidate content\n'); commit(repo, 'Candidate change');
+  for (const allRefs of [false, true]) {
+    const reportFile = join(scratch, `candidate-${allRefs}.json`);
+    const result = spawnSync(process.execPath, ['scripts/scan-public-history.mjs', '--repo', repo,
+      '--generic', ...(allRefs ? ['--all-refs'] : []), '--scratch', scratch, '--report', reportFile], { env, encoding: 'utf8' });
+    const report = JSON.parse(readFileSync(reportFile, 'utf8'));
+    expect(result.status).toBe(allRefs ? 1 : 0);
+    expect(report.commits).toBe(allRefs ? 3 : 2);
+    expect(report.findings.map(item => item.category)).toEqual(allRefs ? ['path-or-mode'] : []);
+    expect(readFileSync(reportFile, 'utf8')).not.toMatch(/unrelated|candidate|refs\/heads/);
+    console.log(`candidate isolation ${allRefs ? '--all-refs' : 'default'}: exit ${result.status}, ${report.commits} commits, categories ${JSON.stringify(report.findings.map(item => item.category))}`);
+  }
+  // The gitleaks subprocess must use the same candidate-only history scope.
+  git(repo, 'checkout', '-q', 'unrelated');
+  copyFileSync('scripts/test/fixtures/synthetic-secret.txt', join(repo, 'README.md')); commit(repo, 'Unrelated secret');
+  git(repo, 'checkout', '-q', 'candidate');
+  expect(scanBoundary(repo, { generic: true, scratch }).findings).toEqual([]);
+  expect(() => scanBoundary(repo, { generic: true, allRefs: true, scratch })).toThrow('Gitleaks git failed');
+});
+
+it('candidate-only scan rejects an unapproved file removed from its own history', () => {
+  const repo = fixture('candidate-history');
+  git(repo, 'checkout', '-qb', 'candidate');
+  writeFileSync(join(repo, 'unapproved.txt'), 'Historical content\n'); commit(repo, 'Historical file');
+  rmSync(join(repo, 'unapproved.txt')); commit(repo, 'Remove historical file');
+  const reportFile = join(scratch, 'candidate-history.json');
+  expect(() => scanBoundary(repo, { generic: true, scratch, reportFile })).toThrow('Boundary failed');
+  expect(JSON.parse(readFileSync(reportFile, 'utf8')).findings.map(item => item.category)).toEqual(['path-or-mode']);
+});
+
+it('keeps candidate CI and its template identical without fetching other branch or tag refs', () => {
+  const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
+  expect(ci).toBe(readFileSync('scripts/export-templates/checks.yml', 'utf8'));
+  expect(ci).not.toMatch(/refs\/heads\/\*|refs\/tags\/\*|--all-refs|--depth|--shallow/);
+  expect(ci).toContain('fetch --quiet --no-progress --no-tags origin "$SCAN_SHA"');
+  expect(ci).toContain('node scripts/scan-public-history.mjs --generic');
 });

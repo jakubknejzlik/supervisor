@@ -48,7 +48,11 @@ Preparation stays in the existing private source repository. The reviewed clean
 export is published directly to its final repository (below); there is no
 intermediate staging repository. Hosted integration CI checks out
 `github.event.pull_request.head.sha` (or `github.sha` on push) and passes that exact
-SHA to `clean:proof`. Its log records `Source <sha>`, `Tree <tree-hash>`,
+SHA to `clean:proof`. On PRs it uses `--skip-proof` for export, generic boundary
+scan and bundle clone validation; the parallel unit and E2E jobs cover execution.
+The E2E job uses the official Playwright Noble image, pinned to the `@playwright/test` version, with browsers and system dependencies preinstalled.
+On main pushes and releases the clean export runs the full proof. Its log records
+`Source <sha>`, `Tree <tree-hash>`,
 `Root <root-commit>`, `Files <count>` and `Boundary GENERIC ONLY @ <sha>`.
 It is a generic precheck only. Never provide a repository secret, protected input
 or private policy to CI executing candidate code; do not use `pull_request_target`
@@ -96,7 +100,7 @@ node scripts/scan-public-history.mjs --all-refs --policy "$POLICY" --scratch "$S
 ```
 
 The scanner rejects dirty or untracked release content, and empty, shallow, partial, grafted, replaced or alternate-object
-repositories. It enumerates all refs, commits and reachable objects (including
+repositories. With `--all-refs` it enumerates all refs, commits and reachable objects (including
 detached HEAD), visits every historical tree path/mode, inspects every blob once,
 and checks commit/annotated-tag metadata and ref names. Removed content and
 other-branch/tag-only objects remain in scope. Generic checks reject non-example
@@ -109,7 +113,9 @@ full ref name (`nameDigest`); findings reference that same identity. Reports nev
 include ref/tag names, paths, messages or content excerpts, including on rejection.
 Gitleaks uses pinned defaults plus one synthetic regression
 rule; no baseline, ignore file, inline suppression or environment config override
-is accepted. It scans all-ref full history and a materialization of current tracked
+is accepted. Without `--all-refs`, only HEAD and its reachable history are scanned,
+including by gitleaks; the report uses a digested HEAD identity. With `--all-refs`,
+gitleaks scans all-ref full history. Both modes scan a materialization of current tracked
 content. Ignored dependencies, build output and local config are not distributed
 inputs. A scanner error/nonzero exit always fails.
 
@@ -122,12 +128,18 @@ commit metadata and a ref name. No real secret is used.
 
 ## Public CI and local protected audit
 
-The exported checks workflow runs on every push (including tags) and PR. It quietly
+The exported checks workflow runs on pushes to `main` and on PRs, avoiding duplicate
+push runs for PR branches. Tags use the release workflow, which retains the full
+clean-export proof. PR clean exports use `--skip-proof`: export, generic boundary
+scan and bundle clone validation only, with no browser setup in that job. Main
+pushes retain the full clean-export proof. It quietly
 initializes/fetches/checks out the exact candidate, suppressing both
-Git output streams (including failure diagnostics) before scanning. It fetches all
-branches/tags with full history and retains the exact candidate. Frozen root
-install/test/typecheck/build/bundle checks, dev smoke, E2E, the fixture failures and
-a generic all-ref scan run without the private policy in **Export checks**. Generic
+Git output streams (including failure diagnostics) before scanning. It fetches only
+the candidate commit and its full, non-shallow history, without fetching other
+branch or tag refs. The generic precheck scans only HEAD and its reachable history;
+other branches are checked by their own CI. Frozen root
+install/test/typecheck/build/bundle checks, dev smoke, E2E and the fixture failures
+run without the private policy in **Export checks**. Generic
 findings fail CI; a green generic precheck does not certify the protected boundary.
 
 The protected policy normally stays local, outside Git. **Export boundary** follows

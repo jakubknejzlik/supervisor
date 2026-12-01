@@ -140,7 +140,7 @@ if (typeof document !== 'undefined') {
     } catch { data = null; }
   }
   if (!data || !Array.isArray(data.records)) {
-    const error = document.getElementById('result-count');
+    const error = document.getElementById('dashboard-status');
     error.dataset.i18n = 'dataError'; error.textContent = t('dataError');
     return;
   }
@@ -388,8 +388,7 @@ if (typeof document !== 'undefined') {
     $('empty').hidden = filtered.length > 0;
     $('empty-help').textContent = hiddenCompleted ? t('hiddenCompleted', { count: hiddenCompleted }) : t('emptyHelp');
     $('show-completed').hidden = hiddenCompleted === 0;
-    $('reset').hidden = !filters.query && state === null && controls.sort.value === 'checked-desc' && !filters.done && !filters.you;
-    $('result-count').textContent = t('resultCount', { shown: filtered.length, total: records.length });
+    $('reset').parentElement.hidden = !filters.query && state === null && controls.sort.value === 'checked-desc' && !filters.done && !filters.you;
     const nextParams = new URLSearchParams();
     if (category !== null) nextParams.set('category', category);
     if (controls.search.value.trim()) nextParams.set('q', controls.search.value.trim());
