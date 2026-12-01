@@ -11,7 +11,7 @@ try {
   }
   if (args.includes('--generic') && args.includes('--policy')) throw new BoundaryError('Choose complete or generic scan');
   const report = scanBoundary(value('--repo') ?? '.', {
-    generic: args.includes('--generic'), policyFile: value('--policy'), scratch: value('--scratch'), reportFile: value('--report'),
+    allRefs: args.includes('--all-refs'), generic: args.includes('--generic'), policyFile: value('--policy'), scratch: value('--scratch'), reportFile: value('--report'),
   });
   console.log(`${report.complete ? 'Complete boundary PASS' : 'GENERIC PRECHECK ONLY'}: ${report.commits} commits, ${report.objects} objects, ${report.blobs} blobs, ${report.refs.length} refs; gitleaks ${report.gitleaks.version}`);
 } catch (error) {

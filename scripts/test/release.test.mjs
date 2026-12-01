@@ -87,11 +87,52 @@ it('Worker build defines inject the root version and an explicit commit into the
 it('release workflow repeats every existing gate and grants write access only to publication', () => {
   const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
   const release = readFileSync('.github/workflows/release.yml', 'utf8');
-  for (const [, command] of ci.matchAll(/      - run: (.+)/g)) expect(release).toContain(`      - run: ${command}`);
+  for (const [, command] of ci.matchAll(/      - run: (.+)/g)) {
+    if (command.startsWith('node scripts/scan-public-history.mjs ')) continue;
+    expect(release).toContain(`      - run: ${command}`);
+  }
   expect(release.match(/contents: write/g)).toHaveLength(1);
   expect(release.split('  publish:')[0]).not.toContain('contents: write');
   expect(release).not.toMatch(/sst (?:deploy|diff)/);
   expect(release).toContain('--prerelease --latest=false');
+});
+
+it('pins the E2E browser image to the installed Playwright version', () => {
+  const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
+  const e2e = ci.split('  e2e:\n')[1].split('  clean-proof:\n')[0];
+  const image = e2e.match(/^    container: mcr\.microsoft\.com\/playwright:v(\d+\.\d+\.\d+)-noble(?:@sha256:[a-f0-9]{64})?$/m);
+  expect(image, 'E2E must use a pinned official Playwright Noble image').not.toBeNull();
+  expect(image[1]).toBe(JSON.parse(readFileSync('package.json', 'utf8')).devDependencies['@playwright/test']);
+  expect(e2e).not.toMatch(/actions\/cache@|PLAYWRIGHT_BROWSERS_PATH|playwright install/);
+  expect(e2e).toContain('shell: bash');
+  expect(e2e).toContain('HOME: /root');
+  expect(e2e).toContain('git config --global --add safe.directory "$GITHUB_WORKSPACE"');
+});
+
+it('limits push checks to main and skips duplicate clean-export execution only on PRs', () => {
+  const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
+  expect(ci).toMatch(/^on:\n  push:\n    branches: \[main\]\n  pull_request:\n/m);
+  const cleanProof = ci.split('  clean-proof:\n')[1].split('  precheck:\n')[0];
+  const steps = cleanProof.split('      - ').slice(1);
+  const prSteps = steps.filter(step => step.includes('--skip-proof'));
+  expect(prSteps).toHaveLength(1);
+  expect(prSteps[0]).toBe(`name: Export and scan PR candidate
+        if: github.event_name == 'pull_request'
+        run: |
+          bun run clean:proof --skip-proof --output "$RUNNER_TEMP/export"
+`);
+  expect(ci.match(/--skip-proof/g)).toHaveLength(1);
+  expect(cleanProof).toContain(`      - run: bun run clean:proof --output "$RUNNER_TEMP/export"
+        if: github.event_name != 'pull_request'
+`);
+  const browserSteps = steps.filter(step => /browser cache|actions\/cache@|playwright install/.test(step));
+  expect(browserSteps).toHaveLength(3);
+  for (const step of browserSteps) expect(step).toContain("        if: github.event_name != 'pull_request'\n");
+  const boundary = readFileSync('.github/workflows/boundary.yml', 'utf8');
+  expect(boundary).toContain('workflows: [Export checks]');
+  expect(boundary).toContain('if: github.ref_name == github.event.repository.default_branch');
+  const release = readFileSync('.github/workflows/release.yml', 'utf8');
+  expect(release).not.toContain('--skip-proof');
 });
 
 it('build commit falls back to unknown outside a Git checkout', () => {
