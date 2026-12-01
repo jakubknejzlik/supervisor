@@ -48,7 +48,10 @@ Preparation stays in the existing private source repository. The reviewed clean
 export is published directly to its final repository (below); there is no
 intermediate staging repository. Hosted integration CI checks out
 `github.event.pull_request.head.sha` (or `github.sha` on push) and passes that exact
-SHA to `clean:proof`. Its log records `Source <sha>`, `Tree <tree-hash>`,
+SHA to `clean:proof`. On PRs it uses `--skip-proof` for export, generic boundary
+scan and bundle clone validation; the parallel unit and E2E jobs cover execution.
+On main pushes and releases the clean export runs the full proof. Its log records
+`Source <sha>`, `Tree <tree-hash>`,
 `Root <root-commit>`, `Files <count>` and `Boundary GENERIC ONLY @ <sha>`.
 It is a generic precheck only. Never provide a repository secret, protected input
 or private policy to CI executing candidate code; do not use `pull_request_target`
@@ -124,7 +127,11 @@ commit metadata and a ref name. No real secret is used.
 
 ## Public CI and local protected audit
 
-The exported checks workflow runs on every push (including tags) and PR. It quietly
+The exported checks workflow runs on pushes to `main` and on PRs, avoiding duplicate
+push runs for PR branches. Tags use the release workflow, which retains the full
+clean-export proof. PR clean exports use `--skip-proof`: export, generic boundary
+scan and bundle clone validation only, with no browser setup in that job. Main
+pushes retain the full clean-export proof. It quietly
 initializes/fetches/checks out the exact candidate, suppressing both
 Git output streams (including failure diagnostics) before scanning. It fetches only
 the candidate commit and its full, non-shallow history, without fetching other

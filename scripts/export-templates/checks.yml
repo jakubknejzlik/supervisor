@@ -1,6 +1,7 @@
 name: Export checks
 on:
   push:
+    branches: [main]
   pull_request:
 permissions:
   contents: read
@@ -167,14 +168,22 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - run: bun install --frozen-lockfile
       - name: Use explicit browser cache
+        if: github.event_name != 'pull_request'
         run: |
           echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright" >> "$GITHUB_ENV"
       - uses: actions/cache@v4
+        if: github.event_name != 'pull_request'
         with:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-${{ hashFiles('bun.lock') }}
       - run: bunx --no-install playwright install --with-deps chromium webkit
+        if: github.event_name != 'pull_request'
       - run: bun run clean:proof --output "$RUNNER_TEMP/export"
+        if: github.event_name != 'pull_request'
+      - name: Export and scan PR candidate
+        if: github.event_name == 'pull_request'
+        run: |
+          bun run clean:proof --skip-proof --output "$RUNNER_TEMP/export"
   precheck:
     needs: [scan, unit, e2e, clean-proof]
     if: always()
