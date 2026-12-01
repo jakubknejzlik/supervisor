@@ -217,7 +217,10 @@
     "setup/cloudflare.d.mts",
     "scripts/attachment-offline-proof.mjs",
     "apps/worker/src/base-path.ts",
-    "apps/worker/test/relay.mjs"
+    "apps/worker/test/relay.mjs",
+    "scripts/e2e-remote-dashboard.mjs",
+    "scripts/test/remote-dashboard.test.mjs",
+    "apps/dashboard/test/e2e/remote-dashboard.spec.mjs"
   ],
   "engines": {
     "node": ">=22"
