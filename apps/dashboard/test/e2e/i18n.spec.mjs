@@ -147,10 +147,13 @@ test('static fallback negotiates navigator.languages and errors remain switchabl
     });
     await page.goto('http://locale.test/');
     await expect(page.locator('html')).toHaveAttribute('lang', 'cs');
-    await expect(page.locator('#result-count')).toHaveText('Data přehledu se nepodařilo načíst. Obnovte stránku.');
+    await expect(page.locator('#dashboard-status')).toHaveAttribute('role', 'status');
+    await expect(page.locator('#dashboard-status')).toHaveClass('sr-only');
+    await expect(page.locator('#dashboard-status')).toHaveAttribute('aria-live', 'polite');
+    await expect(page.locator('#dashboard-status')).toHaveText('Data přehledu se nepodařilo načíst. Obnovte stránku.');
     await page.locator('#locale').selectOption('en');
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-    await expect(page.locator('#result-count')).toHaveText('Dashboard data could not be loaded. Refresh the page.');
+    await expect(page.locator('#dashboard-status')).toHaveText('Dashboard data could not be loaded. Refresh the page.');
     await expect(page.getByRole('searchbox', { name: 'Search dashboard' })).toBeVisible();
   } finally { await context.close(); }
 });
@@ -164,10 +167,10 @@ async function expectThemeIcon(page, choice) {
   }
 }
 
-async function keyboardFocus(page, selector) {
+async function keyboardFocus(page, selector, key = 'Tab') {
   // Reach each native select through the actual tab sequence.
   for (let i = 0; i < 20; i++) {
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(key);
     if (await page.locator(selector).evaluate(node => node === document.activeElement)) {
       expect(await page.locator(selector).evaluate(node => node.matches(':focus-visible'))).toBe(true);
       return;
@@ -504,54 +507,61 @@ for (const scheme of ['light', 'dark']) test(`filter arrows: ${scheme} spacing, 
     }
 
     const originalViewport = page.viewportSize();
-    const initialStyles = await page.locator('.filters select').evaluateAll(nodes => nodes.map(node => {
-      const css = getComputedStyle(node);
-      return [css.appearance, css.backgroundPositionX, css.backgroundPositionY, css.paddingRight];
-    }));
-    for (const styles of initialStyles) expect(styles).toEqual(['none', 'calc(100% - 11px)', '50%', '38px']);
-    // Stress both selected labels at 320px, including in the desktop project.
-    await page.locator('.filters select').evaluateAll(nodes => {
-      for (const node of nodes) node.selectedOptions[0].textContent = 'A deliberately long selected filter label that must stay clear of the dropdown arrow';
-    });
-    await page.setViewportSize({ width: 320, height: 800 });
-    const geometry = await page.locator('.filters select').evaluateAll(async nodes => Promise.all(nodes.map(async node => {
-      const css = getComputedStyle(node), rect = node.getBoundingClientRect();
-      const arrow = new Image(); arrow.src = css.backgroundImage.slice(5, -2); await arrow.decode();
-      const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d'); ctx.font = css.font;
-      const paddingRight = parseFloat(css.paddingRight), borderRight = parseFloat(css.borderRightWidth);
-      return {
-        appearance: css.appearance, positionX: css.backgroundPositionX, positionY: css.backgroundPositionY,
-        image: css.backgroundImage, repeat: css.backgroundRepeat, scheme: css.colorScheme,
-        paddingRight, arrowWidth: arrow.naturalWidth, arrowHeight: arrow.naturalHeight,
-        textOverflow: css.textOverflow, overflow: css.overflow, whiteSpace: css.whiteSpace,
-        textWidth: ctx.measureText(node.selectedOptions[0].textContent).width,
-        availableWidth: node.clientWidth - parseFloat(css.paddingLeft) - paddingRight,
-        textClipRight: rect.right - borderRight - paddingRight,
-        arrowLeft: rect.right - borderRight - 11 - arrow.naturalWidth,
-        width: rect.width, parentWidth: node.parentElement.getBoundingClientRect().width,
-      };
-    })));
-    for (const control of geometry) {
-      expect(control.appearance).toBe('none');
-      expect(control.positionX).toBe('calc(100% - 11px)');
-      expect(control.positionY).toBe('50%');
-      expect(control.repeat).toBe('no-repeat');
-      expect(control.scheme).toBe(scheme);
-      expect(control.paddingRight).toBe(38);
-      expect(control.arrowWidth).toBe(16); expect(control.arrowHeight).toBe(16);
-      expect(control.textOverflow).toBe('ellipsis'); expect(['hidden', 'clip']).toContain(control.overflow);
-      expect(control.whiteSpace).toBe('nowrap');
-      expect(control.textWidth).toBeGreaterThan(control.availableWidth);
-      expect(control.textClipRight).toBeLessThan(control.arrowLeft);
-      expect(control.width).toBe(control.parentWidth);
+    for (const locale of ['en', 'cs']) {
+      await page.locator('#locale').selectOption(locale);
+      for (const width of [...new Set([originalViewport.width, 320, 650, 1050])]) {
+        await page.setViewportSize({ width, height: 800 });
+        const initialStyles = await page.locator('.filters select').evaluateAll(nodes => nodes.map(node => {
+          const css = getComputedStyle(node);
+          return [css.appearance, css.backgroundPositionX, css.backgroundPositionY, css.paddingRight];
+        }));
+        for (const styles of initialStyles) expect(styles).toEqual(['none', 'calc(100% - 11px)', '50%', '38px']);
+        // Stress clipping at the narrowest width in both languages.
+        if (width === 320) await page.locator('.filters select').evaluateAll(nodes => {
+          for (const node of nodes) node.selectedOptions[0].textContent = 'A deliberately long selected filter label that must stay clear of the dropdown arrow'.repeat(2);
+        });
+        const geometry = await page.locator('.filters select').evaluateAll(async nodes => Promise.all(nodes.map(async node => {
+          const css = getComputedStyle(node), rect = node.getBoundingClientRect();
+          const arrow = new Image(); arrow.src = css.backgroundImage.slice(5, -2); await arrow.decode();
+          const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d'); ctx.font = css.font;
+          const paddingRight = parseFloat(css.paddingRight), borderRight = parseFloat(css.borderRightWidth);
+          return {
+            appearance: css.appearance, positionX: css.backgroundPositionX, positionY: css.backgroundPositionY,
+            image: css.backgroundImage, repeat: css.backgroundRepeat, scheme: css.colorScheme,
+            paddingRight, arrowWidth: arrow.naturalWidth, arrowHeight: arrow.naturalHeight,
+            trailingInset: parseFloat(css.backgroundPositionX.match(/([\d.]+)px/)[1]),
+            size: css.backgroundSize,
+            textOverflow: css.textOverflow, overflow: css.overflow, whiteSpace: css.whiteSpace,
+            textWidth: ctx.measureText(node.selectedOptions[0].textContent).width,
+            availableWidth: node.clientWidth - parseFloat(css.paddingLeft) - paddingRight,
+            textClipRight: rect.right - borderRight - paddingRight,
+            arrowLeft: rect.right - borderRight - 11 - arrow.naturalWidth,
+            width: rect.width, parentWidth: node.parentElement.getBoundingClientRect().width,
+          };
+        })));
+        for (const control of geometry) {
+          expect(control.appearance).toBe('none');
+          expect(control.positionX).toBe('calc(100% - 11px)');
+          expect(control.positionY).toBe('50%');
+          expect(control.repeat).toBe('no-repeat');
+          expect(control.scheme).toBe(scheme);
+          expect(control.trailingInset).toBeGreaterThanOrEqual(8);
+          expect(control.size).toBe('16px 16px');
+          expect(control.paddingRight).toBe(38);
+          expect(control.arrowWidth).toBe(16); expect(control.arrowHeight).toBe(16);
+          expect(control.textOverflow).toBe('ellipsis'); expect(['hidden', 'clip']).toContain(control.overflow);
+          expect(control.whiteSpace).toBe('nowrap');
+          if (width === 320) expect(control.textWidth).toBeGreaterThan(control.availableWidth);
+          expect(control.textClipRight).toBeLessThan(control.arrowLeft);
+          expect(control.width).toBeLessThanOrEqual(control.parentWidth);
+        }
+        for (const property of ['positionX', 'positionY', 'image', 'paddingRight']) expect(geometry[0][property]).toBe(geometry[1][property]);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        await page.reload();
+        await expect(page.locator('#state option')).toHaveCount(2);
+      }
     }
-    for (const property of ['positionX', 'positionY', 'image', 'paddingRight']) expect(geometry[0][property]).toBe(geometry[1][property]);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    if (test.info().project.name === 'desktop') {
-      await page.setViewportSize(originalViewport);
-      await page.reload();
-      await expect(page.locator('#state option')).toHaveCount(2);
-    }
+    await page.setViewportSize(originalViewport);
     await page.locator('.filters').scrollIntoViewIfNeeded();
     await page.locator('.filters select').last().blur();
     await screenshot(page, { path: test.info().outputPath(`filters-${test.info().project.name}-${scheme}.png`) });
@@ -559,7 +569,7 @@ for (const scheme of ['light', 'dark']) test(`filter arrows: ${scheme} spacing, 
 });
 
 
-test('filtered tabs preserve selection and reveal matching completed records', async ({ browser }) => {
+test('filtered tabs preserve selection and reveal matching completed records', async ({ browser, browserName }) => {
   const write = await client.callTool({ name: 'upsert_record', arguments: { id: 'filters:completed', expectedRev: 0, patch: {
     name: 'Completed sample', agent: 'Sample', state: 'done', requestedFrom: [{ issuer, sub: 'test-subject' }],
   } } });
@@ -579,6 +589,20 @@ test('filtered tabs preserve selection and reveal matching completed records', a
       await expect(tab).toHaveText('Sample 0');
       await expect(all.locator('span')).toHaveText('1');
       await expect(reset).toBeHidden();
+      await expect(rows).toHaveCount(1);
+      await expect(page.locator('#result-count')).toHaveCount(0);
+      await expect(page.locator('body')).not.toContainText(/Showing \d+ of \d+ records|Zobrazeno \d+ z \d+ záznamů/);
+      const expectNoCountGap = async () => {
+        await expect(page.locator('.table-heading')).toBeHidden();
+        const gap = await page.evaluate(() => {
+          const tabs = document.querySelector('.agent-tabs').getBoundingClientRect();
+          const list = document.querySelector('#records').getBoundingClientRect();
+          const heading = document.querySelector('.table-heading').getBoundingClientRect();
+          return { gap: list.top - tabs.bottom, headingHeight: heading.height };
+        });
+        expect(gap).toEqual({ gap: 0, headingHeight: 0 });
+      };
+      await expectNoCountGap();
       await tab.click();
       await expect(tab).toHaveAttribute('aria-pressed', 'true');
       await expect(rows).toHaveCount(0);
@@ -600,11 +624,25 @@ test('filtered tabs preserve selection and reveal matching completed records', a
       await expect(rows).toHaveCount(1);
       await expect(action).toBeHidden();
       await expect(reset).toBeVisible();
+      const alignment = await reset.evaluate(node => {
+        const box = node.getBoundingClientRect(), row = node.parentElement.getBoundingClientRect();
+        return { rightGap: row.right - box.right, padding: parseFloat(getComputedStyle(node.parentElement).paddingRight), height: box.height };
+      });
+      expect(alignment.rightGap).toBe(alignment.padding);
+      expect(alignment.height).toBeGreaterThan(0);
+      await page.locator('#include-done').focus();
+      await keyboardFocus(page, '#reset', browserName === 'webkit' ? 'Alt+Tab' : 'Tab');
+      await all.click();
+      await expect(rows).toHaveCount(2);
+      await expect(all.locator('span')).toHaveText('2');
+      await tab.click();
+      await expect(rows).toHaveCount(1);
       await screenshot(page, { path: test.info().outputPath(`filtered-tabs-${locale}-included.png`), fullPage: true });
       await reset.click();
       await expect(tab).toHaveAttribute('aria-pressed', 'true');
       await expect(tab).toHaveText('Sample 0');
       await expect(reset).toBeHidden();
+      await expectNoCountGap();
       await expect(action).toBeVisible();
       await page.locator('#search').fill('no matching record');
       await expect(action).toBeHidden();
