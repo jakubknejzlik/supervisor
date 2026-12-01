@@ -57,12 +57,12 @@ it('repeats sample smoke without touching dev state and preserves existing non-s
   async function withDev(action) {
     const child = spawn('bun', [script, '--sample'], { cwd: dir, env: { ...env, SUPERVISOR_DEV_PORT: '0' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
-    const finished = new Promise(resolve => child.once('close', code => resolve(code)));
+    const finished = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
     try {
       const url = await new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error(`Dev startup timed out: ${output}`)), 15000);
         child.once('error', error => { clearTimeout(timer); reject(error); });
-        finished.then(code => { clearTimeout(timer); reject(new Error(`Dev exited ${code}: ${output}`)); });
+        finished.then(result => { clearTimeout(timer); reject(new Error(`Dev exited ${JSON.stringify(result)}: ${output}`)); });
         child.stderr.on('data', chunk => { output += chunk; });
         child.stdout.on('data', chunk => {
           output += chunk;
@@ -80,7 +80,10 @@ it('repeats sample smoke without touching dev state and preserves existing non-s
     } finally {
       child.kill('SIGTERM');
       const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
-      try { await finished; } finally { clearTimeout(timer); }
+      try {
+        expect(await finished, output).toEqual({ code: 0, signal: null });
+        expect(await readdir(env.TMPDIR)).toEqual([]);
+      } finally { clearTimeout(timer); }
     }
   }
   try {
