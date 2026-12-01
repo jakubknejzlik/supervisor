@@ -96,7 +96,7 @@ node scripts/scan-public-history.mjs --all-refs --policy "$POLICY" --scratch "$S
 ```
 
 The scanner rejects dirty or untracked release content, and empty, shallow, partial, grafted, replaced or alternate-object
-repositories. It enumerates all refs, commits and reachable objects (including
+repositories. With `--all-refs` it enumerates all refs, commits and reachable objects (including
 detached HEAD), visits every historical tree path/mode, inspects every blob once,
 and checks commit/annotated-tag metadata and ref names. Removed content and
 other-branch/tag-only objects remain in scope. Generic checks reject non-example
@@ -109,7 +109,9 @@ full ref name (`nameDigest`); findings reference that same identity. Reports nev
 include ref/tag names, paths, messages or content excerpts, including on rejection.
 Gitleaks uses pinned defaults plus one synthetic regression
 rule; no baseline, ignore file, inline suppression or environment config override
-is accepted. It scans all-ref full history and a materialization of current tracked
+is accepted. Without `--all-refs`, only HEAD and its reachable history are scanned,
+including by gitleaks; the report uses a digested HEAD identity. With `--all-refs`,
+gitleaks scans all-ref full history. Both modes scan a materialization of current tracked
 content. Ignored dependencies, build output and local config are not distributed
 inputs. A scanner error/nonzero exit always fails.
 
@@ -124,10 +126,12 @@ commit metadata and a ref name. No real secret is used.
 
 The exported checks workflow runs on every push (including tags) and PR. It quietly
 initializes/fetches/checks out the exact candidate, suppressing both
-Git output streams (including failure diagnostics) before scanning. It fetches all
-branches/tags with full history and retains the exact candidate. Frozen root
-install/test/typecheck/build/bundle checks, dev smoke, E2E, the fixture failures and
-a generic all-ref scan run without the private policy in **Export checks**. Generic
+Git output streams (including failure diagnostics) before scanning. It fetches only
+the candidate commit and its full, non-shallow history, without fetching other
+branch or tag refs. The generic precheck scans only HEAD and its reachable history;
+other branches are checked by their own CI. Frozen root
+install/test/typecheck/build/bundle checks, dev smoke, E2E and the fixture failures
+run without the private policy in **Export checks**. Generic
 findings fail CI; a green generic precheck does not certify the protected boundary.
 
 The protected policy normally stays local, outside Git. **Export boundary** follows
