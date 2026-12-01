@@ -117,7 +117,6 @@ const en = {
   "slack": "Slack",
   "slackMissing": "Slack not recorded",
   "link": "Link",
-  "resultCount": "Showing {shown} of {total} records · requests for you first",
   "copyFor": "Copy link: {name}",
   "copyField": "Link to copy",
   "copied": "Link copied",

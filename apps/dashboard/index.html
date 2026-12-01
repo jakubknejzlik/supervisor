@@ -53,7 +53,8 @@
       <div class="agent-tabs" role="group" aria-label="" data-i18n-aria-label="categoryFilter">
         <button type="button" data-category="" aria-pressed="true" data-i18n="allCategories"><span></span></button>
       </div>
-      <div class="table-heading"><p id="result-count" role="status" aria-live="polite"></p><button type="button" class="text-button" id="reset" hidden data-i18n="reset"></button></div>
+      <div class="table-heading" hidden><button type="button" class="text-button" id="reset" data-i18n="reset"></button></div>
+      <p id="dashboard-status" class="sr-only" role="status" aria-live="polite"></p>
       <div class="table-wrap" id="records" tabindex="-1">
         <table><caption class="sr-only" data-i18n="caption"></caption><thead><tr><th scope="col" data-i18n="taskAgent"></th><th scope="col" data-i18n="state"></th><th scope="col" data-i18n="checked"></th><th scope="col" data-i18n="links"></th><th scope="col"><span class="sr-only" data-i18n="copy"></span></th></tr></thead><tbody id="rows"></tbody></table>
         <div id="empty" class="empty" hidden><h2 data-i18n="emptyTitle"></h2><p id="empty-help" data-i18n="emptyHelp"></p><button type="button" class="text-button" id="show-completed" hidden data-i18n="includeDone"></button></div>
