@@ -97,6 +97,32 @@ it('release workflow repeats every existing gate and grants write access only to
   expect(release).toContain('--prerelease --latest=false');
 });
 
+it('limits push checks to main and skips duplicate clean-export execution only on PRs', () => {
+  const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
+  expect(ci).toMatch(/^on:\n  push:\n    branches: \[main\]\n  pull_request:\n/m);
+  const cleanProof = ci.split('  clean-proof:\n')[1].split('  precheck:\n')[0];
+  const steps = cleanProof.split('      - ').slice(1);
+  const prSteps = steps.filter(step => step.includes('--skip-proof'));
+  expect(prSteps).toHaveLength(1);
+  expect(prSteps[0]).toBe(`name: Export and scan PR candidate
+        if: github.event_name == 'pull_request'
+        run: |
+          bun run clean:proof --skip-proof --output "$RUNNER_TEMP/export"
+`);
+  expect(ci.match(/--skip-proof/g)).toHaveLength(1);
+  expect(cleanProof).toContain(`      - run: bun run clean:proof --output "$RUNNER_TEMP/export"
+        if: github.event_name != 'pull_request'
+`);
+  const browserSteps = steps.filter(step => /browser cache|actions\/cache@|playwright install/.test(step));
+  expect(browserSteps).toHaveLength(3);
+  for (const step of browserSteps) expect(step).toContain("        if: github.event_name != 'pull_request'\n");
+  const boundary = readFileSync('.github/workflows/boundary.yml', 'utf8');
+  expect(boundary).toContain('workflows: [Export checks]');
+  expect(boundary).toContain('if: github.ref_name == github.event.repository.default_branch');
+  const release = readFileSync('.github/workflows/release.yml', 'utf8');
+  expect(release).not.toContain('--skip-proof');
+});
+
 it('build commit falls back to unknown outside a Git checkout', () => {
   const parent = resolve(tmpdir()); mkdirSync(parent, { recursive: true });
   const scratch = mkdtempSync(join(parent, 'build-info-'));
