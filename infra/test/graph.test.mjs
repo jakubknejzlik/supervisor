@@ -146,4 +146,7 @@ it('keeps the default Access graph when allowedIdps is omitted', async () => {
   expect(explicit).toHaveLength(2);
   for (const app of omitted) expect(app.allowedIdps).toEqual(['onetimepin']);
   expect(omitted).toEqual(explicit);
+  const configured = await applications({ ...input, allowedIdps: ['00000000-0000-4000-8000-000000000001'] });
+  expect(configured).toHaveLength(2);
+  for (const app of configured) expect(app.allowedIdps).toEqual(['00000000-0000-4000-8000-000000000001']);
 });
