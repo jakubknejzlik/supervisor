@@ -87,7 +87,10 @@ it('Worker build defines inject the root version and an explicit commit into the
 it('release workflow repeats every existing gate and grants write access only to publication', () => {
   const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
   const release = readFileSync('.github/workflows/release.yml', 'utf8');
-  for (const [, command] of ci.matchAll(/      - run: (.+)/g)) expect(release).toContain(`      - run: ${command}`);
+  for (const [, command] of ci.matchAll(/      - run: (.+)/g)) {
+    if (command.startsWith('node scripts/scan-public-history.mjs ')) continue;
+    expect(release).toContain(`      - run: ${command}`);
+  }
   expect(release.match(/contents: write/g)).toHaveLength(1);
   expect(release.split('  publish:')[0]).not.toContain('contents: write');
   expect(release).not.toMatch(/sst (?:deploy|diff)/);

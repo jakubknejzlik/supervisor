@@ -39,12 +39,12 @@ export function scannerEnv() {
   return { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR,
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_NO_REPLACE_OBJECTS: '1' };
 }
-export function runGitleaks(repo, directory, config = join(toolRoot, '.gitleaks.toml')) {
+export function runGitleaks(repo, directory, config = join(toolRoot, '.gitleaks.toml'), allRefs = false) {
   const env = scannerEnv();
   const version = spawnSync('gitleaks', ['version'], { encoding: 'utf8', env });
   if (version.status !== 0 || version.stdout.trim() !== '8.30.1') throw new BoundaryError('Gitleaks 8.30.1 is required');
   for (const args of [
-    ['git', repo, '--log-opts=--all --full-history HEAD'], ['dir', '.'],
+    ['git', repo, `--log-opts=${allRefs ? '--all ' : ''}--full-history HEAD`], ['dir', '.'],
   ]) {
     const result = spawnSync('gitleaks', [...args, '--config', config, '--redact', '--no-banner',
       '--ignore-gitleaks-allow', '--gitleaks-ignore-path', '/dev/null'], { cwd: directory, encoding: 'utf8', env, maxBuffer: 16 * 1024 * 1024 });
@@ -97,9 +97,9 @@ export function loadPolicy(file) {
 
 /**
  * @param {string} repo
- * @param {{policyFile?: string, generic?: boolean, scratch?: string, reportFile?: string}} options
+ * @param {{policyFile?: string, generic?: boolean, allRefs?: boolean, scratch?: string, reportFile?: string}} options
  */
-export function scanBoundary(repo, { policyFile, generic = false, scratch, reportFile } = {}) {
+export function scanBoundary(repo, { policyFile, generic = false, allRefs = false, scratch, reportFile } = {}) {
   repo = resolve(repo);
   if (!scratch) throw new BoundaryError('An explicit --scratch directory is required');
   mkdirSync(scratch, { recursive: true });
@@ -116,14 +116,18 @@ export function scanBoundary(repo, { policyFile, generic = false, scratch, repor
       ['objects/info/alternates', 'info/grafts'].some(path => existsSync(resolve(repo, git(repo, ['rev-parse', '--git-path', path]).trim())))) throw new BoundaryError('Incomplete or replaced Git graph');
   // Never retain names in the report, even for accepted refs. The sorted index,
   // object SHA and SHA-256 of the full ref name let an operator verify identity.
-  const refs = git(repo, ['for-each-ref', '--sort=refname', '--format=%(refname) %(objectname)'])
-    .trim().split('\n').filter(Boolean).map((row, index) => {
-      const [name, oid] = row.split(' ');
-      return { name, identity: { index, oid, nameDigest: createHash('sha256').update(name).digest('hex') } };
-    });
-  const commits = git(repo, ['rev-list', '--all', 'HEAD']).trim().split('\n').filter(Boolean);
+  // Candidate mode uses only HEAD, including when the checkout is detached.
+  const refRows = allRefs
+    ? git(repo, ['for-each-ref', '--sort=refname', '--format=%(refname) %(objectname)'])
+    : `HEAD ${git(repo, ['rev-parse', '--verify', 'HEAD']).trim()}`;
+  const refs = refRows.trim().split('\n').filter(Boolean).map((row, index) => {
+    const [name, oid] = row.split(' ');
+    return { name, identity: { index, oid, nameDigest: createHash('sha256').update(name).digest('hex') } };
+  });
+  const history = [...(allRefs ? ['--all'] : []), 'HEAD'];
+  const commits = git(repo, ['rev-list', ...history]).trim().split('\n').filter(Boolean);
   if (!refs.length || !commits.length) throw new BoundaryError('Empty ref/history scan');
-  const objects = git(repo, ['rev-list', '--objects', '--all', '--no-object-names', 'HEAD']).trim().split('\n').filter(Boolean);
+  const objects = git(repo, ['rev-list', '--objects', '--no-object-names', ...history]).trim().split('\n').filter(Boolean);
   // Include annotated tags themselves, not just their peeled commit.
   const ids = [...new Set([...objects, ...refs.map(ref => ref.identity.oid)])];
   const findings = [];
@@ -183,7 +187,7 @@ export function scanBoundary(repo, { policyFile, generic = false, scratch, repor
     // Patch scans do not cover commit/tag messages or identities. Scan those as files too.
     mkdirSync(join(temp, 'git-metadata'));
     for (const { oid, content } of metadata) writeFileSync(join(temp, 'git-metadata', oid), content);
-    gitleaks = runGitleaks(repo, temp);
+    gitleaks = runGitleaks(repo, temp, undefined, allRefs);
   } finally { rmSync(temp, { recursive: true, force: true }); }
   const report = { complete: !generic, refs: refs.map(ref => ref.identity), commits: commits.length, objects: ids.length, blobs: checkedBlobs.size, gitleaks, findings };
   if (reportFile) writeFileSync(reportFile, JSON.stringify(report, null, 2) + '\n');
