@@ -1,5 +1,14 @@
 # Supervisor
 
+## What is Supervisor?
+
+Supervisor gives people coordinating work with AI agents a shared dashboard for
+tracking tasks. They can see each task's current state, who is responsible, what
+happens next and its history, including progress and decisions.
+
+Agents use Supervisor's MCP server to report their work and update tasks, keeping
+the dashboard current so people can follow progress and see where input is needed.
+
 A dashboard and MCP server backed by a Cloudflare Worker and SQLite Durable Object.
 The root Bun workspace supports local development, a config-driven clean-account
 deployment graph, and sanitized exports with fresh history. See the
