@@ -148,3 +148,70 @@ never printed. Do not paste token caches or file bytes into reports.
 | `network_error`, `upload_pending`, `lease_held` | Repeat the same upload command; its persisted key is retained. |
 | `idempotency_conflict` | Stop and inspect the command's effective metadata; never force key reuse for changed metadata. |
 | `resource_mismatch`, `issuer_mismatch`, `invalid_endpoint`, `pkce_required` | Fix server discovery configuration; there is no insecure bypass. |
+
+## Operator dashboard acceptance
+
+After deploying with attachments enabled, create synthetic tasks and upload a PNG
+and a deliberately hostile HTML EML through MCP. Keep the original bytes to compute
+their SHA-256 values. The EML should contain readable headers/body, an external image
+or fetch probe, and a script/event handler that sets
+`window.__attachmentScriptExecuted = true`. Obtain an authenticated Playwright
+`storageState` file separately. This harness never logs in or handles credentials.
+Keep that file and all evidence private and outside version control.
+
+Create a JSON fixture manifest using the actual synthetic IDs, names, hashes, and
+expected readable EML text (replace the placeholders):
+
+```json
+{
+  "taskId": "SYNTHETIC_TASK_ID",
+  "files": [
+    { "kind": "png", "fileId": "PNG_FILE_ID", "name": "Synthetic.png", "sha256": "LOWERCASE_SHA256" },
+    { "kind": "eml", "fileId": "EML_FILE_ID", "name": "Synthetic.eml", "sha256": "LOWERCASE_SHA256", "headers": { "subject": "Synthetic subject" }, "body": "Readable synthetic body" }
+  ],
+  "shared": { "otherTaskId": "OTHER_SYNTHETIC_TASK_ID", "fileId": "PNG_FILE_ID" }
+}
+```
+
+Set `DASHBOARD_BASE_URL` to the explicit HTTPS dashboard URL (including any path
+prefix), and `DASHBOARD_STORAGE_STATE` to the operator's state file path. There is no
+endpoint default. Run with the existing absolute browser cache path:
+
+```sh
+node scripts/e2e-remote-dashboard.mjs --manifest ./fixture-manifest.json --out ./acceptance-evidence
+```
+
+`--base-url` and `--storage-state` override those environment variables. All projects
+from `playwright.config.mjs` run: desktop, mobile WebKit, and mobile Chromium.
+Named steps check the task list, Live connection, both previews, readable email,
+script/remote-load isolation, viewport overflow, exact download hashes, and anonymous
+preview/download denial in a fresh context without storageState. Unexpected preview
+requests are intercepted and aborted before leaving the browser.
+
+Optionally add `--shared-unlink` after linking the selected file to both manifest
+tasks. After the viewport checks, the harness pauses in the terminal: unlink only
+the original association through MCP, then type `UNLINKED`. It verifies the removed
+association returns 404 and the other task still previews/downloads the file. The
+harness itself performs no MCP mutations. Add `--sign-out` to check the English and
+Czech footer link and keyboard access in every project; the final step clicks Sign
+out and reopens the dashboard in the same context, requiring Access authentication
+and rejecting dashboard HTML. This invalidates the supplied session, so run it last.
+
+The output directory is mode 0700. `summary.json` records project/step results;
+on failure, `<step>.json` and a full-page `<step>.png` use step names prefixed
+with the project name. Failure JSON includes assertion message, stack, current URL,
+last response status and redacted headers, console errors, and screenshot path.
+Cookies, authorization and `cf-access-*` headers are redacted. Treat URLs, console
+messages, screenshots and fixture content as private. A failure stops the run with
+a nonzero exit code; fix it and use a new evidence directory for the next run.
+
+Local regression coverage uses the same synthetic Worker/R2/SQLite runtime as the
+attachments e2e and a local HTTP session adapter. It produces storageState locally,
+checks all preview/permission/shared steps across the project matrix, and verifies
+navigation to the logout path only. It does **not** verify Access session invalidation
+or any deployed instance:
+
+```sh
+bun run build:assets
+bunx --no-install playwright test remote-dashboard.spec.mjs --project=desktop
+```
