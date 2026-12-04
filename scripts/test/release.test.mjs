@@ -9,6 +9,17 @@ import { latestSchema } from '@supervisor/core/release';
 import { buildDefines } from '../build-info.mjs';
 import { build } from 'esbuild';
 
+it('resolves the shipped side-chat reference without home paths or hostnames', () => {
+  const skill = resolve('skills/supervisor/SKILL.md');
+  const entry = readFileSync(skill, 'utf8');
+  const target = entry.match(/\[[^\]]+\]\((references\/sidechat-workflow\.md)\)/)?.[1];
+  expect(target).toBe('references/sidechat-workflow.md');
+  const reference = readFileSync(new URL(target, pathToFileURL(skill)), 'utf8');
+  expect(reference.trim().length).toBeGreaterThan(0);
+  expect(reference).not.toMatch(/(?:~[\\/]|[\\/](?:Users|home)[\\/]|[A-Z]:\\Users\\)/i);
+  expect(reference).not.toMatch(/(?:[a-z][a-z0-9+.-]*:\/\/|\blocalhost\b|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b)/i);
+});
+
 it('requires substantive agent notes for stable releases, without borrowing the next section', () => {
   const title = '# Supervisor v0.2.0\n';
   for (const notes of ['', 'Changes', "## What's new for agents\n\n## Upgrade\nUpgrade first", "## What's new for agents\n<!-- TODO -->\n### Capability\n- "]) {

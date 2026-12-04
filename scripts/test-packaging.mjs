@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, readFile, writeFile, cp, rm, readdir } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
@@ -39,6 +39,8 @@ try {
   delete env.CLOUDFLARE_API_TOKEN; delete env.GH_TOKEN; delete env.GITHUB_TOKEN;
   const packed = JSON.parse(await command('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', scratch], { cwd: source, env }));
   const paths = packed[0].files.map(file => file.path);
+  const referencePath = 'skills/supervisor/references/sidechat-workflow.md';
+  assert.ok(paths.includes(referencePath), 'Packed skill must include its side-chat reference');
   assert.ok(paths.includes('release-manifest.json'));
   for (const path of paths) assert.ok(path === 'release-manifest.json' || boundary.files.some(file => file.to === path), `Unexpected packaged file: ${path}`);
   for (const path of new Set(boundary.files.map(file => file.to))) {
@@ -46,6 +48,21 @@ try {
   }
   const prefix = join(scratch, 'installed');
   await command('npm', ['install', '--prefix', prefix, '--ignore-scripts', '--omit=dev', '--package-lock=false', '--no-audit', '--no-fund', join(scratch, `supervisor-${version}.tgz`)], { env });
+  const installedRoot = join(prefix, 'node_modules/supervisor');
+  const skillPath = join(installedRoot, 'skills/supervisor/SKILL.md');
+  const skill = await readFile(skillPath, 'utf8');
+  const referenceLink = skill.match(/\[[^\]]+\]\((references\/sidechat-workflow\.md)\)/)?.[1];
+  assert.ok(referenceLink, 'Installed skill must link to its side-chat reference');
+  const reference = await readFile(resolve(dirname(skillPath), referenceLink), 'utf8');
+  assert.equal(reference, await readFile(join(root, referencePath), 'utf8'));
+  // Exercise only setup's local source-copy stage, without preflight or deployment.
+  const { createProject } = await import(pathToFileURL(join(installedRoot, 'setup/project.mjs')));
+  const project = join(scratch, 'project');
+  await createProject(project, pathToFileURL(installedRoot + '/'), {}, null, manifest);
+  const copiedSkill = join(project, 'skills/supervisor/SKILL.md');
+  assert.equal(await readFile(copiedSkill, 'utf8'), skill);
+  assert.equal(await readFile(resolve(dirname(copiedSkill), referenceLink), 'utf8'), reference);
+  console.log('installed skill: PASS (entry point links to bundled reference; setup copies both)');
   const installed = join(prefix, 'node_modules/.bin/supervisor');
   // Non-command dispatch retains the legacy top-level usage (including exit 1).
   const baseline = JSON.parse(await readFile(join(root, 'cli/test/setup-baseline.json'), 'utf8'));
