@@ -20,9 +20,17 @@ const assertions = Object.fromEntries(await Promise.all(Object.entries(audiences
 ])));
 const persist = smoke ? await mkdtemp(join(tmpdir(), 'supervisor-dev-smoke-')) : resolve('.local/dev');
 let mf!: Awaited<ReturnType<typeof runtime>>;
+const signals = ['SIGINT', 'SIGTERM'] as const;
+if (!smoke) for (const signal of signals) process.on(signal, async () => { await mf?.dispose(); process.exit(0); });
 async function start() {
   await buildAssets();
+  const listeners = new Map(signals.map(signal => [signal, new Set(process.listeners(signal))]));
   mf = await runtime(keys.jwks, { port, persist, audiences: { '127.0.0.1': audiences, localhost: audiences }, extraBindings: { TEST_LOCAL_ASSERTION: JSON.stringify(assertions), ...(process.argv.includes('--attachments') ? { ATTACHMENTS_ENABLED: 'true' } : {}) } });
+  // Miniflare's synchronous signal hooks exit before async disposal can finish.
+  // Keep the dev server's handlers and let dispose() stop workerd before cleanup.
+  if (!smoke) for (const signal of signals) for (const listener of process.listeners(signal)) {
+    if (!listeners.get(signal)!.has(listener)) process.removeListener(signal, listener);
+  }
   return await mf.ready;
 }
 try {
@@ -40,7 +48,6 @@ try {
       if (response.status !== 200 || result.error || !result.result || result.result.isError) throw new Error(`Local sample seed failed (HTTP ${response.status}): ${JSON.stringify(result.error ?? toolError ?? result)}`);
     }
   }
-  console.log(`Local dashboard: ${url} (synthetic identity, local SQLite only)`);
   if (smoke) {
     for (const path of ['/', '/app.js', '/api/data.json']) {
       const response = await mf.dispatchFetch(new URL(path, url));
@@ -66,8 +73,9 @@ try {
         }, 150);
       });
     }
-    for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, async () => { await mf.dispose(); process.exit(0); });
   }
+  // Watch setup can block in Bun; announce readiness only once it is complete.
+  console.log(`Local dashboard: ${url} (synthetic identity, local SQLite only)`);
 } catch (error) {
   if (!smoke) await mf?.dispose();
   throw error;

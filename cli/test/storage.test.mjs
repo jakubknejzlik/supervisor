@@ -47,7 +47,11 @@ it.each(['root-mode', 'file-mode', 'root-symlink', 'file-symlink', 'receipt-syml
   if (scenario === 'dir-symlink') { await fs.rename(join(s.root, 'oauth'), join(s.root, 'other')); await fs.symlink(join(s.root, 'other'), join(s.root, 'oauth')); }
   if (scenario === 'file-symlink') { await fs.rename(s.path('oauth', id), join(dir, 'other.json')); await fs.symlink(join(dir, 'other.json'), s.path('oauth', id)); }
   if (scenario === 'receipt-symlink') { await fs.symlink(s.path('oauth', id), s.path('receipts', id)); action = () => s.receipt(id); }
-  if (scenario === 'lock-mode') await fs.writeFile(s.path('oauth', id) + '.lock', '{}', { mode: 0o644 });
+  if (scenario === 'lock-mode') {
+    const lock = s.path('oauth', id) + '.lock';
+    await fs.writeFile(lock, '{}', { mode: 0o600 });
+    await fs.chmod(lock, 0o644); // Set the invalid fixture mode independently of umask.
+  }
   if (scenario.startsWith('foreign')) {
     const target = scenario === 'foreign-root' ? s.root : s.path('oauth', id);
     const injected = new Storage({ configHome, stat: async path => { const info = await fs.lstat(path); return path === target ? Object.assign(Object.create(info), { uid: s.uid + 1 }) : info; } });
@@ -56,6 +60,7 @@ it.each(['root-mode', 'file-mode', 'root-symlink', 'file-symlink', 'receipt-syml
   await expect(action()).rejects.toThrow('insecure_storage');
   if (scenario === 'root-mode') expect((await fs.lstat(s.root)).mode & 0o777).toBe(0o755);
   if (scenario === 'file-mode') expect((await fs.lstat(s.path('oauth', id))).mode & 0o777).toBe(0o644);
+  if (scenario === 'lock-mode') expect((await fs.lstat(s.path('oauth', id) + '.lock')).mode & 0o777).toBe(0o644);
 });
 it('crash before rename preserves the old cache, generation increments and tmp is never observed as an entry', async () => {
   const { storage: s, configHome } = await tree();
