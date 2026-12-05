@@ -159,7 +159,8 @@ it.each(['unset', 'empty', 'valid', 'invalid-base64', 'invalid-gzip', 'corrupt-g
     if (kind !== 'unset') workflowEnv.BOUNDARY_POLICY_GZ = input[kind] ?? valid;
     const run = name => spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c',
       workflowBlock(protectedStep(name), 'run')], { cwd, env: workflowEnv, encoding: 'utf8' });
-    const candidate = fixture(`protected-candidate-${kind}`);
+    const fixtureData = pinnedFixture(`protected-candidate-${kind}`);
+    const candidate = fixtureData.repo;
     if (kind === 'finding' || kind === 'foreign-finding') {
       if (kind === 'foreign-finding') git(candidate, 'checkout', '-qb', 'foreign');
       writeFileSync(join(candidate, 'README.md'), literals.A[0]); commit(candidate, 'Synthetic finding');
@@ -167,13 +168,17 @@ it.each(['unset', 'empty', 'valid', 'invalid-base64', 'invalid-gzip', 'corrupt-g
       if (kind === 'foreign-finding') {
         copyFileSync('scripts/test/fixtures/synthetic-secret.txt', join(candidate, 'README.md')); commit(candidate, 'Foreign secret');
         git(candidate, 'checkout', '-qb', 'task', 'main');
-        writeFileSync(join(candidate, 'README.md'), 'Clean candidate\n'); commit(candidate, 'Candidate change');
+        writeFileSync(join(candidate, 'LICENSE'), 'Clean candidate\n'); commit(candidate, 'Candidate change');
       }
     }
     symlinkSync(candidate, join(cwd, 'candidate'));
-    symlinkSync(resolve('.'), join(cwd, 'trusted'));
+    mkdirSync(join(cwd, 'trusted/scripts'), { recursive: true });
+    for (const file of ['boundary-lib.mjs', 'boundary-baseline.mjs', 'boundary-self-check.mjs', 'scan-public-history.mjs', 'export-boundary.json']) copyFileSync(join('scripts', file), join(cwd, 'trusted/scripts', file));
+    copyFileSync('.gitleaks.toml', join(cwd, 'trusted/.gitleaks.toml'));
+    copyFileSync(fixtureData.baselineFile, join(cwd, 'trusted/scripts/boundary-baseline.json'));
     const statuses = []; let resultSummary = '';
     const sha = git(candidate, 'rev-parse', 'HEAD');
+    workflowEnv.SCAN_SHA = sha;
     const core = { summary: { addRaw(value) { resultSummary += value; return this; }, async write() {} } };
     const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
     const post = (name, outcome) => new AsyncFunction('github', 'context', 'core', 'process', workflowBlock(protectedStep(name), 'script'))(
@@ -445,4 +450,135 @@ it('keeps candidate CI and its template identical without fetching other branch 
   expect(ci).not.toMatch(/refs\/heads\/\*|refs\/tags\/\*|--all-refs|--depth|--shallow/);
   expect(ci).toContain('fetch --quiet --no-progress --no-tags origin "$SCAN_SHA"');
   expect(ci).toContain('node scripts/scan-public-history.mjs --generic');
+});
+
+function pinnedFixture(name, withSecret = false, treeLines = [literals.A[0]]) {
+  const repo = fixture(`baseline-${name}`);
+  writeFileSync(join(repo, 'README.md'), `${literals.D[0]}\n`); commit(repo, 'Historical marker');
+  const historical = git(repo, 'rev-parse', 'HEAD:README.md');
+  if (withSecret) {
+    copyFileSync('scripts/test/fixtures/synthetic-secret.txt', join(repo, 'README.md')); commit(repo, 'Historical credential fixture');
+  }
+  writeFileSync(join(repo, 'README.md'), `Before\n${treeLines.join('\n')}\nAfter\n`); commit(repo, 'Reviewed tree');
+  const trustedCommit = git(repo, 'rev-parse', 'HEAD');
+  const reportFile = join(scratch, `${name}-initial.json`);
+  try { scanBoundary(repo, { policyFile: policy, scratch, reportFile }); } catch { /* Capture findings, including secret failures. */ }
+  const findings = JSON.parse(readFileSync(reportFile, 'utf8')).findings;
+  const treeBlob = git(repo, 'rev-parse', 'HEAD:README.md');
+  const baseline = { trustedCommit, policySha256: createHash('sha256').update(readFileSync(policy)).digest('hex'), entries: findings.map(finding => ({
+    ...finding, scope: finding.object === treeBlob ? 'tree' : 'history', ...(finding.object === treeBlob ? { path: 'README.md' } : {}),
+  })) };
+  const baselineFile = join(scratch, `${name}-baseline.json`); writeFileSync(baselineFile, JSON.stringify(baseline));
+  return { repo, baseline, baselineFile, historical, reportFile: join(scratch, `${name}-result.json`) };
+}
+const baselineCases = [
+  ['P1 unchanged', true], ['P2 shifted line', true], ['P3 two shifts', true], ['P4 historical pinned blob', true],
+  ['F1 changed line', false], ['F2 copy', false], ['F3 rename', false], ['F4 delete and readd', false],
+  ['F5 revert', false], ['F6 intermediate commit', false], ['F7 same file copy', false], ['F8 commit message', false],
+  ['F9 merge', false], ['F10 unrelated root', false], ['F11 UNSET', false], ['F11 mismatch', false],
+  ['F12 historical secret', false], ['F13 historical blob reuse', false],
+];
+it.each(baselineCases)('protected baseline %s', (name, passes) => {
+  const data = pinnedFixture(name.replaceAll(' ', '-'), name.startsWith('F12'));
+  const { repo, baseline, baselineFile, historical, reportFile } = data;
+  const original = readFileSync(join(repo, 'README.md'), 'utf8');
+  const write = content => writeFileSync(join(repo, 'README.md'), content);
+  const save = () => commit(repo, 'Candidate change');
+  if (name.startsWith('P1')) { writeFileSync(join(repo, 'LICENSE'), 'Synthetic license\n'); save(); }
+  if (name.startsWith('P2') || name.startsWith('P3')) { write(`Prefix\n${original}`); save(); }
+  if (name.startsWith('P3')) { write(`Second prefix\nPrefix\n${original}`); save(); }
+  if (name.startsWith('P4')) { write(`${original}Suffix\n`); save(); }
+  if (name.startsWith('F1 ')) { write(original.replace(literals.A[0], `${literals.A[0]}x`)); save(); }
+  if (name.startsWith('F2')) { copyFileSync(join(repo, 'README.md'), join(repo, 'LICENSE')); save(); }
+  if (name.startsWith('F3')) { git(repo, 'mv', 'README.md', 'LICENSE'); save(); }
+  if (name.startsWith('F4')) { rmSync(join(repo, 'README.md')); save(); write(original); save(); }
+  if (name.startsWith('F5')) { write('Clean replacement\n'); save(); git(repo, '-c', 'commit.gpgsign=false', 'revert', '--no-edit', 'HEAD'); }
+  if (name.startsWith('F6')) { write(`${original}${literals.A[0]}x\n`); save(); write(original); save(); }
+  if (name.startsWith('F7')) { write(`${original}${literals.A[0]}\n`); save(); }
+  if (name.startsWith('F8')) git(repo, '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', literals.A[0]);
+  if (name.startsWith('F9')) {
+    git(repo, 'checkout', '-qb', 'side'); writeFileSync(join(repo, 'LICENSE'), 'Side\n'); save();
+    git(repo, 'checkout', '-q', 'main'); write(`${original}Main\n`); save();
+    git(repo, '-c', 'commit.gpgsign=false', 'merge', '--no-ff', '-m', 'Merge fixture', 'side');
+  }
+  if (name.startsWith('F10')) { git(repo, 'checkout', '--orphan', 'unrelated'); write(original); save(); }
+  if (name.startsWith('F11')) { baseline.policySha256 = name.endsWith('UNSET') ? 'UNSET' : '0'.repeat(64); writeFileSync(baselineFile, JSON.stringify(baseline)); }
+  if (name.startsWith('F13')) { writeFileSync(join(repo, 'LICENSE'), git(repo, 'cat-file', 'blob', historical)); save(); }
+  const options = { policyFile: policy, baselineFile, scratch, reportFile };
+  if (passes) {
+    const report = scanBoundary(repo, options);
+    expect(report.findings).toEqual([]);
+    expect(report.baseline).toMatchObject({ used: true, policyHashMatch: true, counts: { pinned: 2, new: 0 } });
+    if (name.startsWith('P2') || name.startsWith('P3') || name.startsWith('P4')) expect(report.baseline.counts.inherited).toBe(name.startsWith('P3') ? 2 : 1);
+  } else {
+    expect(() => scanBoundary(repo, options)).toThrow(name.startsWith('F11') ? /actual sha256: [a-f0-9]{64}/ : name.startsWith('F12') ? 'Gitleaks git failed' : 'Boundary failed');
+    const report = JSON.parse(readFileSync(reportFile, 'utf8'));
+    if (name.startsWith('F10')) expect(report.baseline.used).toBe(false);
+    else if (name.startsWith('F11')) expect(report.baseline.policyHashMatch).toBe(false);
+    else if (name.startsWith('F12')) expect(report.gitleaks.failed).toBe(true);
+    else expect(report.findings.some(finding => finding.category === (name.startsWith('F9') ? 'baseline-nonlinear' : name.startsWith('F13') ? 'D' : 'A'))).toBe(true);
+  }
+});
+
+it('rejects unpinned findings at the trusted commit and mismatched intended ref sets', () => {
+  const { repo, baseline, baselineFile } = pinnedFixture('unpinned');
+  baseline.entries.pop(); writeFileSync(baselineFile, JSON.stringify(baseline));
+  expect(() => scanBoundary(repo, { policyFile: policy, baselineFile, scratch })).toThrow('Boundary failed');
+  expect(() => scanBoundary(repo, { policyFile: policy, scratch, expectedCandidate: '0'.repeat(40) })).toThrow('Scanned ref set differs');
+  expect(() => scanBoundary(repo, { policyFile: policy, scratch, allRefs: true, expectedCandidate: baseline.trustedCommit })).toThrow('Scanned ref set differs');
+});
+
+it('runs all three local real-policy negative self-check cases with a synthetic policy', () => {
+  const { repo, baselineFile } = pinnedFixture('self-check');
+  const result = spawnSync(process.execPath, ['scripts/boundary-self-check.mjs', repo, policy, baselineFile, scratch], { env, encoding: 'utf8' });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toMatch(/copy PASS.*\nchanged-line PASS.*\nhistorical-blob PASS/);
+  for (const literal of Object.values(literals).flat()) expect(result.stdout + result.stderr).not.toContain(literal);
+});
+
+it.each(['remove-lines', 'delete-path'])('passes the full scan and all negative probes after complete remediation: %s', kind => {
+  const treeLines = Array.from({ length: 9 }, (_, index) => literals[['A', 'C', 'S'][index % 3]][0]);
+  const { repo, baseline, baselineFile } = pinnedFixture(`remediated-${kind}`, false, treeLines);
+  expect(baseline.entries.filter(entry => entry.scope === 'tree')).toHaveLength(9);
+  if (kind === 'delete-path') rmSync(join(repo, 'README.md'));
+  else writeFileSync(join(repo, 'README.md'), 'Before\nAfter\n');
+  commit(repo, 'Remove every approved tree line');
+  const report = scanBoundary(repo, { policyFile: policy, baselineFile, scratch });
+  expect(report).toMatchObject({ complete: true, findings: [],
+    baseline: { used: true, policyHashMatch: true, counts: { pinned: 10, inherited: 0, new: 0 } },
+    gitleaks: { historyExit: 0, directoryExit: 0 } });
+  const result = spawnSync(process.execPath, ['scripts/boundary-self-check.mjs', repo, policy, baselineFile, scratch], { env, encoding: 'utf8' });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toMatch(/copy PASS.*\nchanged-line PASS.*\nhistorical-blob PASS/);
+  for (const literal of Object.values(literals).flat()) expect(result.stdout + result.stderr).not.toContain(literal);
+});
+
+it.each(['tree', 'history'])('fails closed when the immutable %s probe object is missing', scope => {
+  const { repo, baseline, baselineFile } = pinnedFixture(`missing-probe-${scope}`);
+  baseline.entries.find(entry => entry.scope === scope).object = '0'.repeat(40);
+  writeFileSync(baselineFile, JSON.stringify(baseline));
+  const result = spawnSync(process.execPath, ['scripts/boundary-self-check.mjs', repo, policy, baselineFile, scratch], { env, encoding: 'utf8' });
+  expect(result.status).toBe(1);
+  expect(result.stdout).not.toContain('PASS');
+  expect(result.stderr).toBe('Protected boundary negative self-check failed; values redacted\n');
+});
+
+it.each(['binary', 'mode', 'identity', 'line-deletion'])('preserves complete checks with a baseline: %s', kind => {
+  const { repo, baselineFile, reportFile } = pinnedFixture(`additional-${kind}`);
+  if (kind === 'binary') writeFileSync(join(repo, 'LICENSE'), Buffer.from([0, 255]));
+  if (kind === 'mode') {
+    rmSync(join(repo, 'README.md')); symlinkSync('LICENSE', join(repo, 'README.md'));
+  }
+  if (kind === 'line-deletion') writeFileSync(join(repo, 'README.md'), `${literals.A[0]}\nAfter\n`);
+  if (kind === 'identity') execFileSync('git', ['-C', repo, '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'Identity fixture'], {
+    env: { ...env, GIT_AUTHOR_NAME: literals.A[0] }, stdio: 'pipe',
+  });
+  else commit(repo, 'Candidate change');
+  const options = { policyFile: policy, baselineFile, scratch, reportFile };
+  if (kind === 'line-deletion') expect(scanBoundary(repo, options).baseline.counts.inherited).toBe(1);
+  else {
+    expect(() => scanBoundary(repo, options)).toThrow('Boundary failed');
+    const categories = JSON.parse(readFileSync(reportFile, 'utf8')).findings.map(finding => finding.category);
+    expect(categories).toContain({ binary: 'binary', mode: 'path-or-mode', identity: 'A' }[kind]);
+  }
 });

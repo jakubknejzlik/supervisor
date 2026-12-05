@@ -700,6 +700,18 @@
     {
       "from": "apps/worker/test/relay.mjs",
       "to": "apps/worker/test/relay.mjs"
+    },
+    {
+      "from": "scripts/boundary-baseline.json",
+      "to": "scripts/boundary-baseline.json"
+    },
+    {
+      "from": "scripts/boundary-baseline.mjs",
+      "to": "scripts/boundary-baseline.mjs"
+    },
+    {
+      "from": "scripts/boundary-self-check.mjs",
+      "to": "scripts/boundary-self-check.mjs"
     }
   ]
 }

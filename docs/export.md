@@ -312,3 +312,33 @@ target or notes change requires new evidence. The release workflow also fetches
 all tags and runs the generic all-refs scan before creating either stable or
 prerelease Releases, failing closed on findings. That generic scan does not
 certify the protected boundary or authorize publication.
+
+### Protected boundary baseline
+
+The protected job loads `scripts/boundary-baseline.json` from its reviewed default-branch
+checkout, never from the candidate. It scans exactly `HEAD` at the requested candidate
+SHA and every object reachable from it. It does not fetch or audit unrelated branch or
+tag refs. `--expected-candidate` asserts this singleton ref set; `scannedRefs` records
+`HEAD` and its exact SHA. Other scan modes retain ref digests to avoid publishing
+untrusted names.
+
+The baseline pins only object, line and category at `trustedCommit`. Its policy hash
+covers the decoded JSON bytes, including whitespace. `UNSET` or a different hash
+fails the protected audit and prints the actual SHA-256 for a reviewed follow-up
+commit. No protected values are printed. Without an applicable ancestor baseline,
+the scanner performs the full scan without exceptions. Baselines cannot be combined
+with an all-ref scan.
+
+For later commits, approval follows unchanged lines at the same path through each
+single-parent diff. Copies, renamed paths, changed lines, deleted and reintroduced
+content, and merges receive no inherited approval. Every intermediate commit is
+checked. Metadata, paths, modes and Gitleaks retain their full checks. Report counts
+mean pinned object findings, inherited finding occurrences in changed paths, and
+rejected new findings. Pinned counts include the original tree and history objects;
+inherited counts can include the same approved line across multiple later commits.
+
+After a successful audit the protected job creates three disposable local commits
+using the real policy: a copied file, a changed approved line, and a reintroduced
+history-only blob. Each must fail with a protected category, not merely an invalid
+path. Only case names, results and category counts are printed. Missing probe inputs
+fail closed. These commits never leave the runner.

@@ -81,6 +81,7 @@ jobs:
         id: protected_scan
         env:
           BOUNDARY_POLICY_GZ: ${{ secrets.BOUNDARY_POLICY_GZ }}
+          SCAN_SHA: ${{ inputs.candidate || github.event.workflow_run.head_sha }}
         run: |
           umask 077
           node --input-type=module <<'NODE'
@@ -97,7 +98,9 @@ jobs:
             process.exitCode = 1;
           }
           NODE
-          node trusted/scripts/scan-public-history.mjs --repo candidate --policy "$RUNNER_TEMP/policy.json" --scratch "$RUNNER_TEMP/boundary" --report "$RUNNER_TEMP/complete.json"
+          # Intended ref set: exactly HEAD at SCAN_SHA, plus its full reachable history.
+          node trusted/scripts/scan-public-history.mjs --repo candidate --policy "$RUNNER_TEMP/policy.json" --baseline trusted/scripts/boundary-baseline.json --expected-candidate "$SCAN_SHA" --scratch "$RUNNER_TEMP/boundary" --report "$RUNNER_TEMP/complete.json"
+          node trusted/scripts/boundary-self-check.mjs candidate "$RUNNER_TEMP/policy.json" trusted/scripts/boundary-baseline.json "$RUNNER_TEMP/boundary"
       - name: Record exact-candidate result
         if: always()
         uses: actions/github-script@v7

@@ -1,0 +1,177 @@
+{
+  "trustedCommit": "a00522db84973b83ef062dc7cb278fedba42e9eb",
+  "policySha256": "UNSET",
+  "entries": [
+    {
+      "object": "6651b52f9a6dcd2b2557a5fd2a178e0986546f0a",
+      "line": 7,
+      "category": "A",
+      "scope": "history"
+    },
+    {
+      "object": "6651b52f9a6dcd2b2557a5fd2a178e0986546f0a",
+      "line": 7,
+      "category": "D",
+      "scope": "history"
+    },
+    {
+      "object": "652c662ff993d697a3c107fe1820a46fc3181bd2",
+      "line": 7,
+      "category": "A",
+      "scope": "history"
+    },
+    {
+      "object": "652c662ff993d697a3c107fe1820a46fc3181bd2",
+      "line": 7,
+      "category": "D",
+      "scope": "history"
+    },
+    {
+      "object": "0d1cde5a0ab9d56c4aa0a5d6a767a9a07c314643",
+      "line": 7,
+      "category": "A",
+      "scope": "history"
+    },
+    {
+      "object": "0d1cde5a0ab9d56c4aa0a5d6a767a9a07c314643",
+      "line": 7,
+      "category": "D",
+      "scope": "history"
+    },
+    {
+      "object": "b69fdfe7b78ad9893bd20d4c39cfa09c6622ab3a",
+      "line": 7,
+      "category": "A",
+      "scope": "history"
+    },
+    {
+      "object": "b69fdfe7b78ad9893bd20d4c39cfa09c6622ab3a",
+      "line": 7,
+      "category": "D",
+      "scope": "history"
+    },
+    {
+      "object": "6c86223c7e41f42a40fd6fcb3a71f46a6b9e9156",
+      "line": 7,
+      "category": "A",
+      "scope": "history"
+    },
+    {
+      "object": "6c86223c7e41f42a40fd6fcb3a71f46a6b9e9156",
+      "line": 7,
+      "category": "D",
+      "scope": "history"
+    },
+    {
+      "object": "20d7b9788b1ea7539130c6c2c21fb67526a818ac",
+      "line": 6,
+      "category": "A",
+      "scope": "history"
+    },
+    {
+      "object": "56e03338fca663b3a7c5aee8d594d75fc21db66f",
+      "line": 66,
+      "category": "A",
+      "scope": "tree",
+      "path": "README.md"
+    },
+    {
+      "object": "d1f3bc071f9e73de6193b258cd742a3434a6b008",
+      "line": 33,
+      "category": "A",
+      "scope": "tree",
+      "path": "apps/dashboard/README.md"
+    },
+    {
+      "object": "d1f3bc071f9e73de6193b258cd742a3434a6b008",
+      "line": 33,
+      "category": "D",
+      "scope": "tree",
+      "path": "apps/dashboard/README.md"
+    },
+    {
+      "object": "d1f3bc071f9e73de6193b258cd742a3434a6b008",
+      "line": 33,
+      "category": "P",
+      "scope": "tree",
+      "path": "apps/dashboard/README.md"
+    },
+    {
+      "object": "3083c05d8e73265729a40fc9172684acb4ab3b22",
+      "line": 1,
+      "category": "A",
+      "scope": "tree",
+      "path": "apps/worker/test/relay.mjs"
+    },
+    {
+      "object": "f1c64b544cc9018390034976ea2c4ae2c2f3725d",
+      "line": 197,
+      "category": "A",
+      "scope": "tree",
+      "path": "docs/export.md"
+    },
+    {
+      "object": "f1c64b544cc9018390034976ea2c4ae2c2f3725d",
+      "line": 205,
+      "category": "A",
+      "scope": "tree",
+      "path": "docs/export.md"
+    },
+    {
+      "object": "55f2d172ddbe71b236bc515eccd6ac4b55b77a1e",
+      "line": 284,
+      "category": "A",
+      "scope": "tree",
+      "path": "docs/single-host.md"
+    },
+    {
+      "object": "55f2d172ddbe71b236bc515eccd6ac4b55b77a1e",
+      "line": 288,
+      "category": "A",
+      "scope": "tree",
+      "path": "docs/single-host.md"
+    },
+    {
+      "object": "e85feaf4e81777f4c84250733e18a437e83c4b0d",
+      "line": 193,
+      "category": "A",
+      "scope": "history"
+    },
+    {
+      "object": "e85feaf4e81777f4c84250733e18a437e83c4b0d",
+      "line": 201,
+      "category": "A",
+      "scope": "history"
+    },
+    {
+      "object": "ad13b966f9df323b483bab45c432afce0ca799c7",
+      "line": 57,
+      "category": "A",
+      "scope": "history"
+    },
+    {
+      "object": "90c5978f2a860ce940b8a62a18438ce6b6d51eed",
+      "line": 273,
+      "category": "A",
+      "scope": "history"
+    },
+    {
+      "object": "90c5978f2a860ce940b8a62a18438ce6b6d51eed",
+      "line": 277,
+      "category": "A",
+      "scope": "history"
+    },
+    {
+      "object": "7a44e364e3591a90e5fea6961453dbade05ea2ba",
+      "line": 281,
+      "category": "A",
+      "scope": "history"
+    },
+    {
+      "object": "7a44e364e3591a90e5fea6961453dbade05ea2ba",
+      "line": 285,
+      "category": "A",
+      "scope": "history"
+    }
+  ]
+}
