@@ -1,5 +1,6 @@
 // Test-only CSP observation. Application code and Playwright internals are untouched.
 import { test as base, expect } from '@playwright/test';
+import { createServer, connect } from 'node:net';
 let proof;
 const enabled = () => process.env.SUPERVISOR_TEST_ATTACHMENTS === 'true';
 async function observe(context) {
@@ -45,6 +46,81 @@ export async function screenshot(target, options) {
 export function assertFunctionalCSP() {
   expect(proof.screenshots).toBe(0);
   expect(proof.violations).toEqual([]);
+}
+
+// Map remote monotonic clocks to the runner using the shortest of three RPCs.
+// Half the round trip bounds calibration uncertainty; no wall clocks are mixed.
+export async function calibrateClock(read) {
+  let best;
+  for (let i = 0; i < 3; i++) {
+    const before = performance.now(), remote = await read(), after = performance.now();
+    const sample = { offset: (before + after) / 2 - remote, uncertainty: (after - before) / 2 };
+    if (!best || sample.uncertainty < best.uncertainty) best = sample;
+  }
+  return best;
+}
+
+// Test-only transparent TCP tap. Observe RFC6455 close frames and TCP EOF on
+// separate clocks from browser events, without Playwright WebSocket routing.
+// The control optionally sends FIN after both close frames; it changes no bytes.
+export async function dashboardSocketProbe(origin, { completeClose = false } = {}) {
+  const target = new URL(origin), sockets = new Set(), connections = [];
+  function observeFrames(onClose) {
+    let buffer = Buffer.alloc(0), headers = true, upgraded = false;
+    return chunk => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (headers) {
+        const end = buffer.indexOf('\r\n\r\n');
+        if (end < 0) return;
+        upgraded = /\r\nupgrade:\s*websocket\r\n/i.test(buffer.subarray(0, end + 4).toString());
+        headers = false; buffer = buffer.subarray(end + 4);
+      }
+      if (!upgraded) { buffer = Buffer.alloc(0); return; }
+      while (buffer.length >= 2) {
+        const opcode = buffer[0] & 15, masked = !!(buffer[1] & 128);
+        let length = buffer[1] & 127, offset = 2;
+        if (length === 126) { if (buffer.length < 4) return; length = buffer.readUInt16BE(2); offset = 4; }
+        else if (length === 127) { if (buffer.length < 10) return; length = Number(buffer.readBigUInt64BE(2)); offset = 10; }
+        const maskOffset = offset;
+        if (masked) offset += 4;
+        if (buffer.length < offset + length) return;
+        if (opcode === 8) {
+          const payload = Buffer.from(buffer.subarray(offset, offset + length));
+          if (masked) for (let i = 0; i < length; i++) payload[i] ^= buffer[maskOffset + (i % 4)];
+          onClose({ time: performance.now(), code: length >= 2 ? payload.readUInt16BE(0) : 1005 });
+        }
+        buffer = buffer.subarray(offset + length);
+      }
+    };
+  }
+  const server = createServer({ allowHalfOpen: true }, downstream => {
+    const upstream = connect({ host: target.hostname, port: Number(target.port), allowHalfOpen: true });
+    const timing = { serverCloseFrame: null, clientCloseFrame: null, serverEnd: null, clientEnd: null, injectedFin: null };
+    const finish = () => {
+      if (completeClose && timing.serverCloseFrame && timing.clientCloseFrame && timing.injectedFin === null) {
+        timing.injectedFin = performance.now(); downstream.end();
+      }
+    };
+    const fromServer = observeFrames(frame => { timing.serverCloseFrame = frame; connections.push(timing); finish(); });
+    const fromClient = observeFrames(frame => { timing.clientCloseFrame = frame; finish(); });
+    for (const socket of [upstream, downstream]) {
+      sockets.add(socket);
+      socket.on('close', () => sockets.delete(socket));
+      socket.on('error', () => { upstream.destroy(); downstream.destroy(); });
+    }
+    upstream.on('data', chunk => { downstream.write(chunk); fromServer(chunk); });
+    downstream.on('data', chunk => { upstream.write(chunk); fromClient(chunk); });
+    upstream.on('end', () => { timing.serverEnd = performance.now(); downstream.end(); });
+    downstream.on('end', () => { timing.clientEnd = performance.now(); upstream.end(); });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return {
+    origin: `http://127.0.0.1:${server.address().port}`, connections,
+    async dispose() {
+      for (const socket of sockets) socket.destroy();
+      await new Promise(resolve => server.close(resolve));
+    },
+  };
 }
 
 // Observe native browser events independently of Playwright transport events.

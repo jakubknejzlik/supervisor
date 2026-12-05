@@ -1,4 +1,4 @@
-import { test, expect, newContext, screenshot, observeReconnect } from './proof.mjs';
+import { test, expect, newContext, screenshot, observeReconnect, calibrateClock, dashboardSocketProbe } from './proof.mjs';
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createServer } from 'node:http';
@@ -635,6 +635,60 @@ for (const timezone of ['Pacific/Auckland', 'America/Los_Angeles']) test(`due da
   await page.reload();
   await expect(page.locator('#sort')).toHaveValue('due-asc');
   await expect(page.locator('#rows .record-title-button')).toHaveText(['Pinned', 'Done', 'Early', 'Today', 'Soon', 'Later', 'Invalid']);
+});
+
+for (const completeClose of [false, true]) test(`WebSocket close transport timing: ${completeClose ? 'TCP FIN control' : 'runtime'}`, async ({ browser }) => {
+  const instance = await runtime(keys.jwks);
+  const probe = await dashboardSocketProbe(await instance.ready, { completeClose });
+  const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion } });
+  const page = await context.newPage();
+  const namespace = await instance.getDurableObjectNamespace('STORE');
+  const stub = namespace.get(namespace.idFromName('supervisor-store-v1'));
+  let t0, pageClock, serverClock, serverClose = [];
+  try {
+    await observeReconnect(page, 'synthetic:close');
+    await page.goto(probe.origin);
+    await expect(page.locator('#connection-status')).toHaveText('Live');
+    pageClock = await calibrateClock(() => page.evaluate(() => performance.now()));
+    serverClock = await calibrateClock(() => stub.dashboardClock());
+    await stub.holdDashboardUpgrades();
+    t0 = performance.now();
+    serverClose = await stub.closeDashboardSockets();
+    expect(serverClose).toHaveLength(1);
+    await expect.poll(() => probe.connections[0]?.clientCloseFrame, { timeout: 2000 }).toBeTruthy();
+    expect(probe.connections[0].serverCloseFrame.code).toBe(1011);
+    expect(probe.connections[0].clientCloseFrame.code).toBe(1011);
+    await expect.poll(async () => (await stub.dashboardCloseEvents()).map(event => event.code), { timeout: 2000 }).toEqual([1011]);
+    await expect.poll(() => page.evaluate(() => window.__reconnectTiming.clientClose), { timeout: 15000 }).not.toBeNull();
+    const timing = await page.evaluate(() => window.__readReconnectTiming());
+    expect(timing.readyStates[0]).toBe(3);
+    expect(timing.clientOpen).toBeNull();
+    if (completeClose) expect(timing.clientClose + pageClock.offset - t0, 'FIN completes native close within 2s').toBeLessThan(2000);
+  } finally {
+    try { if (t0 != null) {
+      const timing = await page.evaluate(() => window.__readReconnectTiming());
+      const callbacks = await stub.dashboardCloseEvents();
+      const relative = value => value == null ? null : Math.round((value - t0) * 1000) / 1000;
+      const wire = probe.connections[0];
+      const description = JSON.stringify({
+        project: test.info().project.name, browserVersion: browser.version(), platform: process.platform,
+        scenario: completeClose ? 'close-tcp-fin-control' : 'close-runtime', unit: 'ms', t0: 'closeDashboardSockets call',
+        clockUncertainty: { server: serverClock.uncertainty, page: pageClock.uncertainty },
+        serverClose: relative(serverClose[0] + serverClock.offset),
+        serverCloseEvents: callbacks.map(event => ({ time: relative(event.time + serverClock.offset), code: event.code })),
+        serverCloseFrame: relative(wire?.serverCloseFrame?.time), clientCloseFrame: relative(wire?.clientCloseFrame?.time),
+        serverEnd: relative(wire?.serverEnd), clientEnd: relative(wire?.clientEnd), injectedFin: relative(wire?.injectedFin),
+        clientClose: relative(timing.clientClose == null ? null : timing.clientClose + pageClock.offset),
+      });
+      test.info().annotations.push({ type: 'phase-timing', description });
+      console.log('PHASE_TIMING ' + description);
+    } } finally {
+      await stub.releaseDashboardUpgrades();
+      await context.close();
+      await probe.dispose();
+      await instance.dispose();
+    }
+  }
 });
 
 test('prefixed unchanged service binding: live updates, reconnect resync and two viewer identities', async ({ browser }) => {

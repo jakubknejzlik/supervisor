@@ -1,4 +1,4 @@
-import { test, expect, newContext, screenshot, assertFunctionalCSP, observeReconnect } from './proof.mjs';
+import { test, expect, newContext, screenshot, assertFunctionalCSP, observeReconnect, calibrateClock } from './proof.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
@@ -89,17 +89,6 @@ test('1-to-1 replacement with the same count closes old preview and shows new fi
   await expect.poll(()=>holding).toBe(true);release();
   await expect(row(page,old)).toHaveCount(0);await expect(row(page,fresh)).toBeVisible();await expect(page.locator('.attachment-preview img')).toHaveCount(0);await expect(page.locator('.attachments')).toContainText('No longer available');
 });
-// Map remote monotonic clocks to the runner using the shortest of three RPCs.
-// Half the round trip bounds calibration uncertainty; no wall clocks are mixed.
-async function calibrateClock(read) {
-  let best;
-  for (let i = 0; i < 3; i++) {
-    const before = performance.now(), remote = await read(), after = performance.now();
-    const sample = { offset: (before + after) / 2 - remote, uncertainty: (after - before) / 2 };
-    if (!best || sample.uncertainty < best.uncertainty) best = sample;
-  }
-  return best;
-}
 for (const forced of [true, false]) test(forced ? 'missed changes are recovered by resync' : 'natural reconnect timing', async ({ page, browser }) => {
   test.setTimeout(60000);
   const id = await task(), old = await upload(id, png, 'Synthetic before disconnect.png', 'image/png');

@@ -8,7 +8,13 @@ export class SupervisorStore extends ProductionStore {
   private testNow?: number;
   private dashboardUpgradeGate?: Promise<void>;
   private releaseDashboardUpgrade?: () => void;
+  private dashboardCloses: { time: number; code: number }[] = [];
   dashboardClock() { return performance.now(); }
+  dashboardCloseEvents() { return this.dashboardCloses; }
+  override webSocketClose(socket: WebSocket, code: number, reason: string) {
+    this.dashboardCloses.push({ time: performance.now(), code });
+    super.webSocketClose(socket, code, reason);
+  }
   holdDashboardUpgrades() {
     this.dashboardUpgradeGate = new Promise(resolve => { this.releaseDashboardUpgrade = resolve; });
   }
@@ -24,6 +30,7 @@ export class SupervisorStore extends ProductionStore {
     return super.fetch(request);
   }
   closeDashboardSockets() {
+    this.dashboardCloses = [];
     const serverClose = [];
     for (const socket of this.ctx.getWebSockets()) {
       serverClose.push(performance.now());
