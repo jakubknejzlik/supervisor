@@ -6,6 +6,10 @@ import { fixture, issuer } from '../../../worker/test/fixture.mjs';
 import { runtime } from '../../../worker/test/runtime.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+const ciEvidence = process.env.GITHUB_RUN_ID ? {
+  run: `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`,
+  headSha: (process.env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request?.head?.sha : null) ?? process.env.GITHUB_SHA,
+} : null;
 function staticHtml() {
   return readFileSync(new URL('../../index.html', import.meta.url), 'utf8')
     .replace(/  <meta name="supervisor-(?:data|ws)-url"[^>]+>\n/g, '')
@@ -658,6 +662,8 @@ for (const completeClose of [false, true]) test(`WebSocket close transport timin
     await expect.poll(() => probe.connections[0]?.clientCloseFrame, { timeout: 2000 }).toBeTruthy();
     expect(probe.connections[0].serverCloseFrame.code).toBe(1011);
     expect(probe.connections[0].clientCloseFrame.code).toBe(1011);
+    expect(probe.connections[0].serverCloseFrame.time - t0, 'server close frame arrives within 2s').toBeLessThan(2000);
+    expect(probe.connections[0].clientCloseFrame.time - t0, 'browser replies within 2s').toBeLessThan(2000);
     await expect.poll(async () => (await stub.dashboardCloseEvents()).map(event => event.code), { timeout: 2000 }).toEqual([1011]);
     await expect.poll(() => page.evaluate(() => window.__reconnectTiming.clientClose), { timeout: 15000 }).not.toBeNull();
     const timing = await page.evaluate(() => window.__readReconnectTiming());
@@ -665,24 +671,26 @@ for (const completeClose of [false, true]) test(`WebSocket close transport timin
     expect(timing.clientOpen).toBeNull();
     if (completeClose) expect(timing.clientClose + pageClock.offset - t0, 'FIN completes native close within 2s').toBeLessThan(2000);
   } finally {
-    try { if (t0 != null) {
-      const timing = await page.evaluate(() => window.__readReconnectTiming());
-      const callbacks = await stub.dashboardCloseEvents();
-      const relative = value => value == null ? null : Math.round((value - t0) * 1000) / 1000;
-      const wire = probe.connections[0];
-      const description = JSON.stringify({
-        project: test.info().project.name, browserVersion: browser.version(), platform: process.platform,
-        scenario: completeClose ? 'close-tcp-fin-control' : 'close-runtime', unit: 'ms', t0: 'closeDashboardSockets call',
-        clockUncertainty: { server: serverClock.uncertainty, page: pageClock.uncertainty },
-        serverClose: relative(serverClose[0] + serverClock.offset),
-        serverCloseEvents: callbacks.map(event => ({ time: relative(event.time + serverClock.offset), code: event.code })),
-        serverCloseFrame: relative(wire?.serverCloseFrame?.time), clientCloseFrame: relative(wire?.clientCloseFrame?.time),
-        serverEnd: relative(wire?.serverEnd), clientEnd: relative(wire?.clientEnd), injectedFin: relative(wire?.injectedFin),
-        clientClose: relative(timing.clientClose == null ? null : timing.clientClose + pageClock.offset),
-      });
-      test.info().annotations.push({ type: 'phase-timing', description });
-      console.log('PHASE_TIMING ' + description);
-    } } finally {
+    try {
+      if (t0 != null) {
+        const timing = await page.evaluate(() => window.__readReconnectTiming());
+        const callbacks = await stub.dashboardCloseEvents();
+        const relative = value => value == null ? null : Math.round((value - t0) * 1000) / 1000;
+        const wire = probe.connections[0];
+        const description = JSON.stringify({
+          project: test.info().project.name, browserVersion: browser.version(), platform: process.platform, ci: ciEvidence,
+          scenario: completeClose ? 'close-tcp-fin-control' : 'close-runtime', unit: 'ms', t0: 'closeDashboardSockets call',
+          clockUncertainty: { server: serverClock.uncertainty, page: pageClock.uncertainty },
+          serverClose: relative(serverClose[0] + serverClock.offset),
+          serverCloseEvents: callbacks.map(event => ({ time: relative(event.time + serverClock.offset), code: event.code })),
+          serverCloseFrame: relative(wire?.serverCloseFrame?.time), clientCloseFrame: relative(wire?.clientCloseFrame?.time),
+          serverEnd: relative(wire?.serverEnd), clientEnd: relative(wire?.clientEnd), injectedFin: relative(wire?.injectedFin),
+          clientClose: relative(timing.clientClose == null ? null : timing.clientClose + pageClock.offset),
+        });
+        test.info().annotations.push({ type: 'phase-timing', description });
+        console.log('PHASE_TIMING ' + description);
+      }
+    } finally {
       await stub.releaseDashboardUpgrades();
       await context.close();
       await probe.dispose();
@@ -723,8 +731,8 @@ test('prefixed unchanged service binding: live updates, reconnect resync and two
   const contexts = [];
   const namespace = await relay.getDurableObjectNamespace('STORE', 'supervisor');
   const stub = namespace.get(namespace.idFromName('supervisor-store-v1'));
-  const pages = [], observations = [], checkpoints = {};
-  let held = false, serverClose = [], committedVersion = null, writeCommittedHeld = false, closeTiming = null;
+  const pages = [], observations = [], checkpoints = {}, pageClocks = [];
+  let held = false, serverClose = [], committedVersion = null, writeCommittedHeld = false, closeTiming = null, closeStart, serverClock;
   async function readSockets() {
     return Promise.all(pages.map(async (page, index) => ({
       page: index,
@@ -759,6 +767,7 @@ test('prefixed unchanged service binding: live updates, reconnect resync and two
       await expect(page.locator('meta[name="supervisor-base"]')).toHaveAttribute('content', mount + '/');
       await expect(page.locator('#connection-status')).toHaveText('Live');
       expect(await page.evaluate(() => window.__reconnectTiming.opened)).toBe(1);
+      pageClocks.push(await calibrateClock(() => page.evaluate(() => performance.now())));
       await page.evaluate(() => { window.__relayDocument = 'preserved'; });
     }
     const row = page => page.locator('[data-record-id="relay:identity"]');
@@ -770,7 +779,8 @@ test('prefixed unchanged service binding: live updates, reconnect resync and two
     await expect(row(pages[1])).toHaveClass(/needs-you/);
     // Keep upgrades blocked until a write has committed with no live sockets.
     await stub.holdDashboardUpgrades(); held = true;
-    const closeStart = performance.now();
+    serverClock = await calibrateClock(() => stub.dashboardClock());
+    closeStart = performance.now();
     serverClose = await stub.closeDashboardSockets();
     expect(serverClose).toHaveLength(tokens.length);
     // Observe native browser close rather than relying on Playwright's transport
@@ -844,8 +854,13 @@ test('prefixed unchanged service binding: live updates, reconnect resync and two
     expect(mcp.status()).toBe(404);
   } finally {
     checkpoints.final = await readSockets();
+    const relative = value => value == null || closeStart == null ? null : Math.round((value - closeStart) * 1000) / 1000;
     const description = JSON.stringify({
-      project: test.info().project.name, browserVersion: browser.version(), scenario: 'prefixed-reconnect',
+      project: test.info().project.name, browserVersion: browser.version(), platform: process.platform, ci: ciEvidence, scenario: 'prefixed-reconnect',
+      unit: 'ms', t0: 'closeDashboardSockets call',
+      clockUncertainty: { server: serverClock?.uncertainty, pages: pageClocks.map(clock => clock.uncertainty) },
+      serverClose: serverClose.map(time => relative(time + serverClock.offset)),
+      clientClose: checkpoints.final.map(({ native }, index) => relative(native.clientClose == null ? null : native.clientClose + pageClocks[index].offset)),
       serverCloseCount: serverClose.length, closeTiming, committedVersion, writeCommittedHeld, upgradesHeld: held, checkpoints,
     });
     test.info().annotations.push({ type: 'phase-timing', description });
