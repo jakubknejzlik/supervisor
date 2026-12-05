@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { afterAll, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, copyFileSync, symlinkSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, copyFileSync, symlinkSync, existsSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { transpile } from 'typescript';
 import { boundary, inspectText, loadPolicy, scanBoundary, validateBoundary } from '../boundary-lib.mjs';
@@ -109,67 +110,101 @@ function workflowBlock(step, key) {
   return new RegExp(`^ {${indent - 2}}${key}: \\|\\n((?: {${indent}}.*\\n|\\n)*)`, 'm').exec(step)[1]
     .split('\n').map(line => line.slice(indent)).join('\n');
 }
-it('keeps the exported workflow identical and guards every protected action on policy availability', () => {
+it('keeps protected CI trusted, candidate-scoped and fail-closed on every PR head', () => {
   expect(readFileSync('scripts/export-templates/boundary.yml', 'utf8')).toBe(boundaryWorkflow);
-  for (const step of protectedSteps.slice(1)) {
-    const condition = /        if: (.+)/.exec(step)[1];
-    expect(condition).toBe(`${step.includes('always()') ? 'always() && ' : ''}steps.policy.outputs.configured == 'true'`);
+  expect(boundaryWorkflow).toContain('workflows: [Export checks]');
+  expect(boundaryWorkflow).toContain('types: [completed]');
+  expect(boundaryWorkflow).toContain('if: github.ref_name == github.event.repository.default_branch');
+  expect(boundaryWorkflow).toContain('environment: boundary-review');
+  expect(protectedStep('Quiet checkout trusted tools')).toContain('SCAN_SHA: ${{ github.workflow_sha }}');
+  for (const name of ['Quiet checkout exact candidate', 'Mark complete check pending on exact candidate', 'Record exact-candidate result']) {
+    expect(protectedStep(name)).toContain('SCAN_SHA: ${{ inputs.candidate || github.event.workflow_run.head_sha }}');
   }
-  expect(boundaryWorkflow).not.toContain('continue-on-error');
+  expect(protectedSteps[0]).toBe(protectedStep('Mark complete check pending on exact candidate'));
+  expect(boundaryWorkflow).not.toMatch(/continue-on-error|steps\.policy|--all-refs|refs\/heads\/\*|refs\/tags\/\*|--depth|--shallow/);
+  const scanStep = protectedStep('Complete protected candidate scan');
+  expect(scanStep).toContain('BOUNDARY_POLICY_GZ: ${{ secrets.BOUNDARY_POLICY_GZ }}');
+  expect(scanStep).toContain('node trusted/scripts/scan-public-history.mjs --repo candidate --policy');
+  expect(scanStep).not.toContain('        if:');
+  for (const name of ['Record exact-candidate result', 'Remove protected input']) {
+    expect(protectedStep(name)).toContain('        if: always()');
+  }
   expect(protectedStep('Record exact-candidate result')).toContain('RESULT: ${{ steps.protected_scan.outcome }}');
 });
 
-it.each(['unset', 'empty', 'valid', 'malformed', 'whitespace', 'incomplete', 'finding'])(
-  'protected workflow handles %s policy without leaking values or inventing a pass', async kind => {
+it.each(['unset', 'empty', 'valid', 'invalid-base64', 'invalid-gzip', 'corrupt-gzip', 'malformed', 'whitespace', 'incomplete', 'finding', 'foreign-finding'])(
+  'protected workflow handles %s compressed policy/candidate without leaking values or inventing a pass', async kind => {
     const cwd = join(scratch, `protected-workflow-${kind}`); mkdirSync(cwd);
     const temp = join(cwd, 'temp'); mkdirSync(temp);
-    const outputs = join(temp, 'outputs'); const summary = join(temp, 'summary');
-    const input = { empty: '', valid: readFileSync(policy, 'utf8'), malformed: '{synthetic-invalid-policy',
-      whitespace: ' ', incomplete: '{}', finding: readFileSync(policy, 'utf8') }[kind];
-    const workflowEnv = { ...env, RUNNER_TEMP: temp, GITHUB_OUTPUT: outputs, GITHUB_STEP_SUMMARY: summary };
-    if (input !== undefined) workflowEnv.BOUNDARY_POLICY = input;
+    const encode = text => gzipSync(text).toString('base64');
+    const valid = encode(readFileSync(policy, 'utf8'));
+    const corrupt = gzipSync(readFileSync(policy, 'utf8')); corrupt[corrupt.length - 8] ^= 1;
+    const input = { unset: undefined, empty: '', 'invalid-base64': valid + '!',
+      'invalid-gzip': Buffer.from('synthetic-invalid-gzip').toString('base64'),
+      'corrupt-gzip': corrupt.toString('base64'), malformed: encode('{synthetic-invalid-policy'),
+      whitespace: encode(' '), incomplete: encode('{}') };
+    const workflowEnv = { ...env, RUNNER_TEMP: temp };
+    if (kind !== 'unset') workflowEnv.BOUNDARY_POLICY_GZ = input[kind] ?? valid;
     const run = name => spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c',
       workflowBlock(protectedStep(name), 'run')], { cwd, env: workflowEnv, encoding: 'utf8' });
-    const availability = run('Check protected policy availability');
-    expect(availability.status).toBe(0);
-    const configured = kind !== 'unset' && kind !== 'empty';
-    expect(readFileSync(outputs, 'utf8')).toBe(`configured=${configured}\n`);
-    if (!configured) {
-      expect(availability.stdout).toContain('::notice::Protected scan not run (local audit)');
-      expect(readFileSync(summary, 'utf8')).toContain('NOT RUN (local audit)');
-      expect(availability.stdout + readFileSync(summary, 'utf8')).not.toMatch(/PASS|success/);
-      expect(existsSync(join(temp, 'policy.json'))).toBe(false);
-      expect(existsSync(join(temp, 'complete.json'))).toBe(false);
-      return;
-    }
     const candidate = fixture(`protected-candidate-${kind}`);
-    if (kind === 'finding') { writeFileSync(join(candidate, 'README.md'), literals.A[0]); commit(candidate, 'Synthetic finding'); }
+    if (kind === 'finding' || kind === 'foreign-finding') {
+      if (kind === 'foreign-finding') git(candidate, 'checkout', '-qb', 'foreign');
+      writeFileSync(join(candidate, 'README.md'), literals.A[0]); commit(candidate, 'Synthetic finding');
+      writeFileSync(join(candidate, 'README.md'), 'Clean current content\n'); commit(candidate, 'Remove finding');
+      if (kind === 'foreign-finding') {
+        copyFileSync('scripts/test/fixtures/synthetic-secret.txt', join(candidate, 'README.md')); commit(candidate, 'Foreign secret');
+        git(candidate, 'checkout', '-qb', 'task', 'main');
+        writeFileSync(join(candidate, 'README.md'), 'Clean candidate\n'); commit(candidate, 'Candidate change');
+      }
+    }
     symlinkSync(candidate, join(cwd, 'candidate'));
     symlinkSync(resolve('.'), join(cwd, 'trusted'));
-    const result = run('Complete protected all-ref scan');
-    const passed = kind === 'valid';
-    expect(result.status).toBe(passed ? 0 : 1);
-    if (!passed) expect(result.stderr).toContain(kind === 'finding' ? 'Boundary failed' :
-      kind === 'incomplete' ? 'Protected policy incomplete' : 'Protected policy unreadable');
     const statuses = []; let resultSummary = '';
+    const sha = git(candidate, 'rev-parse', 'HEAD');
     const core = { summary: { addRaw(value) { resultSummary += value; return this; }, async write() {} } };
     const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
-    await new AsyncFunction('github', 'context', 'core', 'process', workflowBlock(protectedStep('Record exact-candidate result'), 'script'))(
+    const post = (name, outcome) => new AsyncFunction('github', 'context', 'core', 'process', workflowBlock(protectedStep(name), 'script'))(
       { rest: { repos: { createCommitStatus: async status => statuses.push(status) } } },
       { repo: { owner: 'example-owner', repo: 'example-repo' }, serverUrl: 'https://github.com', runId: 1 }, core,
-      { env: { SCAN_SHA: git(candidate, 'rev-parse', 'HEAD'), RESULT: passed ? 'success' : 'failure' } },
+      { env: { SCAN_SHA: sha, RESULT: outcome } },
     );
-    expect(statuses).toMatchObject([{ state: passed ? 'success' : 'failure', context: 'public-boundary' }]);
+    await post('Mark complete check pending on exact candidate');
+    const result = run('Complete protected candidate scan');
+    const passed = kind === 'valid' || kind === 'foreign-finding';
+    expect(result.status).toBe(passed ? 0 : 1);
+    if (!passed) expect(result.stderr).toContain(kind === 'finding' ? 'Boundary failed' :
+      kind === 'incomplete' ? 'Protected policy incomplete' :
+      ['malformed', 'whitespace'].includes(kind) ? 'Protected policy unreadable' : 'Protected policy decoding failed');
+    await post('Record exact-candidate result', passed ? 'success' : 'failure');
+    expect(statuses).toMatchObject([
+      { sha, state: 'pending', context: 'public-boundary' },
+      { sha, state: passed ? 'success' : 'failure', context: 'public-boundary',
+        target_url: 'https://github.com/example-owner/example-repo/actions/runs/1' },
+    ]);
     expect(resultSummary.includes('PASS')).toBe(passed);
-    const publicOutput = availability.stdout + availability.stderr + result.stdout + result.stderr + resultSummary +
+    const publicOutput = result.stdout + result.stderr + resultSummary +
       (existsSync(join(temp, 'complete.json')) ? readFileSync(join(temp, 'complete.json'), 'utf8') : '');
     for (const literal of Object.values(literals).flat()) expect(publicOutput).not.toContain(literal);
     if (!passed) expect(publicOutput).not.toContain('PASS');
+    if (existsSync(join(temp, 'policy.json'))) expect(statSync(join(temp, 'policy.json')).mode & 0o777).toBe(0o600);
     expect(run('Remove protected input').status).toBe(0);
     expect(existsSync(join(temp, 'policy.json'))).toBe(false);
-    console.log(`protected-workflow-${kind}: scan exit ${result.status}, status ${statuses[0].state}`);
+    console.log(`protected-workflow-${kind}: scan exit ${result.status}, status ${statuses[1].state}`);
   },
 );
+
+it.each(['skipped', 'cancelled', 'failure', ''])('protected workflow fails when the scan outcome is %s', async outcome => {
+  const statuses = [];
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+  await new AsyncFunction('github', 'context', 'core', 'process', workflowBlock(protectedStep('Record exact-candidate result'), 'script'))(
+    { rest: { repos: { createCommitStatus: async status => statuses.push(status) } } },
+    { repo: { owner: 'example-owner', repo: 'example-repo' }, serverUrl: 'https://github.com', runId: 1 },
+    { summary: { addRaw() { return this; }, async write() {} } },
+    { env: { SCAN_SHA: 'a'.repeat(40), RESULT: outcome } },
+  );
+  expect(statuses).toMatchObject([{ sha: 'a'.repeat(40), state: 'failure', context: 'public-boundary' }]);
+});
 
 it.each(['history', 'branch', 'tag-metadata', 'commit-metadata', 'ref', 'path'])('exact policy rejects %s markers', mode => {
   const repo = fixture(`marker-${mode}`);
@@ -302,10 +337,8 @@ it.each(checkoutBlocks)('workflow $template / $name hides refs, subjects and Git
       const checkout = join(cwd, path);
       expect(git(checkout, 'rev-parse', 'HEAD')).toBe(sha);
       expect(git(checkout, 'log', '-1', '--format=%s')).toContain(rejectedEmail);
-      if (template === 'checks') {
-        expect(git(checkout, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/boundary-candidate');
-        expect(git(checkout, 'rev-list', '--count', 'HEAD')).toBe('2');
-      } else expect(git(checkout, 'for-each-ref', '--format=%(refname)')).toContain(rejectedEmail);
+      expect(git(checkout, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/boundary-candidate');
+      expect(git(checkout, 'rev-list', '--count', 'HEAD')).toBe('2');
       expect(git(checkout, 'rev-parse', '--is-shallow-repository')).toBe('false');
     }
   }
@@ -357,16 +390,17 @@ it('protected release boundary checks tagger and notes against the exact private
 });
 
 
-it('candidate-only scan passes with an unrelated unapproved file; all-refs reports path-or-mode', () => {
-  const repo = fixture('candidate-isolation');
+it.each(['generic', 'complete'])('%s candidate-only scan passes with an unrelated unapproved file; all-refs reports path-or-mode', mode => {
+  const repo = fixture(`candidate-isolation-${mode}`);
+  const options = mode === 'generic' ? { generic: true } : { policyFile: policy };
   git(repo, 'checkout', '-qb', 'unrelated');
   writeFileSync(join(repo, 'unapproved.txt'), 'Unrelated content\n'); commit(repo, 'Unrelated file');
   git(repo, 'checkout', '-qb', 'candidate', 'main');
   writeFileSync(join(repo, 'README.md'), 'Candidate content\n'); commit(repo, 'Candidate change');
   for (const allRefs of [false, true]) {
-    const reportFile = join(scratch, `candidate-${allRefs}.json`);
+    const reportFile = join(scratch, `candidate-${mode}-${allRefs}.json`);
     const result = spawnSync(process.execPath, ['scripts/scan-public-history.mjs', '--repo', repo,
-      '--generic', ...(allRefs ? ['--all-refs'] : []), '--scratch', scratch, '--report', reportFile], { env, encoding: 'utf8' });
+      ...(mode === 'generic' ? ['--generic'] : ['--policy', policy]), ...(allRefs ? ['--all-refs'] : []), '--scratch', scratch, '--report', reportFile], { env, encoding: 'utf8' });
     const report = JSON.parse(readFileSync(reportFile, 'utf8'));
     expect(result.status).toBe(allRefs ? 1 : 0);
     expect(report.commits).toBe(allRefs ? 3 : 2);
@@ -378,17 +412,18 @@ it('candidate-only scan passes with an unrelated unapproved file; all-refs repor
   git(repo, 'checkout', '-q', 'unrelated');
   copyFileSync('scripts/test/fixtures/synthetic-secret.txt', join(repo, 'README.md')); commit(repo, 'Unrelated secret');
   git(repo, 'checkout', '-q', 'candidate');
-  expect(scanBoundary(repo, { generic: true, scratch }).findings).toEqual([]);
-  expect(() => scanBoundary(repo, { generic: true, allRefs: true, scratch })).toThrow('Gitleaks git failed');
+  expect(scanBoundary(repo, { ...options, scratch }).findings).toEqual([]);
+  expect(() => scanBoundary(repo, { ...options, allRefs: true, scratch })).toThrow('Gitleaks git failed');
 });
 
-it('candidate-only scan rejects an unapproved file removed from its own history', () => {
-  const repo = fixture('candidate-history');
+it.each(['generic', 'complete'])('%s candidate-only scan rejects an unapproved file removed from its own history', mode => {
+  const repo = fixture(`candidate-history-${mode}`);
+  const options = mode === 'generic' ? { generic: true } : { policyFile: policy };
   git(repo, 'checkout', '-qb', 'candidate');
   writeFileSync(join(repo, 'unapproved.txt'), 'Historical content\n'); commit(repo, 'Historical file');
   rmSync(join(repo, 'unapproved.txt')); commit(repo, 'Remove historical file');
-  const reportFile = join(scratch, 'candidate-history.json');
-  expect(() => scanBoundary(repo, { generic: true, scratch, reportFile })).toThrow('Boundary failed');
+  const reportFile = join(scratch, `candidate-history-${mode}.json`);
+  expect(() => scanBoundary(repo, { ...options, scratch, reportFile })).toThrow('Boundary failed');
   expect(JSON.parse(readFileSync(reportFile, 'utf8')).findings.map(item => item.category)).toEqual(['path-or-mode']);
 });
 
