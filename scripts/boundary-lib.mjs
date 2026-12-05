@@ -1,3 +1,4 @@
+import { baselineContext, applyBaseline } from './boundary-baseline.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
@@ -49,7 +50,11 @@ export function runGitleaks(repo, directory, config = join(toolRoot, '.gitleaks.
     const result = spawnSync('gitleaks', [...args, '--config', config, '--redact', '--no-banner',
       '--ignore-gitleaks-allow', '--gitleaks-ignore-path', '/dev/null'], { cwd: directory, encoding: 'utf8', env, maxBuffer: 16 * 1024 * 1024 });
     // Never echo scanner diagnostics: errors may contain source or policy values.
-    if (result.status !== 0) throw new BoundaryError(`Gitleaks ${args[0]} failed (exit ${result.status ?? 'unavailable'}); values redacted`);
+    if (result.status !== 0) {
+      const error = new BoundaryError(`Gitleaks ${args[0]} failed (exit ${result.status ?? 'unavailable'}); values redacted`);
+      error.gitleaks = { version: version.stdout.trim(), historyExit: args[0] === 'git' ? result.status : 0, directoryExit: args[0] === 'dir' ? result.status : null, failed: true };
+      throw error;
+    }
   }
   return { version: version.stdout.trim(), historyExit: 0, directoryExit: 0 };
 }
@@ -97,9 +102,9 @@ export function loadPolicy(file) {
 
 /**
  * @param {string} repo
- * @param {{policyFile?: string, generic?: boolean, allRefs?: boolean, scratch?: string, reportFile?: string}} options
+ * @param {{policyFile?: string, generic?: boolean, allRefs?: boolean, scratch?: string, reportFile?: string, baselineFile?: string, expectedCandidate?: string}} options
  */
-export function scanBoundary(repo, { policyFile, generic = false, allRefs = false, scratch, reportFile } = {}) {
+export function scanBoundary(repo, { policyFile, generic = false, allRefs = false, scratch, reportFile, baselineFile, expectedCandidate } = {}) {
   repo = resolve(repo);
   if (!scratch) throw new BoundaryError('An explicit --scratch directory is required');
   mkdirSync(scratch, { recursive: true });
@@ -124,6 +129,7 @@ export function scanBoundary(repo, { policyFile, generic = false, allRefs = fals
     const [name, oid] = row.split(' ');
     return { name, identity: { index, oid, nameDigest: createHash('sha256').update(name).digest('hex') } };
   });
+  if (expectedCandidate && (!/^[a-f0-9]{40}$/.test(expectedCandidate) || refs.length !== 1 || refs[0].name !== 'HEAD' || refs[0].identity.oid !== expectedCandidate)) throw new BoundaryError('Scanned ref set differs from intended candidate HEAD');
   const history = [...(allRefs ? ['--all'] : []), 'HEAD'];
   const commits = git(repo, ['rev-list', ...history]).trim().split('\n').filter(Boolean);
   if (!refs.length || !commits.length) throw new BoundaryError('Empty ref/history scan');
@@ -131,6 +137,7 @@ export function scanBoundary(repo, { policyFile, generic = false, allRefs = fals
   // Include annotated tags themselves, not just their peeled commit.
   const ids = [...new Set([...objects, ...refs.map(ref => ref.identity.oid)])];
   const findings = [];
+  const objectFindings = [];
   const checkedBlobs = new Set();
   const metadata = [];
   for (const { name, identity } of refs) {
@@ -163,13 +170,22 @@ export function scanBoundary(repo, { policyFile, generic = false, allRefs = fals
     if (!['blob', 'commit', 'tag'].includes(type)) throw new BoundaryError('Unsupported Git object');
     // The approved boundary contains text only (including SVG). Reject binary/invalid UTF-8.
     const text = content.toString('utf8');
-    if (content.includes(0) || !Buffer.from(text).equals(content)) findings.push({ object: oid, line: 0, category: 'binary' });
-    findings.push(...inspectText(text, oid, policy));
+    if (content.includes(0) || !Buffer.from(text).equals(content)) objectFindings.push({ object: oid, line: 0, category: 'binary' });
+    objectFindings.push(...inspectText(text, oid, policy));
     if (type === 'blob') checkedBlobs.add(oid);
     else metadata.push({ oid, content });
   }
+  const context = generic ? undefined : baselineContext(repo, baselineFile, policyFile, allRefs, { git, scannerEnv, BoundaryError });
+  let counts = { pinned: 0, inherited: 0 };
+  if (context?.policyHashMatch) {
+    const applied = applyBaseline(repo, context, objectFindings, checkedBlobs, policy, { git, inspectText, BoundaryError });
+    findings.push(...applied.findings);
+    counts = { pinned: applied.pinned, inherited: applied.inherited };
+  } else findings.push(...objectFindings);
+  const baseline = { used: !!context, ...(context ? { trustedCommit: context.trustedCommit, policyHashMatch: context.policyHashMatch, actualPolicySha256: context.actualPolicySha256 } : {}), counts: { ...counts, new: findings.length } };
   const temp = mkdtempSync(join(scratch, 'boundary-'));
   let gitleaks;
+  let gitleaksError;
   try {
     if (!generic) {
       // Scan the protected input itself for accidental credentials, without its contents in logs.
@@ -188,9 +204,15 @@ export function scanBoundary(repo, { policyFile, generic = false, allRefs = fals
     mkdirSync(join(temp, 'git-metadata'));
     for (const { oid, content } of metadata) writeFileSync(join(temp, 'git-metadata', oid), content);
     gitleaks = runGitleaks(repo, temp, undefined, allRefs);
+  } catch (error) {
+    if (!(error instanceof BoundaryError)) throw error;
+    gitleaksError = error;
+    gitleaks = error.gitleaks ?? { version: '8.30.1', failed: true };
   } finally { rmSync(temp, { recursive: true, force: true }); }
-  const report = { complete: !generic, refs: refs.map(ref => ref.identity), commits: commits.length, objects: ids.length, blobs: checkedBlobs.size, gitleaks, findings };
+  const report = { complete: !generic, scannedRefs: refs.map(ref => ({ ...(ref.name === 'HEAD' ? { name: 'HEAD' } : {}), ...ref.identity })), refs: refs.map(ref => ref.identity), commits: commits.length, objects: ids.length, blobs: checkedBlobs.size, gitleaks, baseline, findings };
   if (reportFile) writeFileSync(reportFile, JSON.stringify(report, null, 2) + '\n');
+  if (context && !context.policyHashMatch) throw new BoundaryError(`Protected boundary baseline policy hash mismatch or UNSET; actual sha256: ${context.actualPolicySha256}`);
+  if (gitleaksError) throw gitleaksError;
   if (findings.length) throw new BoundaryError(`Boundary failed: ${findings.length} findings (object/line/category only in report)`);
   return report;
 }

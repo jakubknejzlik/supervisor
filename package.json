@@ -218,7 +218,10 @@
     "setup/cloudflare.d.mts",
     "scripts/attachment-offline-proof.mjs",
     "apps/worker/src/base-path.ts",
-    "apps/worker/test/relay.mjs"
+    "apps/worker/test/relay.mjs",
+    "scripts/boundary-baseline.json",
+    "scripts/boundary-baseline.mjs",
+    "scripts/boundary-self-check.mjs"
   ],
   "engines": {
     "node": ">=22"
