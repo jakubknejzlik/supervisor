@@ -24,7 +24,13 @@ export function validPath(path) {
 export function validateBoundary(manifest) {
   if (manifest.version !== 1 || !Array.isArray(manifest.files) || manifest.files.length === 0) throw new BoundaryError('Invalid boundary');
   const seen = new Set();
-  for (const { from, to } of manifest.files) {
+  for (const file of manifest.files) {
+    if (!file || typeof file !== 'object' || Array.isArray(file) ||
+        Object.keys(file).some(key => !['from', 'to', 'pending'].includes(key)) ||
+        (Object.hasOwn(file, 'pending') && file.pending !== true)) {
+      throw new BoundaryError('Invalid boundary entry');
+    }
+    const { from, to } = file;
     if (!validPath(from) || !validPath(to) || seen.has(to) ||
         /^(live|dashboard|projects|reports|docs\/self-hosted)(\/|$)|(^|\/)(AGENTS\.md|project-register\.json|decisions\.json|deploy\.config\.json|\.env.*)$/.test(to)) {
       throw new BoundaryError('Unsafe or duplicate boundary path');

@@ -44,8 +44,14 @@ if (process.env.PLAYWRIGHT_BROWSERS_PATH !== undefined) {
 }
 const gitExport = (command: string[]) => execFileSync('git', ['-C', repo, ...command], { env, encoding: 'utf8' }).trim();
 const files: { from: string; to: string; blob: string; mode: string }[] = [];
-for (const { from, to } of manifest.files) {
+for (const { from, to, pending } of manifest.files) {
   const entry = git(source, ['ls-tree', commit, '--', from]).trim();
+  if (pending) {
+    if (entry || git(source, ['ls-tree', commit, '--', to]).trim()) {
+      throw new Error('Pending boundary path already present; drop pending');
+    }
+    continue;
+  }
   const match = /^(100644|100755) blob ([a-f0-9]{40})\t/.exec(entry);
   if (!match) throw new Error('Boundary source missing or not a regular Git blob');
   const destination = join(repo, to); mkdirSync(dirname(destination), { recursive: true });
