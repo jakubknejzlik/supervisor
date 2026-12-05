@@ -1,5 +1,5 @@
 import { it, expect, vi } from 'vitest';
-import { mkdtemp, readFile, readdir, rm, writeFile, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -55,6 +55,19 @@ async function temporary(fn) {
   const dir = await mkdtemp(join(tmpdir(), 'sv29a-setup-'));
   try { return await fn(dir); } finally { await rm(dir, { recursive: true, force: true }); }
 }
+it('project source copying skips pending boundary destinations', async () => temporary(async dir => {
+  const root = join(dir, 'source');
+  await mkdir(join(root, 'scripts'), { recursive: true });
+  await writeFile(join(root, 'README.md'), 'Synthetic active source\n');
+  await writeFile(join(root, 'scripts/export-boundary.json'), JSON.stringify({ version: 1, files: [
+    { from: 'README.md', to: 'README.md' },
+    { from: 'future-source.txt', to: 'future-destination.txt', pending: true },
+  ] }));
+  const project = join(dir, 'project');
+  await createProject(project, pathToFileURL(root + '/'), {}, account, manifest);
+  expect(await readFile(join(project, 'README.md'), 'utf8')).toBe('Synthetic active source\n');
+  expect(await readdir(project)).not.toContain('future-destination.txt');
+}));
 it('preflight: bad or inactive token stops with a clear message', async () => {
   await expect(check({ badToken: true })).rejects.toThrow('token verification failed');
   await expect(check({ inactiveToken: true })).rejects.toThrow('not active');
