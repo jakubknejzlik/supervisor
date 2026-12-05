@@ -39,6 +39,7 @@
     "@modelcontextprotocol/sdk": "1.32.2"
   },
   "version": "0.1.0",
+  "description": "Shared dashboard and MCP server for tracking tasks coordinated with AI agents.",
   "bin": {
     "supervisor": "bin/supervisor.mjs"
   },
