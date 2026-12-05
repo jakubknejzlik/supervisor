@@ -148,7 +148,11 @@ from task branches, using `workflow_run` on the default branch. The
 `pending`, then `success` or `failure`, on `github.event.workflow_run.head_sha`
 (the triggering candidate head, never a later branch tip or PR merge ref).
 Manual dispatch accepts an exact candidate SHA and must run from the default branch.
-The status links to the trusted run.
+The status links to the trusted run. Runs triggered by pull requests from forks
+never use the protected policy: the job runs only when the triggering head
+repository is this repository, so public fork contributions cannot use findings
+or the status as an oracle for policy contents. Fork PR heads get no
+`public-boundary` status and therefore cannot satisfy it once it is required.
 
 Only reviewed default-branch tools (`github.workflow_sha`) run with the policy.
 Candidate files are data: candidate code, dependencies, workflows and triggering

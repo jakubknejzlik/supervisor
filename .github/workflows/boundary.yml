@@ -12,7 +12,7 @@ permissions:
   contents: read
 jobs:
   trusted-boundary:
-    if: github.ref_name == github.event.repository.default_branch
+    if: github.ref_name == github.event.repository.default_branch && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     environment: boundary-review
     permissions:

@@ -110,6 +110,18 @@ function workflowBlock(step, key) {
   return new RegExp(`^ {${indent - 2}}${key}: \\|\\n((?: {${indent}}.*\\n|\\n)*)`, 'm').exec(step)[1]
     .split('\n').map(line => line.slice(indent)).join('\n');
 }
+it.each([
+  ['same-repository PR head', 'workflow_run', 'main', 'owner/repo', true],
+  ['public fork PR head', 'workflow_run', 'main', 'someone/repo', false],
+  ['manual dispatch from the default branch', 'workflow_dispatch', 'main', undefined, true],
+  ['manual dispatch from another branch', 'workflow_dispatch', 'task', undefined, false],
+])('protected policy job condition: %s', (_, event, ref, head, runs) => {
+  const condition = /^ {4}if: (.+)$/m.exec(boundaryWorkflow)[1];
+  expect(condition).not.toMatch(/[^\w .'()=|&]/);
+  const github = { event_name: event, ref_name: ref, repository: 'owner/repo',
+    event: { repository: { default_branch: 'main' }, workflow_run: { head_repository: { full_name: head } } } };
+  expect(new Function('github', `return ${condition.replaceAll(' == ', ' === ')};`)(github)).toBe(runs);
+});
 it('keeps protected CI trusted, candidate-scoped and fail-closed on every PR head', () => {
   expect(readFileSync('scripts/export-templates/boundary.yml', 'utf8')).toBe(boundaryWorkflow);
   expect(boundaryWorkflow).toContain('workflows: [Export checks]');
