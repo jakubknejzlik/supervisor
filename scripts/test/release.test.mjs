@@ -197,7 +197,8 @@ it('metadata CLI uses GITHUB_REPOSITORY and fails closed when it is absent', () 
 it('the exported tree has no hardcoded GitHub supervisor release source except the example placeholder', () => {
   const manifest = JSON.parse(readFileSync('scripts/export-boundary.json'));
   const findings = [];
-  for (const { from } of manifest.files) {
+  for (const { from, pending } of manifest.files) {
+    if (pending === true) continue;
     const content = readFileSync(from, 'utf8');
     for (const match of content.matchAll(/github\.com\/([^/\s]+)\/supervisor\/(?:releases(?:\/|\b)|blob\/[^/\s]+\/docs\/releases\.md)/g)) {
       if (match[1] !== 'example-owner') findings.push(from);

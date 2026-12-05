@@ -28,10 +28,14 @@ let server;
 try {
   const source = join(scratch, 'source'); await mkdir(source);
   const boundary = JSON.parse(await readFile(join(root, 'scripts/export-boundary.json'), 'utf8'));
-  for (const path of new Set(boundary.files.map(file => file.to))) {
+  // Exercise packaging a pending-only approval without changing the real manifest.
+  boundary.files.push({ from: 'synthetic-pending.txt', to: 'synthetic-pending.txt', pending: true });
+  const exportedPaths = new Set(boundary.files.filter(file => file.pending !== true).map(file => file.to));
+  for (const path of exportedPaths) {
     await mkdir(dirname(join(source, path)), { recursive: true });
     await cp(join(root, path), join(source, path));
   }
+  await writeFile(join(source, 'scripts/export-boundary.json'), JSON.stringify(boundary) + '\n');
   const { version } = JSON.parse(await readFile(join(source, 'package.json'), 'utf8'));
   const manifest = releaseManifest(version, { GITHUB_REPOSITORY: 'example-owner/supervisor', RELEASE_TAG: `v${version}`, GITHUB_SHA: '0'.repeat(40) });
   await writeFile(join(source, 'release-manifest.json'), JSON.stringify(manifest));
@@ -40,8 +44,8 @@ try {
   const packed = JSON.parse(await command('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', scratch], { cwd: source, env }));
   const paths = packed[0].files.map(file => file.path);
   assert.ok(paths.includes('release-manifest.json'));
-  for (const path of paths) assert.ok(path === 'release-manifest.json' || boundary.files.some(file => file.to === path), `Unexpected packaged file: ${path}`);
-  for (const path of new Set(boundary.files.map(file => file.to))) {
+  for (const path of paths) assert.ok(path === 'release-manifest.json' || exportedPaths.has(path), `Unexpected packaged file: ${path}`);
+  for (const path of exportedPaths) {
     if (path !== '.gitignore') assert.ok(paths.includes(path), `Missing packaged source: ${path}`);
   }
   const prefix = join(scratch, 'installed');
