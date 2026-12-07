@@ -196,7 +196,7 @@ if (typeof document !== 'undefined') {
   controls.done.checked = params.get('done') === '1' || selectedState() === 'done';
   controls.you.checked = params.get('you') === '1';
   function updateCategories(matching) {
-    const categories = [...new Set(records.map(categoryOf).filter(Boolean))].sort();
+    const categories = [...new Set(matching.map(categoryOf).filter(Boolean))].sort();
     if (!categories.includes(category)) category = null;
     const tabs = document.querySelector('.agent-tabs');
     const previous = [...tabs.querySelectorAll('button')];

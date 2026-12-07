@@ -569,7 +569,7 @@ for (const scheme of ['light', 'dark']) test(`filter arrows: ${scheme} spacing, 
 });
 
 
-test('filtered tabs preserve selection and reveal matching completed records', async ({ browser, browserName }) => {
+test('filtered tabs fall back to All and reveal matching completed records', async ({ browser, browserName }) => {
   const write = await client.callTool({ name: 'upsert_record', arguments: { id: 'filters:completed', expectedRev: 0, patch: {
     name: 'Completed sample', agent: 'Sample', state: 'done', requestedFrom: [{ issuer, sub: 'test-subject' }],
   } } });
@@ -586,7 +586,7 @@ test('filtered tabs preserve selection and reveal matching completed records', a
       const reset = page.locator('#reset');
       const action = page.locator('#empty button');
       const rows = page.locator('#rows tr');
-      await expect(tab).toHaveText('Sample 0');
+      await expect(tab).toHaveCount(0);
       await expect(all.locator('span')).toHaveText('1');
       await expect(reset).toBeHidden();
       await expect(rows).toHaveCount(1);
@@ -603,10 +603,11 @@ test('filtered tabs preserve selection and reveal matching completed records', a
         expect(gap).toEqual({ gap: 0, headingHeight: 0 });
       };
       await expectNoCountGap();
-      await tab.click();
-      await expect(tab).toHaveAttribute('aria-pressed', 'true');
+      await page.locator('#search').fill('Completed sample');
+      await expect(all).toHaveAttribute('aria-pressed', 'true');
+      await expect(all.locator('span')).toHaveText('0');
       await expect(rows).toHaveCount(0);
-      await expect(reset).toBeHidden();
+      await expect(reset).toBeVisible();
       await expect(action).toBeVisible();
       await expect(action).toHaveText(locale === 'en' ? 'Include completed' : 'Včetně hotových');
       await expect(page.locator('#empty p')).toHaveText(locale === 'en'
@@ -618,9 +619,9 @@ test('filtered tabs preserve selection and reveal matching completed records', a
       await screenshot(page, { path: test.info().outputPath(`filtered-tabs-${locale}-hidden.png`), fullPage: true });
       await action.click();
       await expect(page.locator('#include-done')).toBeChecked();
-      await expect(tab).toHaveAttribute('aria-pressed', 'true');
+      await expect(all).toHaveAttribute('aria-pressed', 'true');
       await expect(tab).toHaveText('Sample 1');
-      await expect(all.locator('span')).toHaveText('2');
+      await expect(all.locator('span')).toHaveText('1');
       await expect(rows).toHaveCount(1);
       await expect(action).toBeHidden();
       await expect(reset).toBeVisible();
@@ -632,6 +633,7 @@ test('filtered tabs preserve selection and reveal matching completed records', a
       expect(alignment.height).toBeGreaterThan(0);
       await page.locator('#include-done').focus();
       await keyboardFocus(page, '#reset', browserName === 'webkit' ? 'Alt+Tab' : 'Tab');
+      await page.locator('#search').fill('');
       await all.click();
       await expect(rows).toHaveCount(2);
       await expect(all.locator('span')).toHaveText('2');
@@ -639,39 +641,40 @@ test('filtered tabs preserve selection and reveal matching completed records', a
       await expect(rows).toHaveCount(1);
       await screenshot(page, { path: test.info().outputPath(`filtered-tabs-${locale}-included.png`), fullPage: true });
       await reset.click();
-      await expect(tab).toHaveAttribute('aria-pressed', 'true');
-      await expect(tab).toHaveText('Sample 0');
+      await expect(all).toHaveAttribute('aria-pressed', 'true');
+      await expect(tab).toHaveCount(0);
       await expect(reset).toBeHidden();
       await expectNoCountGap();
-      await expect(action).toBeVisible();
+      await expect(action).toBeHidden();
       await page.locator('#search').fill('no matching record');
       await expect(action).toBeHidden();
       await expect(page.locator('#empty p')).toHaveText(locale === 'en' ? 'Try another search or clear the filters.' : 'Zkuste jiné hledání nebo zrušte filtry.');
-      await expect(tab).toHaveAttribute('aria-pressed', 'true');
+      await expect(all).toHaveAttribute('aria-pressed', 'true');
       await expect(all.locator('span')).toHaveText('0');
       await reset.click();
-      await expect(tab).toHaveAttribute('aria-pressed', 'true');
-      await expect(action).toBeVisible();
+      await expect(all).toHaveAttribute('aria-pressed', 'true');
+      await expect(action).toBeHidden();
       await page.locator('#state').selectOption('review');
       await expect(action).toBeHidden();
-      await expect(tab).toHaveText('Sample 0');
+      await expect(tab).toHaveCount(0);
       await expect(all.locator('span')).toHaveText('1');
       await reset.click();
       await page.locator('#waiting-you').check();
       await expect(action).toBeHidden();
       await expect(all.locator('span')).toHaveText('1');
-      await expect(tab).toHaveText('Sample 0');
+      await expect(tab).toHaveCount(0);
       await reset.click();
       await page.locator('#sort').selectOption('name');
       await expect(reset).toBeVisible();
-      await expect(tab).toHaveText('Sample 0');
+      await expect(tab).toHaveCount(0);
       await expect(all.locator('span')).toHaveText('1');
       await reset.click();
       await page.locator('#state').selectOption('done');
       await expect(tab).toHaveText('Sample 1');
       await expect(rows).toHaveCount(1);
       await expect(action).toBeHidden();
-      expect(new URL(page.url()).searchParams.get('category')).toBe('Sample');
+      await expect(all).toHaveAttribute('aria-pressed', 'true');
+      expect(new URL(page.url()).searchParams.has('category')).toBe(false);
     }
     expect(errors).toEqual([]);
   } finally { await context.close(); }

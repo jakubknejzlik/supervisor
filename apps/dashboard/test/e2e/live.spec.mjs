@@ -139,6 +139,53 @@ async function filterFixture(page, records, timezone = 'UTC', query = '') {
   await page.goto('http://filters.test/' + query);
 }
 
+const categoryFilterRecords = [
+  { id: 'tabs:alpha', name: 'First task', category: 'Alpha', state: 'running' },
+  { id: 'tabs:beta', name: 'Matched task', category: 'Beta', state: 'review', waitingOnYou: true },
+  { id: 'tabs:completed', name: 'Completed task', category: 'Completed', state: 'done', waitingOnYou: true },
+];
+for (const filter of ['search', 'status', 'waiting', 'completed']) test(`${filter}: zero-count category hides and returns while All stays selected`, async ({ page }) => {
+  const completed = filter === 'completed';
+  await filterFixture(page, categoryFilterRecords, 'UTC', completed ? '?done=1' : '');
+  const tabs = page.locator('.agent-tabs button');
+  const all = page.locator('[data-category=""]');
+  const selected = page.locator(`[data-category="${completed ? 'Completed' : 'Alpha'}"]`);
+  await expect(tabs).toHaveText(completed ? ['All 3', 'Alpha 1', 'Beta 1', 'Completed 1'] : ['All 2', 'Alpha 1', 'Beta 1']);
+  await selected.click();
+  await expect(selected).toHaveAttribute('aria-pressed', 'true');
+  const historyLength = await page.evaluate(() => history.length);
+  if (filter === 'search') await page.locator('#search').fill('Matched');
+  if (filter === 'status') await page.locator('#state').selectOption('review');
+  if (filter === 'waiting') await page.locator('#waiting-you').check();
+  if (completed) await page.locator('#include-done').uncheck();
+  await expect(tabs).toHaveText(completed ? ['All 2', 'Alpha 1', 'Beta 1'] : ['All 1', 'Beta 1']);
+  await expect(selected).toHaveCount(0);
+  await expect(all).toHaveAttribute('aria-pressed', 'true');
+  expect(new URL(page.url()).searchParams.has('category')).toBe(false);
+  expect(await page.evaluate(() => history.length)).toBe(historyLength);
+  if (filter === 'search') await page.locator('#search').fill('');
+  if (filter === 'status') await page.locator('#state').selectOption('');
+  if (filter === 'waiting') await page.locator('#waiting-you').uncheck();
+  if (completed) await page.locator('#include-done').check();
+  await expect(selected).toHaveText(completed ? 'Completed 1' : 'Alpha 1');
+  await expect(all).toHaveAttribute('aria-pressed', 'true');
+  await expect(selected).toHaveAttribute('aria-pressed', 'false');
+  expect(new URL(page.url()).searchParams.has('category')).toBe(false);
+  expect(await page.evaluate(() => history.length)).toBe(historyLength);
+});
+
+for (const query of ['category=Alpha&q=Matched', 'category=Alpha&state=review', 'category=Alpha&you=1', 'category=Completed', 'category=Missing']) {
+  test(`empty category URL falls back to All: ${query}`, async ({ page }) => {
+    await filterFixture(page, categoryFilterRecords, 'UTC', '?' + query);
+    await expect(page.locator('[data-category=""]')).toHaveAttribute('aria-pressed', 'true');
+    const expected = new URLSearchParams(query);
+    const category = expected.get('category'); expected.delete('category');
+    await expect(page.locator(`[data-category="${category}"]`)).toHaveCount(0);
+    await expect(page).toHaveURL('http://filters.test/' + (expected.size ? '?' + expected : ''));
+    await expect(page.locator('#rows .summary-row')).toHaveCount(expected.size ? 1 : 2);
+  });
+}
+
 test('literal agent all has distinct tab labels, counts, filtering and exact URL round-trip', async ({ page }) => {
   const row = { kind: 'Task', state: 'running', stateLabel: 'Running', links: {} };
   await filterFixture(page, [
@@ -166,12 +213,14 @@ test('literal agent all has distinct tab labels, counts, filtering and exact URL
   await literal.click();
   await expect(page.locator('#reset')).toBeHidden();
   await page.locator('#search').fill('no match');
-  await expect(tabs).toHaveText(['All 0', 'Agent Z 0', 'all 0']);
-  await expect(literal).toHaveAttribute('aria-pressed', 'true');
+  await expect(tabs).toHaveText(['All 0']);
+  await expect(tabs.first()).toHaveAttribute('aria-pressed', 'true');
+  expect(new URL(page.url()).searchParams.has('category')).toBe(false);
   await page.locator('#reset').click();
-  await expect(literal).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('#rows .summary-row')).toHaveCount(1);
-  await expect(page).toHaveURL('http://filters.test/?category=all');
+  await expect(tabs).toHaveText(['All 2', 'Agent Z 1', 'all 1']);
+  await expect(tabs.first()).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#rows .summary-row')).toHaveCount(2);
+  await expect(page).toHaveURL('http://filters.test/');
 });
 
 test('literal state all has its own option, filtering and exact URL round-trip', async ({ page }) => {
@@ -604,6 +653,18 @@ test('category selection survives reload and live additions, resetting only afte
     await expect(page.locator('#rows .summary-row')).toHaveCount(1);
     await expect(page.locator('#connection-status')).toHaveText(/^(Live|Živě)$/);
     await page.evaluate(() => { window.__categoryNoReload = true; });
+    const historyLength = await page.evaluate(() => history.length);
+    await write('first', 1, { state: 'done' });
+    await expect(selected).toHaveCount(0);
+    await expect(page.locator('[data-category=""]')).toHaveAttribute('aria-pressed', 'true');
+    expect(new URL(page.url()).searchParams.has('category')).toBe(false);
+    expect(await page.evaluate(() => history.length)).toBe(historyLength);
+    await write('first', 2, { state: 'running' });
+    await expect(selected).toHaveText('Live category 1');
+    await expect(selected).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('[data-category=""]')).toHaveAttribute('aria-pressed', 'true');
+    expect(new URL(page.url()).searchParams.has('category')).toBe(false);
+    await selected.click();
     await write('second', 0, { name: 'Category live second', category: 'Live category', agent: 'Other live agent', state: 'running' });
     await expect(selected.locator('span')).toHaveText('2');
     await expect(selected).toHaveAttribute('aria-pressed', 'true');
@@ -612,7 +673,7 @@ test('category selection survives reload and live additions, resetting only afte
     await expect(page.locator('[data-category="Other live category"]')).toBeVisible();
     await expect(selected).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('#rows .summary-row')).toHaveCount(2);
-    await write('first', 1, { category: null });
+    await write('first', 3, { category: null });
     await expect(selected.locator('span')).toHaveText('1');
     await expect(selected).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('#rows .summary-row')).toHaveCount(1);
