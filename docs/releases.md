@@ -22,14 +22,13 @@ snapshots, independently of application build version and Git commit.
    package version and tag. Prereleases must also have a matching heading but
    may omit the agent section because the stable agent
    announcement workflow ignores previews; they still require audited notes.
-   This is a publication gate, not a migration of historical releases. The current
-   source notes supplement v0.1.0 with agent guidance supported by that tag and
-   pass the check without a version bump. The published v0.1.0 tag, body and assets
-   remain unchanged and are not revalidated by normal CI. Explicitly applying the
-   new validator to the original tagged notes fails for the missing section;
-   there is no legacy-version bypass and the workflow at that tag is unchanged.
-   The next release-prep change must bump the version and provide matching notes
-   before publication; do not republish v0.1.0 to apply this source-only supplement.
+   This is a publication gate, not a migration of historical releases. The
+   source-only v0.1.0 agent-guidance supplement has been superseded by the v0.2.0
+   release-prep version bump and matching notes. The published v0.1.0 tag, body
+   and assets remain unchanged and are not revalidated by normal CI. Explicitly
+   applying the new validator to the original tagged notes fails for the missing
+   section; there is no legacy-version bypass and the workflow at that tag is
+   unchanged. Do not republish v0.1.0 to apply that source-only supplement.
 2. Create exactly one `vX.Y.Z` tag on that audited main commit. Before pushing,
    run the all-ref generic scan and the trusted local protected, policy-based scan
    with this exact tag present, using the commands in [export.md](export.md).
