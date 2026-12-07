@@ -2,7 +2,7 @@ import { attachmentSection } from './attachments';
 import { normalizeLinks, usableLink, validLinkName } from '@supervisor/core/links';
 import { githubNotesUrl, parseStable } from '@supervisor/core/release-shared';
 import { parseDueDate, deadlineStatus } from '@supervisor/core/due-date';
-import { effectiveCategory } from '@supervisor/core/category';
+import { effectiveCategory, groupCategories } from '@supervisor/core/category';
 import { resolveLocale, persistLocale, translate, formatTimestamp, lifecycleLabel } from '@supervisor/core/i18n';
 'use strict';
 const priorityRank = { highest: 5, high: 4, medium: 3, low: 2, lowest: 1 };
@@ -25,12 +25,12 @@ export function compareRecords(a, b, sort, locale) {
 }
 
 const fold = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-export function matchesRecordFilters(record, { query = '', state = null, done = false, you = false }) {
+export function matchesRecordFilters(record, { query = '', state = null, done = false, you = false }, categoryLabel = effectiveCategory(record)) {
   query = fold(query.trim());
   return (state === null || record.state === state) &&
     (done || record.state !== 'done' || state === 'done') &&
     (!you || needsYou(record)) &&
-    (!query || fold([record.nextAction ? record.nextAction.label : '', record.implementer, record.jiraAssignee, record.name, record.goal, effectiveCategory(record), record.agent, record.owner, record.status, record.nextStep, record.waitingOn, record.recordId].join(' ')).includes(query));
+    (!query || fold([record.nextAction ? record.nextAction.label : '', record.implementer, record.jiraAssignee, record.name, record.goal, categoryLabel, record.agent, record.owner, record.status, record.nextStep, record.waitingOn, record.recordId].join(' ')).includes(query));
 }
 
 export const recordStateLabel = (record, locale) => lifecycleLabel(locale, record.state);
@@ -145,6 +145,8 @@ if (typeof document !== 'undefined') {
     return;
   }
   let records = SupervisorLive.normalizeRecords(data.records);
+  let categoriesByRecord = groupCategories(records);
+  const categoryOf = record => categoriesByRecord.get(record) ?? null;
   /** @type {<T extends string>(id: T) => SupervisorElement<T>} */
   const $ = (id) => /** @type {any} */ (document.getElementById(id));
   const controls = { search: $('search'), state: $('state'), sort: $('sort'), done: $('include-done'), you: $('waiting-you') };
@@ -194,7 +196,7 @@ if (typeof document !== 'undefined') {
   controls.done.checked = params.get('done') === '1' || selectedState() === 'done';
   controls.you.checked = params.get('you') === '1';
   function updateCategories(matching) {
-    const categories = [...new Set(records.map(effectiveCategory).filter(Boolean))].sort();
+    const categories = [...new Set(records.map(categoryOf).filter(Boolean))].sort();
     if (!categories.includes(category)) category = null;
     const tabs = document.querySelector('.agent-tabs');
     const previous = [...tabs.querySelectorAll('button')];
@@ -205,7 +207,7 @@ if (typeof document !== 'undefined') {
         button.type = 'button'; button.dataset.category = value ?? '';
         button.addEventListener('click', () => { category = value; render(); });
       }
-      button.replaceChildren((value === null ? t('allCategories') : value) + ' ', el('span', String(matching.filter(r => value === null || effectiveCategory(r) === value).length)));
+      button.replaceChildren((value === null ? t('allCategories') : value) + ' ', el('span', String(matching.filter(r => value === null || categoryOf(r) === value).length)));
       button.setAttribute('aria-pressed', String(value === category));
       return button;
     });
@@ -316,7 +318,7 @@ if (typeof document !== 'undefined') {
     return grid;
   }
   function recordCategoryTag(record) {
-    const value = effectiveCategory(record);
+    const value = categoryOf(record);
     return value && value !== record.agent ? el('span', value, 'category-tag agent-tag') : null;
   }
   function recordRow(record) {
@@ -376,12 +378,12 @@ if (typeof document !== 'undefined') {
   function render() {
     const state = selectedState();
     const filters = { query: controls.search.value, state, done: controls.done.checked, you: controls.you.checked };
-    const matching = records.filter(record => matchesRecordFilters(record, filters));
+    const matching = records.filter(record => matchesRecordFilters(record, filters, categoryOf(record)));
     updateCategories(matching);
-    const inCategory = record => category === null || effectiveCategory(record) === category;
+    const inCategory = record => category === null || categoryOf(record) === category;
     const filtered = matching.filter(inCategory);
     const hiddenCompleted = filtered.length || filters.done ? 0 : records.filter(record =>
-      record.state === 'done' && inCategory(record) && matchesRecordFilters(record, { ...filters, done: true })
+      record.state === 'done' && inCategory(record) && matchesRecordFilters(record, { ...filters, done: true }, categoryOf(record))
     ).length;
     filtered.sort((a, b) => compareRecords(a, b, controls.sort.value, locale));
     $('rows').replaceChildren(...filtered.map(recordRow));
@@ -594,6 +596,7 @@ if (typeof document !== 'undefined') {
       if (next.generatedAt !== data.generatedAt || next.version !== data.version) {
         const { scrollX, scrollY } = window;
         data = next; records = SupervisorLive.normalizeRecords(next.records);
+        categoriesByRecord = groupCategories(records);
         if (Number.isSafeInteger(next.version)) currentVersion = next.version;
         updateSummary(); render(); renderRecordModal();
         window.scrollTo({ left: scrollX, top: scrollY, behavior: 'instant' });

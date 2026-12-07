@@ -115,6 +115,26 @@ describe('SQLite DO via real MCP SDK', () => {
     await create(prefix + '3', { category: 'Operations' });
     expect((await tool('list_records', { prefix, category: 'Operations', limit: 1 })).value).toEqual([first]);
   });
+  it('filters all folded fallback variants while matching explicit categories exactly', async () => {
+    const prefix = 'synthetic:folded-category:';
+    const explicit = await create(prefix + '0', { category: 'Qrs', agent: 'Q.R.S.' });
+    const variants = [];
+    for (const [index, agent] of ['Q.R.S.', 'Q.R.S', 'Qrs'].entries()) {
+      variants.push(await create(prefix + (index + 1), { agent }));
+    }
+    const project = await create(prefix + '4', { agent: '...', project: 'Q R S' });
+    await create(prefix + '5', { agent: '...', project: '...' });
+    const otherExplicit = await create(prefix + '6', { category: 'Q.R.S.', project: 'Other project' });
+    const fallbacks = [...variants, project];
+    expect((await tool('list_records', { prefix, category: 'QRS' })).value).toEqual(fallbacks);
+    expect((await tool('list_records', { prefix, category: 'Qrs' })).value).toEqual([explicit, ...fallbacks]);
+    expect((await tool('list_records', { prefix, category: 'Q.R.S.' })).value).toEqual([...fallbacks, otherExplicit]);
+    expect((await tool('list_records', { prefix, category: 'q r s', limit: 1 })).value).toEqual([variants[0]]);
+    expect((await tool('list_records', { prefix, category: '...' })).value).toEqual([]);
+    for (const record of [explicit, ...fallbacks, otherExplicit]) {
+      expect((await tool('get_record', { id: record.id })).value).toEqual(record);
+    }
+  });
   it('round-trips category, filters before limit, and clears to the legacy fallback without changing attribution', async () => {
     const prefix = 'synthetic:category:';
     const legacy = { agent: 'Agent A', project: 'sample', owner: 'Operator', extra: { keep: true } };

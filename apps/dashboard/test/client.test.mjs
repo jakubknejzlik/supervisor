@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { groupCategories } from '@supervisor/core/category';
 import { SupervisorLive as policy, SupervisorTheme as theme, compareRecords, recordStateLabel, recordCheckDetails, matchesRecordFilters } from '../src/app.js';
 it('client version gating ignores duplicates, stale and malformed changes', () => {
   for (const event of [{ type: 'changed', version: 4 }, { type: 'changed', version: 5 }, { type: 'other', version: 6 }, { type: 'changed', version: '6' }, { type: 'changed', version: NaN }, null]) expect(policy.needsRefresh(event, 5)).toBe(false);
@@ -123,4 +124,12 @@ it('shares search, state, completed and viewer predicates across categories', ()
   }
   expect(matchesRecordFilters({ nextAction: { label: 'Café' } }, { query: 'cafe' })).toBe(true);
   expect(matchesRecordFilters({ category: 'Café' }, { query: 'cafe' })).toBe(true);
+});
+
+it('searches the group label while retaining the raw agent spelling', () => {
+  const records = [{ agent: 'Q.R.S.' }, { agent: 'Qrs' }, { agent: 'Qrs' }];
+  const groups = groupCategories(records);
+  const search = query => records.filter(r => matchesRecordFilters(r, { query }, groups.get(r)));
+  expect(search('Qrs')).toEqual(records);
+  expect(search('Q.R.S.')).toEqual([records[0]]);
 });

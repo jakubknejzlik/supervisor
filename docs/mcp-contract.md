@@ -123,18 +123,31 @@ the shallow merge stores `category: null`, consistent with other patch keys.
 Omitting the key preserves its current value. No other patch semantics change.
 
 The shared pure `effectiveCategory(record)` returns a valid trimmed category,
-otherwise the existing `agent || project` display group, otherwise `null`.
+otherwise the first usable `agent`, then `project`, otherwise `null`.
+`fallbackCategoryKey(value)` folds fallback values with Unicode NFKC, lowercase,
+then keeps only Unicode letters and digits (`\p{L}\p{N}`). An empty folded key
+(for example `...`) is unusable, so resolution continues to project or null.
+Explicit categories always win and remain exact trimmed values, never folded.
+
+The shared `groupCategories(records)` groups fallback values by that key. If an
+explicit category in the result set has the same folded key, its exact label is
+used. Otherwise the most frequent original fallback variant supplies the label;
+ties use the lexicographically first variant. Explicit categories remain separate;
+if several share a folded key, fallbacks use the lexicographically first explicit
+label.
 This fallback runs only on reads: no migration, backfill or record rewrite occurs.
 `get_record` and `list_records` return stored data unchanged, including missing
 or null category values; neither injects a derived category into `data`.
 
 `list_records` accepts an optional `category` string with the same validation
-and trimming rules (no null). It matches `effectiveCategory` exactly, including
-legacy fallback groups. The optional literal ID `prefix` and category filters
-are combined before applying `limit`; results remain ordered by ID.
+and trimming rules (no null). Explicit categories match exactly. Fallback records
+match when their folded key equals the folded filter. The optional literal ID
+`prefix` and category filters are combined before applying `limit`; results remain
+ordered by ID.
 
-The dashboard filters and searches by effective category while keeping agent
-metadata. Distinct category tags accompany agent tags in rows and details.
+The dashboard tabs, counts, category tags and category filter use the group label.
+Search matches that label and the raw agent metadata. Distinct category tags
+accompany agent tags in rows and details.
 Selection uses only the `category` URL parameter.
 Reloads and live updates preserve selection while the category exists; when
 it disappears, selection resets to All.

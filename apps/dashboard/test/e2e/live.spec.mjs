@@ -560,6 +560,32 @@ test('mixed data uses category before agent/project in tabs, tags and search', a
   await expect(page.getByRole('group', { name: 'Filtrovat podle kategorie' })).toBeVisible();
 });
 
+test('fallback name variants share one category tab, count, filter and tag while explicit categories win', async ({ page }) => {
+  await filterFixture(page, [
+    ...['Q.R.S.', 'Q.R.S', 'Qrs'].map((agent, index) => ({ id: `folded:${index}`, name: `Variant ${index}`, agent, state: 'running' })),
+    { id: 'folded:explicit', name: 'Explicit task', agent: 'Qrs', category: 'Operations', state: 'running' },
+  ]);
+  await expect(page.locator('.agent-tabs button')).toHaveText(['All 4', 'Operations 1', 'Q.R.S 3']);
+  await page.locator('[data-category="Q.R.S"]').click();
+  await expect(page.locator('#rows .summary-row')).toHaveCount(3);
+  const row = page.locator('[data-record-id="folded:0"]');
+  await expect(row.locator('.category-tag')).toHaveText('Q.R.S');
+  await expect(row.locator('.agent-tag:not(.category-tag)')).toHaveText('Q.R.S.');
+  await row.getByRole('button', { name: 'Variant 0', exact: true }).click();
+  await expect(page.getByRole('dialog').locator('.category-tag')).toHaveText('Q.R.S');
+  await page.keyboard.press('Escape');
+  await page.locator('#search').fill('Q.R.S');
+  await expect(page.locator('#rows .summary-row')).toHaveCount(3);
+  await page.locator('#search').fill('Q.R.S.');
+  await expect(page.locator('#rows .summary-row')).toHaveCount(1);
+  await expect(row).toBeVisible();
+  await expect(page.locator('[data-category="Q.R.S"]')).toHaveText('Q.R.S 1');
+  await page.locator('#search').fill('');
+  await page.locator('[data-category="Operations"]').click();
+  await expect(page.locator('#rows .summary-row')).toHaveCount(1);
+  await expect(page.locator('[data-record-id="folded:explicit"] .category-tag')).toHaveText('Operations');
+});
+
 test('category selection survives reload and live additions, resetting only after its final record leaves', async ({ browser }) => {
   const prefix = 'category:live-';
   const write = async (suffix, expectedRev, patch) => {

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { canonical } from '@supervisor/core/canonical';
 import { DurableObject } from 'cloudflare:workers';
-import { effectiveCategory } from '@supervisor/core/category';
+import { matchesCategory } from '@supervisor/core/category';
 import { schemas, isWrite, StoreError, taskSummary, type Tool, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
 
 type Row = { id: string; data: string; rev: number; checkedAt: string | null; updatedAt: string };
@@ -720,7 +720,7 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
         const matches: RecordValue[] = [];
         for (const row of sql.exec<Row>('SELECT * FROM records WHERE instr(id, ?) = 1 ORDER BY id', prefix)) {
           const record = decode(row);
-          if (effectiveCategory(record.data) !== category) continue;
+          if (!matchesCategory(record.data, category)) continue;
           matches.push(record);
           if (matches.length === limit) break;
         }
