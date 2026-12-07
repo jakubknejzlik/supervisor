@@ -559,10 +559,11 @@ test('two authenticated viewers refetch their own attention after WS invalidatio
     await expect(row(pages[0])).toHaveCount(0);
     await expect(row(pages[1])).toBeVisible();
     await expect(row(pages[1])).toHaveClass(/needs-you/);
+    await expect(pages[0].locator('.agent-tabs button')).toHaveText(['All 0']);
+    await expect(pages[1].locator('.agent-tabs button')).toHaveText(['All 1', 'New actor 1']);
     for (const page of pages) {
       await expect(page.locator('#waiting-you')).toBeChecked();
       await expect(page.locator('#search')).toHaveValue('Viewer');
-      await expect(page.locator('[data-category="New actor"]')).toBeVisible();
       await expect(page.locator('[data-category="Initial actor"]')).toHaveCount(0);
     }
   } finally { await Promise.all(contexts.map(context => context.close())); }
