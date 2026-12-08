@@ -5,7 +5,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, copyFileSync, symlinkSync, existsSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { transpile } from 'typescript';
-import { boundary, inspectText, loadPolicy, scanBoundary, validateBoundary } from '../boundary-lib.mjs';
+import { BoundaryError, boundary, inspectText, loadPolicy, scanBoundary, validateBoundary } from '../boundary-lib.mjs';
+import { applyBaseline } from '../boundary-baseline.mjs';
 
 const scratchParent = resolve(process.env.TMPDIR ?? '.local/tmp'); mkdirSync(scratchParent, { recursive: true });
 const scratch = mkdtempSync(join(scratchParent, 'boundary-tests-'));
@@ -471,6 +472,118 @@ function pinnedFixture(name, withSecret = false, treeLines = [literals.A[0]]) {
   const baselineFile = join(scratch, `${name}-baseline.json`); writeFileSync(baselineFile, JSON.stringify(baseline));
   return { repo, baseline, baselineFile, historical, reportFile: join(scratch, `${name}-result.json`) };
 }
+
+const allRefsCases = [
+  ['P1 main and old/new tags clean', true],
+  ['P2 other branch clean edit', true],
+  ['P3 independent branch line shifts', true],
+  ['N1 other branch protected copy', false, 'A'],
+  ['N2 other branch historical blob reuse', false, 'D'],
+  ['N3 old tag protected annotation', false, 'A'],
+  ['N4 old tag-only commit from older history', false, 'A'],
+  ['N5 new tag protected annotation', false, 'A'],
+  ['N6 new tag non-reserved tagger', false, 'email'],
+  ['N7 old branch at trusted history', true],
+  ['N8 side branch merge carries pinned line', false, 'baseline-nonlinear'],
+  ['N9 older-history fork unchanged pinned blob', false, 'D'],
+  ['N10 old tag non-reserved tagger', false, 'email'],
+  ['N11 protected ref name', false, 'A'],
+  ['N12 side branch commit metadata', false, 'A'],
+  ['N13 unrelated root carries pinned blob', false, 'D'],
+  ['N14 side branch historical secret', false, 'gitleaks'],
+  ['N15 other branch shifted protected copy', false, 'A'],
+];
+it.each(allRefsCases)('protected all-refs baseline %s', (name, passes, category) => {
+  const { repo, baseline, baselineFile, historical, reportFile } = pinnedFixture(`all-refs-${name.split(' ')[0]}`);
+  const older = git(repo, 'rev-parse', `${baseline.trustedCommit}^`);
+  const original = readFileSync(join(repo, 'README.md'), 'utf8');
+  const historicalBytes = execFileSync('git', ['-C', repo, 'cat-file', 'blob', historical], { env });
+  const tag = (ref, target, message = 'Reviewed release', email = env.GIT_COMMITTER_EMAIL) =>
+    execFileSync('git', ['-C', repo, '-c', 'tag.gpgsign=false', 'tag', '-a', ref, target, '-m', message], {
+      env: { ...env, GIT_COMMITTER_EMAIL: email }, stdio: 'pipe',
+    });
+  tag('v0.1.0', older);
+  writeFileSync(join(repo, 'README.md'), `${original}Main suffix\n`); commit(repo, 'Main change');
+  const main = git(repo, 'rev-parse', 'HEAD');
+  tag('v0.2.0', main);
+  const code = name.split(' ')[0];
+  if (['P2', 'P3', 'N1', 'N2', 'N8', 'N12', 'N14', 'N15'].includes(code)) {
+    git(repo, 'checkout', '-qb', 'side', code === 'P3' ? baseline.trustedCommit : main);
+    if (code === 'N2') writeFileSync(join(repo, 'LICENSE'), historicalBytes);
+    else if (code === 'N12') git(repo, '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', literals.A[0]);
+    else if (code === 'N14') {
+      copyFileSync('scripts/test/fixtures/synthetic-secret.txt', join(repo, 'LICENSE')); commit(repo, 'Historical secret');
+      rmSync(join(repo, 'LICENSE'));
+    } else writeFileSync(join(repo, 'README.md'), `${['P3', 'N15'].includes(code) ? 'Side prefix\n' : ''}${original}Side suffix\n${['N1', 'N15'].includes(code) ? literals.A[0] + '\n' : ''}`);
+    if (code !== 'N12') commit(repo, 'Side change');
+    if (code === 'N2') expect(git(repo, 'rev-parse', 'HEAD:LICENSE')).toBe(historical);
+    if (code === 'P3') {
+      writeFileSync(join(repo, 'README.md'), `Another prefix\nSide prefix\n${original}Side suffix\n`);
+      commit(repo, 'Second side shift');
+    }
+    if (code === 'N8') {
+      git(repo, 'checkout', '-qb', 'topic', main);
+      writeFileSync(join(repo, 'LICENSE'), 'Topic change\n'); commit(repo, 'Topic change');
+      git(repo, 'checkout', '-q', 'side');
+      git(repo, '-c', 'commit.gpgsign=false', 'merge', '--no-ff', '-m', 'Side merge', 'topic');
+    }
+    git(repo, 'checkout', '-q', 'main');
+  }
+  if (['N3', 'N5', 'N6', 'N10'].includes(code)) {
+    const old = ['N3', 'N10'].includes(code);
+    git(repo, 'tag', '-d', old ? 'v0.1.0' : 'v0.2.0');
+    tag(old ? 'v0.1.0' : 'v0.2.0', old ? older : main,
+      ['N3', 'N5'].includes(code) ? literals.A[0] : 'Reviewed release',
+      ['N6', 'N10'].includes(code) ? rejectedEmail : env.GIT_COMMITTER_EMAIL);
+  }
+  if (['N4', 'N9'].includes(code)) {
+    git(repo, 'checkout', '-qb', 'older-fork', older);
+    if (code === 'N4') writeFileSync(join(repo, 'README.md'), `${literals.A[0]}\n`);
+    else writeFileSync(join(repo, 'LICENSE'), 'Clean unrelated edit\n');
+    commit(repo, 'Older history fork');
+    if (code === 'N4') tag('v0.0.9', 'HEAD');
+    git(repo, 'checkout', '-q', 'main');
+    if (code === 'N4') git(repo, 'branch', '-D', 'older-fork');
+  }
+  if (code === 'N7') git(repo, 'branch', 'old-branch', older);
+  if (code === 'N11') git(repo, 'branch', literals.A[0], older);
+  if (code === 'N13') {
+    git(repo, 'checkout', '--orphan', 'unrelated-root');
+    writeFileSync(join(repo, 'README.md'), historicalBytes);
+    commit(repo, 'Unrelated root'); git(repo, 'checkout', '-q', 'main');
+  }
+  const options = { allRefs: true, policyFile: policy, baselineFile, scratch, reportFile };
+  if (passes) {
+    const report = scanBoundary(repo, options);
+    expect(report).toMatchObject({ complete: true, findings: [],
+      gitleaks: { historyExit: 0, directoryExit: 0 },
+      baseline: { used: true, policyHashMatch: true, counts: { pinned: 2, new: 0 } } });
+    expect(report.refs).toHaveLength(code === 'P1' ? 3 : 4);
+    expect(report.baseline.counts.inherited).toBe(code === 'P3' ? 3 : code === 'P2' ? 2 : 1);
+  } else {
+    expect(() => scanBoundary(repo, options)).toThrow(category === 'gitleaks' ? 'Gitleaks git failed' : 'Boundary failed');
+    const report = JSON.parse(readFileSync(reportFile, 'utf8'));
+    expect(report.baseline).toMatchObject({ used: true, policyHashMatch: true, counts: { pinned: 2 } });
+    if (category === 'gitleaks') expect(report.gitleaks.failed).toBe(true);
+    else expect(report.findings.map(finding => finding.category)).toContain(category);
+    if (code === 'N8') expect(report.findings.some(finding => finding.category === 'A' && finding.commit === git(repo, 'rev-parse', 'side'))).toBe(true);
+    const output = readFileSync(reportFile, 'utf8');
+    for (const literal of Object.values(literals).flat()) expect(output).not.toContain(literal);
+    expect(output).not.toContain(rejectedEmail);
+  }
+});
+
+it('protected all-refs baseline fails closed on an unwalked untrusted blob', () => {
+  const { repo, baseline } = pinnedFixture('unwalked');
+  const oid = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], {
+    input: literals.A[0], env, encoding: 'utf8',
+  }).trim();
+  const finding = { object: oid, line: 1, category: 'A' };
+  const result = applyBaseline(repo, baseline, [...baseline.entries, finding], new Set([oid]), literals,
+    { git: (repo, args) => git(repo, ...args), inspectText, BoundaryError }, { allRefs: true });
+  expect(result.findings).toContainEqual({ ...finding, category: 'A-unwalked' });
+});
+
 const baselineCases = [
   ['P1 unchanged', true], ['P2 shifted line', true], ['P3 two shifts', true], ['P4 historical pinned blob', true],
   ['F1 changed line', false], ['F2 copy', false], ['F3 rename', false], ['F4 delete and readd', false],

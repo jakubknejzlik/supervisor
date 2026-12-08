@@ -175,10 +175,10 @@ export function scanBoundary(repo, { policyFile, generic = false, allRefs = fals
     if (type === 'blob') checkedBlobs.add(oid);
     else metadata.push({ oid, content });
   }
-  const context = generic ? undefined : baselineContext(repo, baselineFile, policyFile, allRefs, { git, scannerEnv, BoundaryError });
+  const context = generic ? undefined : baselineContext(repo, baselineFile, policyFile, { scannerEnv, BoundaryError });
   let counts = { pinned: 0, inherited: 0 };
   if (context?.policyHashMatch) {
-    const applied = applyBaseline(repo, context, objectFindings, checkedBlobs, policy, { git, inspectText, BoundaryError });
+    const applied = applyBaseline(repo, context, objectFindings, checkedBlobs, policy, { git, inspectText, BoundaryError }, { allRefs });
     findings.push(...applied.findings);
     counts = { pinned: applied.pinned, inherited: applied.inherited };
   } else findings.push(...objectFindings);

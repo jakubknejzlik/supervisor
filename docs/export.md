@@ -218,7 +218,7 @@ POLICY='/absolute/protected/policy-outside-the-repository.json'
 SCRATCH='/absolute/scratch/directory'
 git checkout --detach "$SOURCE_REF"
 SOURCE_SHA=$(git rev-parse --verify 'HEAD^{commit}')
-node scripts/scan-public-history.mjs --all-refs --policy "$POLICY" --scratch "$SCRATCH" --report "$SCRATCH/protected-history.json"
+node scripts/scan-public-history.mjs --all-refs --policy "$POLICY" --baseline scripts/boundary-baseline.json --scratch "$SCRATCH" --report "$SCRATCH/protected-history.json"
 bun scripts/clean-export.ts --commit "$SOURCE_SHA" --policy "$POLICY" --output "$SCRATCH"
 ```
 
@@ -302,7 +302,7 @@ from the clean audited checkout, with the protected policy outside the repositor
 
 ```sh
 node scripts/scan-public-history.mjs --all-refs --generic --scratch "$SCRATCH" --report "$SCRATCH/tag-generic.json"
-node scripts/scan-public-history.mjs --all-refs --policy "$POLICY" --scratch "$SCRATCH" --report "$SCRATCH/tag-protected.json"
+node scripts/scan-public-history.mjs --all-refs --policy "$POLICY" --baseline scripts/boundary-baseline.json --scratch "$SCRATCH" --report "$SCRATCH/tag-protected.json"
 ```
 
 Verify the exact tag ref/object and peeled main commit against the ref manifest
@@ -326,8 +326,18 @@ The baseline pins only object, line and category at `trustedCommit`. Its policy 
 covers the decoded JSON bytes, including whitespace. `UNSET` or a different hash
 fails the protected audit and prints the actual SHA-256 for a reviewed follow-up
 commit. No protected values are printed. Without an applicable ancestor baseline,
-the scanner performs the full scan without exceptions. Baselines cannot be combined
-with an all-ref scan.
+the scanner performs the full scan without exceptions.
+
+An all-ref protected scan may use the reviewed baseline with the pinned policy.
+Coverage remains every public branch, every old and new tag, all reachable objects,
+commit and tag metadata, ref names, and Gitleaks over all refs. Exceptions apply only
+to pinned `(object, line, category)` findings in objects reachable from `trustedCommit`,
+and inherited lines proven by the per-commit walk from `trustedCommit`. That walk
+checks every commit outside trusted history on every ref. Nothing inherits across
+merges or roots; a branch forked from older trusted history, rather than at
+`trustedCommit`, inherits nothing. Any untrusted blob finding not adjudicated by
+the walk fails closed. Ref names, annotations and tagger identities of every old
+and new tag, and commit metadata after `trustedCommit` receive no exceptions.
 
 For later commits, approval follows unchanged lines at the same path through each
 single-parent diff. Copies, renamed paths, changed lines, deleted and reintroduced

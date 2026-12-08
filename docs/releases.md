@@ -32,6 +32,8 @@ snapshots, independently of application build version and Git commit.
 2. Create exactly one `vX.Y.Z` tag on that audited main commit. Before pushing,
    run the all-ref generic scan and the trusted local protected, policy-based scan
    with this exact tag present, using the commands in [export.md](export.md).
+   The protected command is
+   `node scripts/scan-public-history.mjs --all-refs --policy "$POLICY" --baseline scripts/boundary-baseline.json --scratch "$SCRATCH" --report "$SCRATCH/tag-protected.json"`.
    Both scans must pass: the ref name, annotated tag message, tagger name/email
    and notes text face the same checks as commits and source. Use a reviewed
    reserved identity, not a private identity. Never publish tags from private
