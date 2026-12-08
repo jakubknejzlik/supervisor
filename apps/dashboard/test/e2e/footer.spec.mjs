@@ -26,8 +26,11 @@ for (const locale of ['en', 'cs']) for (const populated of [false, true]) {
       if (populated) expect((await write(0, { name: 'Footer task', status: 'Before update', state: 'running' })).isError).not.toBe(true);
       await context.addInitScript(locale => localStorage.setItem('supervisor.locale', locale), locale);
       const page = await context.newPage();
-      let navigations = 0;
-      page.on('request', request => { if (request.resourceType() === 'document') navigations++; });
+      let navigations = 0, releaseRequests = 0;
+      page.on('request', request => {
+        if (request.resourceType() === 'document') navigations++;
+        if (request.url().endsWith('/api/release.json')) releaseRequests++;
+      });
       const socketReady = page.waitForEvent('websocket');
       const initialData = page.waitForResponse(response => response.url().endsWith('/api/data.json'));
       await page.goto(base);
@@ -57,6 +60,11 @@ for (const locale of ['en', 'cs']) for (const populated of [false, true]) {
         expect(linkBox.y).toBeGreaterThanOrEqual(noticeBox.y + noticeBox.height + 8);
       };
       await assertFooter();
+      const toast = page.locator('#release-toast');
+      const close = toast.getByRole('button', { name: locale === 'en' ? 'Dismiss update notice' : 'Zavřít upozornění na aktualizaci' });
+      await close.click();
+      await expect(toast).toBeHidden();
+      await assertFooter();
       await screenshot(page, { path: test.info().outputPath(`footer-${locale}-${populated ? 'data' : 'empty'}.png`), fullPage: true });
       await page.evaluate(() => { window.__footerDocument = 'same-document'; });
       const pushed = socket.waitForEvent('framereceived', { predicate: ({ payload }) => {
@@ -71,6 +79,8 @@ for (const locale of ['en', 'cs']) for (const populated of [false, true]) {
       expect(after.sourceRevision).toBe(`do:${after.version}`);
       await expect(page.locator('[data-record-id="sample:footer"]')).toContainText('Pushed footer task');
       await assertFooter();
+      await expect(toast).toBeHidden();
+      expect(releaseRequests).toBe(1);
       expect(await page.evaluate(() => window.__footerDocument)).toBe('same-document');
       expect(navigations).toBe(1);
     } finally { await context.close(); await client.close(); await mf.dispose(); }

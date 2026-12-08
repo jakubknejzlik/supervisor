@@ -191,6 +191,10 @@ label{gap:4px;font-size:.8125rem}
 }
 
 #release-notice a{margin-top:0}
+.release-toast{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:12px;width:min(100%,30rem);margin:0 0 16px auto;padding:10px 12px 10px 16px;border:1px solid var(--line);border-inline-start:4px solid var(--accent);border-radius:8px;background:var(--surface);color:var(--ink);box-shadow:0 4px 16px #18253d26;font-size:.875rem;line-height:1.55;overflow-wrap:anywhere}
+.release-toast p{margin:0 0 4px;font-weight:650}
+.release-toast a{text-decoration:underline}
+.release-toast .icon-button{width:44px;height:44px;font-size:1.5rem}
 
 .due-date{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 6px;margin-top:8px;font-size:.8125rem;color:var(--muted)}
 .due-date time{color:var(--ink);font-variant-numeric:tabular-nums}
