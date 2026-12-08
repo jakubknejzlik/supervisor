@@ -29,11 +29,12 @@ snapshots, independently of application build version and Git commit.
    applying the new validator to the original tagged notes fails for the missing
    section; there is no legacy-version bypass and the workflow at that tag is
    unchanged. Do not republish v0.1.0 to apply that source-only supplement.
-2. Create exactly one `vX.Y.Z` tag on that audited main commit. Before pushing,
-   run the all-ref generic scan and the trusted local protected, policy-based scan
-   with this exact tag present, using the commands in [export.md](export.md).
-   The protected command is
-   `node scripts/scan-public-history.mjs --all-refs --policy "$POLICY" --baseline scripts/boundary-baseline.json --scratch "$SCRATCH" --report "$SCRATCH/tag-protected.json"`.
+2. Create exactly one `vX.Y.Z` tag (or `vX.Y.Z-rc.N` for a prerelease) on that
+   audited main commit. Before pushing, complete the mandatory tag target check,
+   both all-ref scans and the mandatory ref inventory comparison in
+   [Before pushing the tag](export.md#before-pushing-the-tag), with this exact
+   tag present in a fresh full clone containing only origin's heads/tags plus
+   the new local tag.
    Both scans must pass: the ref name, annotated tag message, tagger name/email
    and notes text face the same checks as commits and source. Use a reviewed
    reserved identity, not a private identity. Never publish tags from private

@@ -297,19 +297,94 @@ notes text must pass the same generic and protected checks as commit metadata
 and source. The scanner already inspects lightweight tag targets, annotated tag
 objects and all reachable tree blobs; no boundary rule is relaxed for releases.
 
-Before pushing the tag, run both commands **locally with the exact tag present**
-from the clean audited checkout, with the protected policy outside the repository:
+### Before pushing the tag
 
-```sh
-node scripts/scan-public-history.mjs --all-refs --generic --scratch "$SCRATCH" --report "$SCRATCH/tag-generic.json"
-node scripts/scan-public-history.mjs --all-refs --policy "$POLICY" --baseline scripts/boundary-baseline.json --scratch "$SCRATCH" --report "$SCRATCH/tag-protected.json"
-```
+Use a fresh full clone of the public repository, with local refs containing exactly
+origin's heads and tags plus the one new local tag: no `refs/remotes/*`, stash or
+other refs. Fetch all public heads into `refs/heads/*` and tags into `refs/tags/*`
+in this disposable checkout, without creating remote-tracking refs. Set `TAG`,
+`SCRATCH` and `POLICY` (the protected policy must stay outside the repository).
+Do not change refs or tag contents between these checks, scans and push.
 
-Verify the exact tag ref/object and peeled main commit against the ref manifest
-in both reports. Both scans must pass before that tag is pushed; a commit-only
-scan from before tag creation is insufficient. Any tag identity, annotation,
-target or notes change requires new evidence. The release workflow also fetches
-all tags and runs the generic all-refs scan before creating either stable or
+1. **Mandatory tag target check, before the scans.** The peeled tag commit,
+   fresh remote main and local HEAD must be identical. Stop if this command fails:
+
+   ```sh
+   TAG_COMMIT=$(git rev-parse "refs/tags/$TAG^{commit}")
+   REMOTE_MAIN=$(git ls-remote origin refs/heads/main | cut -f1)
+   test "$TAG_COMMIT" = "$REMOTE_MAIN" && test "$TAG_COMMIT" = "$(git rev-parse HEAD)"
+   ```
+
+   This applies to stable and prerelease tags alike; tag format is validated by
+   `scripts/release-metadata.ts`.
+
+2. Run both scans **locally with the exact tag present** from that checkout:
+
+   ```sh
+   node scripts/scan-public-history.mjs --all-refs --generic --scratch "$SCRATCH" --report "$SCRATCH/tag-generic.json"
+   node scripts/scan-public-history.mjs --all-refs --policy "$POLICY" --baseline scripts/boundary-baseline.json --scratch "$SCRATCH" --report "$SCRATCH/tag-protected.json"
+   ```
+
+3. **Mandatory ref inventory comparison, after both scans and before push.**
+   Compare both reports with a fresh origin heads/tags inventory plus the new
+   local tag object (unpeeled). This rejects a tag already present on origin,
+   missing or extra refs, duplicate report entries and changed object IDs.
+   Run this complete snippet; it prints counts only and fails closed on errors:
+
+   ```sh
+   TAG="$TAG" SCRATCH="$SCRATCH" node --input-type=module <<'NODE'
+   import { execFileSync } from "node:child_process";
+   import { createHash } from "node:crypto";
+   import { readFileSync } from "node:fs";
+   import { join } from "node:path";
+
+   try {
+     const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+     const tagRef = `refs/tags/${process.env.TAG}`;
+     const rows = git("ls-remote", "--heads", "--tags", "origin")
+       .split("\n").filter(Boolean).map(row => row.split(/\s+/))
+       .filter(([, name]) => !name.endsWith("^{}"));
+     const conflicts = rows.filter(([, name]) => name === tagRef).length;
+     const heads = rows.filter(([, name]) => name.startsWith("refs/heads/")).length;
+     const tags = rows.length - heads;
+     rows.push([git("rev-parse", tagRef), tagRef]);
+     const digest = name => createHash("sha256").update(name).digest("hex");
+     const expected = new Map(rows.map(([oid, name]) => [digest(name), oid]));
+     console.log(`expected ${rows.length}, heads ${heads}, tags ${tags + 1}`);
+     if (conflicts || expected.size !== rows.length) {
+       console.log(`remote tag conflicts ${conflicts}, inventory duplicates ${rows.length - expected.size}`);
+       process.exit(1);
+     }
+     let failed = false;
+     for (const file of ["tag-generic.json", "tag-protected.json"]) {
+       const { refs } = JSON.parse(readFileSync(join(process.env.SCRATCH, file), "utf8"));
+       if (!Array.isArray(refs)) throw new Error();
+       const seen = new Set();
+       let extra = 0, mismatch = 0;
+       for (const ref of refs) {
+         const key = ref?.nameDigest;
+         if (!expected.has(key) || seen.has(key)) { extra++; continue; }
+         seen.add(key);
+         if (expected.get(key) !== ref.oid) mismatch++;
+       }
+       const missing = expected.size - seen.size;
+       const match = !missing && !extra && !mismatch && refs.length === expected.size;
+       console.log(`${file}: count ${refs.length}, ${match ? "match" : `missing ${missing}, extra ${extra}, mismatch ${mismatch}`}`);
+       if (!match) failed = true;
+     }
+     process.exitCode = failed ? 1 : 0;
+   } catch {
+     console.log("inventory errors 1");
+     process.exitCode = 1;
+   }
+   NODE
+   ```
+
+Push the tag only if the target check, both scans and the inventory comparison
+all pass. The inventory verifies the exact tag ref/object in both reports; a
+commit-only scan from before tag creation is insufficient. Any tag identity,
+annotation, target or notes change requires new evidence. The release workflow also
+fetches all tags and runs the generic all-refs scan before creating either stable or
 prerelease Releases, failing closed on findings. That generic scan does not
 certify the protected boundary or authorize publication.
 
