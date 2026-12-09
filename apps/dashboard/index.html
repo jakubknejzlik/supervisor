@@ -34,8 +34,13 @@
           </div>
         </div>
       </div>
-      <div class="heading"><div><p class="eyebrow" data-i18n="supervisor"></p><h1 data-i18n="heading"></h1><p class="intro" data-i18n="intro"></p></div><div class="publication"><span class="meta-label" data-i18n="published"></span><time id="published">—</time><span id="refresh-status" role="status" data-i18n="refreshIdle"></span></div></div>
+      <div class="heading"><div><p class="eyebrow" data-i18n="supervisor"></p><h1 id="dashboard-heading" tabindex="-1" data-i18n="heading"></h1><p class="intro" data-i18n="intro"></p></div><div class="publication"><span class="meta-label" data-i18n="published"></span><time id="published">—</time><span id="refresh-status" role="status" data-i18n="refreshIdle"></span></div></div>
     </header>
+    <p id="release-announcement" class="sr-only" role="status" aria-live="polite"></p>
+    <div id="release-toast" class="release-toast" hidden>
+      <div><p id="release-toast-message"></p><div id="release-toast-links"></div></div>
+      <button id="release-toast-close" class="icon-button" type="button" data-i18n-aria-label="dismissReleaseNotice" data-i18n-title="close"><span aria-hidden="true">×</span></button>
+    </div>
     <section class="stats" aria-label="" data-i18n-aria-label="summary">
       <div><span class="stat-number" id="stat-all">—</span><span data-i18n="statAll"></span></div>
       <div><span class="stat-number" id="stat-open">—</span><span data-i18n="statOpen"></span></div>

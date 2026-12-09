@@ -554,24 +554,48 @@ if (typeof document !== 'undefined') {
     if (icon.getAttribute('href') !== href) icon.setAttribute('href', href);
   }
   let release = null;
+  let dismissedRelease = null;
+  const releaseDismissalKey = version => 'supervisor.release-dismissed.' + version;
+  const releaseToast = $('release-toast');
+  const releaseAnnouncement = $('release-announcement');
+  $('release-toast-close').addEventListener('click', event => {
+    if (releaseToast.hidden) return;
+    dismissedRelease = release.latest;
+    try { window.localStorage.setItem(releaseDismissalKey(dismissedRelease), '1'); } catch { /* Keep this page dismissed. */ }
+    const focused = document.activeElement === event.currentTarget;
+    releaseToast.hidden = true;
+    releaseAnnouncement.textContent = '';
+    if (focused) $('dashboard-heading').focus({ preventScroll: true });
+  });
   function renderRelease() {
     const node = $('release-notice');
     node.replaceChildren();
     node.hidden = !release?.available || !parseStable(release?.latest) || !parseStable(release?.installed);
+    releaseToast.hidden = node.hidden || dismissedRelease === release.latest;
+    const message = node.hidden ? '' : t('releaseAvailable', release);
+    releaseAnnouncement.textContent = releaseToast.hidden ? '' : message;
     if (node.hidden) return;
-    node.append(t('releaseAvailable', release));
+    node.append(message);
     const notes = githubNotesUrl(release.notesUrl);
     const upgrade = githubNotesUrl(release.howToUpdateUrl);
     const links = [...(notes ? [[t('releaseNotes'), notes]] : []), ...(upgrade ? [[t('howToUpdate'), upgrade]] : [])];
+    const toastLinks = $('release-toast-links');
+    if (!releaseToast.hidden) {
+      $('release-toast-message').textContent = message;
+      toastLinks.replaceChildren();
+    }
     for (const [label, href] of links) {
       const link = el('a', label); link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer';
       node.append(' · ', link);
+      if (!releaseToast.hidden) {
+        if (toastLinks.firstChild) toastLinks.append(' · ');
+        toastLinks.append(link.cloneNode(true));
+      }
     }
   }
   function updateSummary() {
     updateTab();
     $('build-version').textContent = data.build ? ` · v${data.build.version} · ${data.build.commit}` : '';
-    renderRelease();
     $('published').textContent = formatDate(data.generatedAt) + ' · ' + (data.timezone || 'UTC');
     $('published').dateTime = data.generatedAt;
     $('stat-all').textContent = String(records.length);
@@ -611,7 +635,7 @@ if (typeof document !== 'undefined') {
   setInterval(checkForUpdate, 60000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); });
   localeChanged = () => {
-    updateSummary(); render(); renderRecordModal(true);
+    updateSummary(); renderRelease(); render(); renderRecordModal(true);
     $('link-status').textContent = ''; $('modal-link-status').textContent = '';
   };
   updateSummary();
@@ -621,7 +645,15 @@ if (typeof document !== 'undefined') {
     // Independent of snapshot rendering and refresh; errors leave the notice hidden.
     void fetch(new URL('api/release.json', baseUrl), { credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
       .then(response => response.ok ? response.json() : null)
-      .then(value => { release = value; renderRelease(); }).catch(() => {});
+      .then(value => {
+        release = value;
+        if (release?.available && parseStable(release.latest)) {
+          try {
+            if (window.localStorage.getItem(releaseDismissalKey(release.latest)) === '1') dismissedRelease = release.latest;
+          } catch { /* Storage can be unavailable. */ }
+        }
+        renderRelease();
+      }).catch(() => {});
   }
   // Static builds contain no opt-in meta: no connection attempts or UI changes.
   const wsPath = (/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="supervisor-ws-url"]')))?.content;
