@@ -14,6 +14,17 @@ The root Bun workspace supports local development, a config-driven clean-account
 deployment graph, and sanitized exports with fresh history. See the
 [export and boundary guide](docs/export.md) for verification and owner steps.
 
+## Install
+
+To install your own instance, follow the
+[installation and MCP onboarding guide](docs/setup.md#install-supervisor-and-connect-mcp). It covers
+prerequisites, choosing a pinned release, configuration defaults, deployment
+with the release installer, registering the canonical `https://<host>/mcp`
+connection, optional attachments and diagnostics. The commands below are for
+repository development only.
+
+## Repository development
+
 Use Bun **1.4.3** and Node **22 or newer** from the repository root:
 
 ```sh
@@ -58,7 +69,8 @@ for compatibility evidence and verification boundaries. The root SST graph requi
 resources only. See [setup](docs/setup.md) for its schema, token permissions and
 OAuth callback rules. Real-account validation is a separate owner-authorized step.
 
-For a fresh self-hosted installation, use the [one-command release installer](docs/setup.md#one-command-self-hosted-setup). It checks existing Cloudflare prerequisites, keeps private local config and shows the SST plan before explicit deployment consent.
+For a fresh self-hosted installation, follow the [installation guide](docs/setup.md#install-supervisor-and-connect-mcp)
+rather than these development steps.
 
 ## Development workflow
 

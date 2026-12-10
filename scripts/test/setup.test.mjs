@@ -1,6 +1,10 @@
-import { it, expect, vi } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { fixture } from '../../apps/worker/test/fixture.mjs';
+import { runtime } from '../../apps/worker/test/runtime.mjs';
+import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
 import { mkdtemp, readFile, readdir, rm, writeFile, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -584,3 +588,189 @@ it.each(['complete line', 'unterminated line'])('stderr redaction: secret stradd
     expect(text).toContain('[redacted]');
   }
 }));
+
+// Keeps the installation section executable against the real config schema,
+// setup output and local Worker MCP/attachment behavior.
+describe('installation section regression coverage', () => {
+  const guidePath = 'docs/setup.md';
+  const setupReference = readFileSync(guidePath, 'utf8');
+  const guide = setupReference.split('\n## Install Supervisor and connect MCP\n')[1]?.split('\n## One-command self-hosted setup\n')[0];
+  expect(guide, 'installation section').toBeTruthy();
+  const readme = readFileSync('README.md', 'utf8');
+  const block = marker => {
+    const match = guide.match(new RegExp(`<!-- install-guide:${marker} -->\\n[ \\t]*\`\`\`\\w*\\n([\\s\\S]*?)\\n[ \\t]*\`\`\``));
+    expect(match, `marked block ${marker}`).toBeTruthy();
+    return match[1];
+  };
+  const names = marker => block(marker).split(/[\s,]+/).filter(Boolean).sort();
+  const account = '0'.repeat(32);
+  const parse = value => parseDeploymentConfig(value, account, value.stage);
+  const slug = heading => heading.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+  function anchors(path) {
+    const seen = new Map(), result = new Set();
+    const text = readFileSync(path, 'utf8').replace(/^[ \t]*```[\s\S]*?^[ \t]*```/gm, '');
+    for (const [, heading] of text.matchAll(/^#{1,6}\s+(.+)$/gm)) {
+      const base = slug(heading), count = seen.get(base) ?? 0;
+      seen.set(base, count + 1); result.add(count ? `${base}-${count}` : base);
+    }
+    return result;
+  }
+  function brokenLinks(path) {
+    const broken = [];
+    for (const [, target] of readFileSync(path, 'utf8').matchAll(/\]\(([^)\s]+)\)/g)) {
+      if (/^[a-z]+:/i.test(target)) continue;
+      const [file, anchor] = target.split('#');
+      const resolved = file ? join(dirname(path), file) : path;
+      if (resolved.startsWith('..')) continue; // GitHub web routes such as ../../issues.
+      if (!existsSync(resolved) || (anchor && resolved.endsWith('.md') && !anchors(resolved).has(anchor))) broken.push(target);
+    }
+    return broken;
+  }
+
+  describe('installation guide', () => {
+    it('is the README installation entry point, separate from repository development', () => {
+      const install = readme.indexOf('\n## Install\n'), development = readme.indexOf('\n## Repository development\n');
+      expect(install).toBeGreaterThan(0);
+      expect(development).toBeGreaterThan(install);
+      const section = readme.slice(install, development);
+      expect(section).toContain('](docs/setup.md#install-supervisor-and-connect-mcp)');
+      expect(section).not.toMatch(/bun run|bun install/);
+      expect(readme.indexOf('bun run dev')).toBeGreaterThan(development);
+      expect(readme).not.toContain('docs/setup.md#one-command-self-hosted-setup');
+      expect(readFileSync('docs/setup.md', 'utf8')).toContain('](#install-supervisor-and-connect-mcp)');
+    });
+
+    it('has only resolvable local links and anchors', () => {
+      for (const path of [guidePath, 'README.md']) expect(brokenLinks(path), path).toEqual([]);
+    });
+
+    it('installs and uploads only from the pinned stable release asset', () => {
+      expect(guide).toContain('SUPERVISOR_RELEASE="https://github.com/example-owner/supervisor/releases/download/v${SUPERVISOR_VERSION}/supervisor-${SUPERVISOR_VERSION}.tgz"');
+      const invocations = [...guide.matchAll(/^.*--package\b.*\bsupervisor (?:setup|login|upload)\b.*$/gm)].map(([line]) => line);
+      expect(invocations.length).toBeGreaterThanOrEqual(4);
+      for (const line of invocations) expect(line).toContain('--package "$SUPERVISOR_RELEASE"');
+      expect(guide).not.toMatch(/releases\/latest\/download\/supervisor-|git\+|github:/);
+    });
+
+    it('quotes the existing setup output and diagnostics verbatim', () => {
+      const setup = readFileSync('setup/index.mjs', 'utf8');
+      expect(setup).toContain('Dashboard: https://${hostname}/\\nMCP: https://${hostname}/mcp\\nSign in with the configured admin email through Cloudflare Access.\\n');
+      expect(guide).toContain('Dashboard: https://supervisor.example.com/\nMCP: https://supervisor.example.com/mcp\nSign in with the configured admin email through Cloudflare Access.\n');
+      const sources = {
+        'setup/runner.mjs': ['Setup failed ['],
+        'infra/config.ts': ['Invalid deployment config, account selection or stage; see docs/setup.md. Values redacted.'],
+        'infra/attachment-guard.ts': ['Attachment storage is already provisioned. Keep attachments.provisioned=true; ', 'Attachment guard: cannot prove current Worker settings; deployment stopped.'],
+        'cli/errors.mjs': ["attachments_disabled: 'attachments not enabled'", "registration_rejected: 'server config lacks supervisor-uploader client'"],
+      };
+      for (const [file, messages] of Object.entries(sources)) {
+        const text = readFileSync(file, 'utf8');
+        for (const message of messages) {
+          expect(text, file).toContain(message);
+          expect(guide).toContain(message.replace(/^(\w+): '(.*)'$/, '$1: $2'));
+        }
+      }
+    });
+
+    it('documents the setup defaults and an attachment config the schema accepts', () => {
+      const discovery = { zoneId: account, zoneName: 'example.com', accessTeamDomain: 'team-example.cloudflareaccess.com', idp: 'onetimepin' };
+      const generated = generateConfig('supervisor.example.com', 'admin@example.invalid', discovery, { repository: 'example-owner/supervisor' });
+      const defaults = parse(structuredClone(generated));
+      expect(defaults).toMatchObject({
+        hostname: 'supervisor.example.com', stage: 'production', allowedIdps: ['onetimepin'],
+        principals: [{ email: 'admin@example.invalid', capabilities: ['supervisor:read', 'supervisor:write'] }],
+        mcpClients: [{ client: 'chatgpt', connectorCallbackPattern: true, callbackUris: [] }],
+        updateCheck: { enabled: true, repository: 'example-owner/supervisor' },
+        sessionDuration: '24h', oauthSessionDuration: '336h', oauthAccessTokenLifetime: '15m',
+        attachments: { provisioned: false, enabled: false },
+      });
+      expect(Object.hasOwn(generated, 'attachments')).toBe(false);
+
+      const fragment = JSON.parse(block('attachments-config'));
+      expect(fragment.mcpClients[0]).toEqual(generated.mcpClients[0]);
+      const enabled = parse({ ...structuredClone(generated), ...fragment });
+      expect(enabled.attachments).toEqual({ provisioned: true, enabled: true });
+      expect(enabled.mcpClients.map(client => client.client)).toEqual(['chatgpt', 'supervisor-uploader']);
+      expect(() => parse({ ...structuredClone(generated), ...fragment, attachments: { enabled: true } }))
+        .toThrow('Invalid deployment config, account selection or stage; see docs/setup.md. Values redacted.');
+    });
+  });
+
+  describe('installation guide against the Worker', () => {
+    const auds = { dashboard: ['guide-d'], mcp: ['guide-m'] };
+    let keys, off, on, split;
+    beforeAll(async () => {
+      keys = await fixture();
+      off = await runtime(keys.jwks, { audiences: { '127.0.0.1': auds }, extraBindings: { ATTACHMENTS_ENABLED: 'false' } });
+      on = await runtime(keys.jwks, { audiences: { '127.0.0.1': auds }, extraBindings: { ATTACHMENTS_ENABLED: 'true' } });
+      // Split mode assigns each host's single AUD to both route classes.
+      split = await runtime(keys.jwks, { audiences: { '127.0.0.1': { dashboard: ['guide-s'], mcp: ['guide-s'] } }, extraBindings: { ATTACHMENTS_ENABLED: 'true' } });
+      for (const mf of [off, on, split]) mf.base = await mf.ready;
+    });
+    afterAll(async () => { await Promise.all([off, on, split].map(mf => mf?.dispose())); });
+    const rpc = async (mf, aud, body, path = '/mcp') => mf.dispatchFetch(new URL(path, mf.base), {
+      method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...body }),
+      headers: { 'Cf-Access-Jwt-Assertion': await keys.token({ aud }), 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    });
+    const tools = async (mf, aud) => (await (await rpc(mf, aud, { method: 'tools/list' })).json()).result.tools.map(tool => tool.name).sort();
+    const call = async (mf, name, args, token) => {
+      const response = await mf.dispatchFetch(new URL('/mcp', mf.base), {
+        method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+        headers: { 'Cf-Access-Jwt-Assertion': token ?? await keys.token({ aud: auds.mcp }), 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      });
+      const { result } = await response.json();
+      return { isError: result.isError === true, value: JSON.parse(result.content[0].text) };
+    };
+
+    it('lists exactly the documented tools, adding attachment tools only on the single-host endpoint', async () => {
+      const base = names('tools'), attachment = names('attachment-tools');
+      expect(await tools(off, auds.mcp)).toEqual(base);
+      expect(await tools(on, auds.mcp)).toEqual([...base, ...attachment].sort());
+      expect(await tools(split, ['guide-s'])).toEqual(base);
+    });
+
+    it('answers the documented read-only verification call and rejects the wrong route class', async () => {
+      const args = JSON.parse(guide.match(/read-only arguments:\n\n```json\n(.*)\n```/)[1]);
+      expect(args).toEqual({ limit: 1 });
+      expect(await call(off, 'list_records', args)).toEqual({ isError: false, value: [] });
+      const wrongClass = await rpc(off, auds.dashboard, { method: 'tools/list' });
+      expect(wrongClass.status).toBe(403);
+      expect(await wrongClass.json()).toEqual({ error: 'forbidden' });
+      const readOnly = await keys.token({ aud: auds.mcp, email: 'reader@example.invalid' });
+      expect(await call(off, 'upsert_record', { id: 'install:denied', expectedRev: 0, patch: { name: 'Denied' } }, readOnly))
+        .toEqual({ isError: true, value: { error: 'insufficient_scope' } });
+    });
+
+    it('runs the documented synthetic attachment smoke check through list and preview', async () => {
+      const task = JSON.parse(guide.match(/```json\n\s*(\{"id":"install:attachment-smoke".*\})\n\s*```/)[1]);
+      const created = await call(on, 'upsert_record', task);
+      expect(created.isError).toBe(false);
+      expect(created.value.rev).toBe(1);
+
+      const format = block('smoke-file').match(/printf '([^']*)' > supervisor-smoke\.eml/)[1];
+      const printed = spawnSync('printf', [format]);
+      expect(printed.status).toBe(0);
+      const bytes = printed.stdout;
+      expect(bytes.toString('utf8')).not.toMatch(/\\r|\\n/);
+      const upload = await call(on, 'upload_file', {
+        taskId: task.id, name: 'supervisor-smoke.eml', contentType: 'message/rfc822', size: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'), idempotencyKey: randomUUID(), dataBase64: bytes.toString('base64'),
+      });
+      expect(upload.isError).toBe(false);
+      expect(upload.value).toMatchObject({ file: { name: 'supervisor-smoke.eml', state: 'ready' }, taskIds: [task.id] });
+
+      const listArgs = JSON.parse(guide.match(/```json\n\s*(\{"taskId":"install:attachment-smoke"\})\n\s*```/)[1]);
+      const listed = await call(on, 'list_task_files', listArgs);
+      expect(listed.value.files.map(file => [file.id, file.name])).toEqual([[upload.value.file.id, 'supervisor-smoke.eml']]);
+
+      const dashboard = { headers: { 'Cf-Access-Jwt-Assertion': await keys.token({ aud: auds.dashboard }) } };
+      const files = await (await on.dispatchFetch(new URL(`/api/tasks/${encodeURIComponent(task.id)}/files`, on.base), dashboard)).json();
+      expect(files.files.map(file => [file.name, file.preview])).toEqual([['supervisor-smoke.eml', 'email']]);
+      const preview = await on.dispatchFetch(new URL(`/api/tasks/${encodeURIComponent(task.id)}/files/${upload.value.file.id}/preview`, on.base), dashboard);
+      expect(preview.status).toBe(200);
+      const body = await preview.json();
+      expect(body.headers.subject).toBe('Supervisor attachment smoke test');
+      expect(body.body.text).toContain('Synthetic smoke test body.');
+      expect(guide).toContain('subject *Supervisor attachment smoke test* and the synthetic body');
+    });
+  });
+});

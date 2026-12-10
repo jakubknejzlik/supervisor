@@ -1,5 +1,334 @@
 # Setup and runtime configuration
 
+For a first installation, follow the recommended sequence in
+[Install Supervisor and connect MCP](#install-supervisor-and-connect-mcp). This page is the full reference.
+
+## Install Supervisor and connect MCP
+
+This is the recommended first installation of a self-hosted Supervisor instance.
+Follow the steps in order. Each step uses the existing release installer, private
+configuration and diagnostics; [setup](setup.md) remains the complete reference
+for every option. Repository development (local dev server, tests, builds) is
+separate: see [README](../README.md#repository-development) and
+[local development](setup.md#local-development-advanced).
+
+All hostnames, emails and IDs below are reserved examples. Replace them privately
+and never paste a token, cookie, authorization code or customer data into
+commands, configuration or reports.
+
+### 1. Check prerequisites
+
+You need:
+
+- Node 22 or newer and **Bun 1.4.3**, with `bun` and `bunx` on PATH. Bun is
+  required even when starting the installer with npx.
+- A Cloudflare account with Workers, SQLite Durable Objects and R2 enabled, and
+  a registered workers.dev subdomain.
+- An active Cloudflare DNS zone in that account and an unused hostname strictly
+  below it, for example `supervisor.example.com`.
+- An enrolled Zero Trust organization with a tested identity provider (email
+  one-time PIN is enough) and the admin's actual IdP login email.
+- A scoped API token with the [minimal deployment token](setup.md#minimal-deployment-token)
+  permissions, available as `CLOUDFLARE_API_TOKEN` from your secret manager or
+  entered at the installer's hidden prompt.
+
+```sh
+node --version
+bun --version
+bunx --version
+```
+
+The installer repeats these checks and every Cloudflare prerequisite read before
+any install or deployment work. See [one-command setup](setup.md#one-command-self-hosted-setup).
+
+### 2. Select a pinned release
+
+Install only from a versioned release asset, never from a branch, a Git URL or a
+`latest` download. Open the repository's Releases page, choose a **stable**
+`vX.Y.Z` release (not a prerelease) and pin its exact version. To see the newest
+stable version, read its metadata:
+
+```sh
+curl -fsSL https://github.com/example-owner/supervisor/releases/latest/download/latest.json
+```
+
+Copy its `version` into the pin and use that pin for every command in this guide.
+Replace `example-owner/supervisor` with the repository you install from.
+
+```sh
+SUPERVISOR_VERSION='X.Y.Z'   # replace with the chosen stable version
+SUPERVISOR_RELEASE="https://github.com/example-owner/supervisor/releases/download/v${SUPERVISOR_VERSION}/supervisor-${SUPERVISOR_VERSION}.tgz"
+```
+
+The asset's `release-manifest.json` records repository, tag, version and commit;
+setup copies it into the project. Later upgrades are manual: see
+[releases](releases.md#upgrade).
+
+### 3. Review the configuration and safe defaults
+
+Setup asks only for the hostname and admin email (plus `--account` or `--idp`
+when the choice is ambiguous). It writes the private project configuration
+`deploy.config.json` (mode 0600) with these values:
+
+| Setting | Value written by setup | Why it is safe |
+| --- | --- | --- |
+| `hostname` | The hostname you enter | Single-host mode: dashboard at `https://<host>/`, MCP at `https://<host>/mcp`. |
+| `principals` | The admin email with `supervisor:read` and `supervisor:write` | Only configured humans pass Access and the Worker capability check. |
+| `allowedIdps` | The selected existing IdP | No IdP is created or copied. |
+| `mcpClients` | `chatgpt` with `connectorCallbackPattern: true` | Registers new ChatGPT connectors; other clients need an exact entry. |
+| `updateCheck.repository` | The release manifest's repository | Read-only release notice; set `updateCheck.enabled: false` to disable. |
+| `stage` | `production` | Retains resources and enables removal protection. |
+| Session and token lifetimes | `24h` session, `336h` OAuth grant, `15m` access token | Documented defaults. |
+| `attachments` | Omitted (off) | No attachment bucket, binding or tools. Enable later in [step 7](#7-optional-enable-attachments). |
+
+The installer never saves the API token. Keep `deploy.config.json`,
+`.supervisor-project.json` and `.sst` private and backed up. All fields and
+limits are in the [deployment configuration reference](setup.md#deployment-configuration-offline-checked-implementation).
+
+### 4. Plan and deploy with setup
+
+Run the installer from the pinned release. It checks prerequisites, creates the
+project, installs the locked dependencies, builds and **always shows
+`sst diff` before deploying**:
+
+```sh
+npx --yes --package "$SUPERVISOR_RELEASE" -- supervisor setup --dir ./supervisor-project
+# Or:
+bunx --package "$SUPERVISOR_RELEASE" supervisor setup --dir ./supervisor-project
+```
+
+Review the displayed plan; a first deployment contains only Created operations.
+Type `deploy` to apply it. For a non-interactive run, add
+`--hostname`, `--email` and the explicit consent flag `--yes-plan-reviewed`; omit
+that flag for a plan-only run. On success setup prints:
+
+```text
+Dashboard: https://supervisor.example.com/
+MCP: https://supervisor.example.com/mcp
+Sign in with the configured admin email through Cloudflare Access.
+```
+
+followed by connector and backup reminders. Keep this output: the `MCP:` line is
+the canonical MCP URL. On failure, setup prints `Setup failed [phase]`, a
+redacted cause and a `Log:` path. Fix the cause and rerun the same command with
+the same `--dir`; see [setup troubleshooting](setup.md#setup-troubleshooting).
+
+### 5. Verify the dashboard and the MCP endpoint
+
+New custom domains can take a few minutes before DNS and TLS answer.
+
+1. Open the `Dashboard:` URL in a browser. Access asks you to sign in; use the
+   configured admin email through the selected IdP. The dashboard loads with no
+   records on a new installation.
+2. Probe the MCP endpoint anonymously. It must answer 401 with a
+   `resource_metadata` challenge:
+
+   ```sh
+   curl -sS -o /dev/null -D - -X POST https://supervisor.example.com/mcp | grep -i '^www-authenticate'
+   ```
+
+   Fetch the exact `resource_metadata="<url>"` value from that header. Its
+   `resource` field must equal `https://supervisor.example.com/mcp`, including
+   `/mcp`. An anonymous 401 or metadata response proves routing only, not an
+   authorized read. More probes: [after deploying](setup.md#after-deploying).
+
+### 6. Register the canonical MCP connection
+
+#### Find the URL
+
+The canonical MCP URL is the dashboard origin plus `/mcp`:
+`https://<hostname>/mcp`, with no trailing slash, query or other path. It is the
+setup `MCP:` line, the `hostname` field in `deploy.config.json`, and the stack's
+`mcpUrl` output. Do not use the dashboard root, a `legacyMcpHostname`, or a
+workers.dev URL.
+
+#### Register or refresh
+
+Add one connection with that exact URL in your MCP client:
+
+- ChatGPT: create a connector with the MCP URL. Setup already enabled
+  `connectorCallbackPattern`.
+- Claude, Codex or another client: add its exact callback entry first and deploy
+  it through the [callback update path](setup.md#existing-deployment-callback-updates);
+  see [exact MCP callbacks](setup.md#exact-mcp-callbacks) and [native Codex](setup.md#native-codex).
+
+The client opens your Access team login. Sign in with a configured principal and
+approve consent. To **refresh** an existing connection, reconnect or refresh that
+same connection in the client (or start a new client session) so it repeats MCP
+tool discovery. Do not add a second connection with another URL.
+
+#### Recognize an old connection
+
+The server lists tools for each request, but clients keep the tool list they
+discovered when they connected. A connection is stale or points elsewhere when:
+
+- its tool list lacks tools that this release lists below, such as
+  `list_task_relationships` after an upgrade or `list_task_files` after enabling
+  attachments; or
+- its MCP `initialize` `serverInfo.version` differs from `SUPERVISOR_VERSION`; or
+- its URL is not exactly `https://<hostname>/mcp`.
+
+Refresh it as above. If it still presents only its previous tools, remove it and
+register the canonical URL again.
+
+The current tools are:
+
+<!-- install-guide:tools -->
+```text
+list_records, get_record, upsert_record, delete_record, check_record, get_audit,
+list_task_relationships, add_task_relationship, remove_task_relationship
+```
+
+With attachments enabled, the same connection additionally lists:
+
+<!-- install-guide:attachment-tools -->
+```text
+upload_file, attach_file, unlink_file, list_task_files
+```
+
+#### Verify with a read-only call
+
+Ask the client to call `list_records` with these read-only arguments:
+
+```json
+{"limit": 1}
+```
+
+The tool result is a JSON array: `[]` on a new installation, or one record. That
+is an authorized read through the canonical connection. Login success, a listed
+connector, an anonymous 401 or protected resource metadata are not reads. Then,
+optionally, write and read back a revisioned sample as described in
+[connect a client and verify](setup.md#connect-a-client-and-verify).
+
+### 7. Optional: enable attachments
+
+Attachments are opt-in and off by default. They need:
+
+- Single-host mode on the canonical `https://<hostname>/mcp`. Split mode and the
+  legacy MCP host never list attachment tools.
+- R2 enabled in the account (already a setup prerequisite) and the existing
+  **Workers R2 Storage Write (Edit)**, Workers Scripts Write, Zone Read and Access:
+  Apps and Policies Write grants. No new token permission is needed.
+- A human principal with `supervisor:write` to upload and `supervisor:read` to
+  list and preview.
+
+#### Configure and deploy
+
+In the project's `deploy.config.json`, add the private attachment bucket and the
+dedicated uploader client, keeping every existing field and client:
+
+<!-- install-guide:attachments-config -->
+```json
+{
+  "attachments": { "provisioned": true, "enabled": true },
+  "mcpClients": [
+    { "client": "chatgpt", "connectorCallbackPattern": true },
+    { "client": "supervisor-uploader", "callbackUris": ["http://127.0.0.1:8791/callback"] }
+  ]
+}
+```
+
+`provisioned` creates a protected, retained R2 bucket with r2.dev disabled and
+binds it to the Worker; `enabled` exposes attachment routes and tools. Once
+provisioned, keep `provisioned: true`; to switch the feature off later set only
+`enabled: false`. See [optional attachment storage](setup.md#optional-attachment-storage).
+
+A changed config no longer matches the setup receipt, so deploy it with the
+reviewed manual path from the project directory instead of rerunning setup:
+
+```sh
+cd ./supervisor-project
+export SUPERVISOR_CONFIG="$PWD/deploy.config.json"
+export CLOUDFLARE_DEFAULT_ACCOUNT_ID="$(node -p "require('./.supervisor-project.json').accountId")"
+export SUPERVISOR_BUILD_COMMIT="$(node -p "require('./release-manifest.json').commit")"
+# CLOUDFLARE_API_TOKEN comes from your secret manager, never from this file.
+bun run build
+bunx --no-install sst diff --stage production
+# Review: the bucket, its disabled r2.dev control, the Worker binding and the
+# MCP Access allowlist change. Then deploy explicitly.
+bunx --no-install sst deploy --stage production
+```
+
+#### Refresh the connection
+
+After this deployment, **refresh the canonical MCP connection** (step 6) and
+reload the dashboard. The connection must now list the four attachment tools.
+Refresh again whenever `enabled` changes.
+
+#### Smoke check with a synthetic file
+
+1. Through the connection, create a synthetic task:
+
+   ```json
+   {"id":"install:attachment-smoke","expectedRev":0,"patch":{"name":"Synthetic attachment smoke test"}}
+   ```
+
+   (`upsert_record`; the result shows rev 1.)
+2. Create a small synthetic email and upload it with the uploader CLI from the
+   same pinned release. Login opens the browser for Access once.
+
+   <!-- install-guide:smoke-file -->
+   ```sh
+   printf 'From: Synthetic Sender <sender@example.invalid>\r\nTo: recipient@example.invalid\r\nSubject: Supervisor attachment smoke test\r\nDate: Sat, 01 Jan 2000 12:00:00 +0000\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSynthetic smoke test body.\r\n' > supervisor-smoke.eml
+   export SUPERVISOR_SERVER='https://supervisor.example.com/mcp'
+   npx --yes --package "$SUPERVISOR_RELEASE" -- supervisor login
+   npx --yes --package "$SUPERVISOR_RELEASE" -- supervisor upload ./supervisor-smoke.eml \
+     --task install:attachment-smoke --content-type message/rfc822
+   ```
+
+   The upload prints one JSON receipt with `file.state: "ready"` and
+   `taskIds: ["install:attachment-smoke"]`.
+3. List it through the connection with `list_task_files`:
+
+   ```json
+   {"taskId":"install:attachment-smoke"}
+   ```
+
+   The result's `files` contains `supervisor-smoke.eml` with the receipt's `id`.
+4. In the dashboard, open the **Synthetic attachment smoke test** task. Its
+   **Attachments** section lists the file; select **Preview** and confirm the
+   subject *Supervisor attachment smoke test* and the synthetic body appear.
+
+Uploader details and errors: [OAuth uploader CLI](uploader.md).
+
+### 8. Diagnostics
+
+| Symptom | Cause | Corrective action |
+| --- | --- | --- |
+| Client reports no OAuth/discovery, or receives a 302 or HTML login page | Wrong path: dashboard root, trailing slash or another path | Use exactly `https://<hostname>/mcp`; the anonymous probe in step 5 must return 401 with `resource_metadata`. |
+| DNS, TLS or connection failure | Wrong host, or a new domain still propagating | Compare with `hostname` in `deploy.config.json` and the setup `MCP:` line; wait for a new domain, then retry. |
+| Metadata `resource` is the host root, or uploader `resource_mismatch` | A guessed well-known path instead of the challenge link | Follow the exact `resource_metadata` URL from the 401 header. |
+| Access `Redirect URI not allowed by application configuration` | Client callback not in `mcpClients` | Add the exact `redirect_uri` to that client's `callbackUris` and deploy via the [callback update path](setup.md#existing-deployment-callback-updates). |
+| Access refuses the login | Email not in `principals` or IdP not in `allowedIdps` | Sign in with the configured IdP login email, or correct the config and deploy. |
+| HTTP 403 `{"error":"forbidden"}` | The connection's Access session belongs to another app or host | Refresh or re-register the connection at the canonical URL. |
+| Tool result `{"error":"insufficient_scope"}` | The principal lacks `supervisor:read` or `supervisor:write` | Add the capability to that principal and deploy. |
+| Newer tools missing, but `serverInfo.version` is current | Stale tool discovery | Refresh the connection (step 6). |
+| Newer tools missing and `serverInfo.version` is older | Connected to another instance, or the release is not deployed | Check the URL and the project's `release-manifest.json` version. |
+| No attachment tools, no **Attachments** section, or uploader `attachments_disabled: attachments not enabled` | `enabled` is false, not deployed, split/legacy host, or stale discovery | Set `provisioned` and `enabled` to true, deploy, use the canonical single-host URL and refresh. |
+| `Invalid deployment config, account selection or stage; see docs/setup.md. Values redacted.` after editing attachments | `enabled: true` without `provisioned: true` | Set both to true. |
+| `Attachment storage is already provisioned. Keep attachments.provisioned=true; ...` | `provisioned` removed or set to false after provisioning | Restore `provisioned: true`; use `enabled: false` to switch off. |
+| `Attachment guard: cannot prove current Worker settings; deployment stopped.` | Token, permission or network failure while reading the Worker | Check the token's Workers Scripts and Zone Read grants and connectivity, then rerun `sst diff`. |
+| Uploader `registration_rejected: server config lacks supervisor-uploader client` | Uploader client missing from `mcpClients` | Add the `supervisor-uploader` entry above and deploy. |
+| Setup stops on R2 (HTTP 403, R2 not enabled, `success:false`) | R2 inactive or token lacks R2 Storage Write | Follow the [R2 troubleshooting](setup.md#setup-troubleshooting). |
+
+Do not broaden token scope to bypass a failure. Command logs are private:
+`<project>/.local/setup/<stage>/`.
+
+### 9. Record the verification
+
+Keep a private, redacted record of each install:
+
+```text
+Supervisor version: vX.Y.Z (release-manifest.json commit: <commit>)
+Release asset: https://github.com/example-owner/supervisor/releases/download/vX.Y.Z/supervisor-X.Y.Z.tgz
+Hostname: <redacted>        Stage: production        Attachments: off|on
+Steps: 1-6 [and 7], with any diagnostics row used
+Results: dashboard loaded; list_records {"limit":1} returned an authorized result;
+  [attachment tools listed; upload receipt ready; list_task_files listed the file; preview opened]
+```
+
+Never include tokens, cookies, authorization codes, private emails or record content.
+
 ## One-command self-hosted setup
 
 Install Node 22 or newer and **Bun 1.4.3**, with `bun` and `bunx` on PATH.
