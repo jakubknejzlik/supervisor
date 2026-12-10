@@ -18,6 +18,7 @@ const cs = {
   "releaseAvailable": "Je dostupný Supervisor v{latest} (nainstalováno v{installed})",
   "releaseNotes": "Poznámky k vydání",
   "howToUpdate": "Jak aktualizovat",
+  "releaseIndicator": "Aktualizace v{latest}",
   "dismissReleaseNotice": "Zavřít upozornění na aktualizaci",
 
   "theme": "Barevný režim",

@@ -14,6 +14,41 @@ const releaseRuntime = version => runtime(keys.jwks, {
   extraBindings: { UPDATE_CHECK_ENABLED: 'true', UPDATE_CHECK_REPOSITORY: 'example-owner/supervisor', UPDATE_CHECK_URL: 'https://metadata.example.invalid/latest.json' },
   outboundService: () => Response.json({ schema: 1, version, tag: `v${version}`, publishedAt: '2026-11-28T00:00:00Z', notesUrl: `https://github.com/example-owner/supervisor/releases/tag/v${version}` }),
 });
+const indicatorName = (locale, version) => locale === 'en' ? `Update v${version}` : `Aktualizace v${version}`;
+const linkAttributes = links => links.evaluateAll(nodes => nodes.map(node => ({ text: node.textContent, href: node.getAttribute('href'), target: node.getAttribute('target'), rel: node.getAttribute('rel') })));
+// Header row stays one line without horizontal overflow; every control fits inside it.
+async function expectHeaderRow(page, width) {
+  const layout = await page.evaluate(() => {
+    const box = node => { const { x, y, width, height } = node.getBoundingClientRect(); return { x, y, width, height }; };
+    const row = document.querySelector('.top-bar');
+    return {
+      row: box(row), scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth,
+      items: [document.querySelector('.brand'), ...document.querySelector('.preferences').children].map(box),
+      label: (({ scrollWidth, clientWidth }) => ({ scrollWidth, clientWidth }))(document.querySelector('#release-indicator')),
+    };
+  });
+  expect(layout.scrollWidth).toBe(layout.clientWidth);
+  expect(layout.label.scrollWidth).toBeLessThanOrEqual(layout.label.clientWidth);
+  expect(layout.row.height).toBeLessThanOrEqual(48);
+  for (const [index, item] of layout.items.entries()) {
+    expect(item.x).toBeGreaterThanOrEqual(0);
+    expect(item.x + item.width).toBeLessThanOrEqual(width);
+    expect(item.y).toBeGreaterThanOrEqual(layout.row.y);
+    expect(item.y + item.height).toBeLessThanOrEqual(layout.row.y + layout.row.height);
+    if (index) expect(layout.items[index - 1].x + layout.items[index - 1].width).toBeLessThanOrEqual(item.x);
+  }
+}
+// Safari reaches buttons and links with Alt+Tab (same convention as footer.spec.mjs); Chromium uses Tab.
+async function tabFromSkip(page, browserName, target) {
+  await page.locator('.skip').focus();
+  for (let tabs = 0; tabs < 6 && !await target.evaluate(node => node === document.activeElement); tabs++) await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab');
+  await expect(target).toBeFocused();
+  expect(await target.evaluate(node => node.matches(':focus-visible'))).toBe(true);
+}
+const headerClip = async (page, width) => {
+  const header = await page.locator('.page-header').boundingBox();
+  return { x: 0, y: 0, width, height: Math.ceil(header.y + header.height + 8) };
+};
 for (const [version, available] of [[newer, /^\d+\.\d+\.\d+$/.test(installed)], [installed, false]]) {
   test(`latest.json ${version}: localized notice matches the installed version`, async ({ browser }) => {
     const mf = await releaseRuntime(version);
@@ -40,9 +75,12 @@ for (const [version, available] of [[newer, /^\d+\.\d+\.\d+$/.test(installed)], 
           await expect(announcement).toHaveText(message);
           await expect(toast).toContainText(message);
           await expect(toast.getByRole('button', { name: locale === 'en' ? 'Dismiss update notice' : 'Zavřít upozornění na aktualizaci' })).toBeVisible();
+          await expect(page.locator('.preferences').getByRole('button', { name: indicatorName(locale, newer), exact: true })).toBeInViewport();
         } else {
           await expect(notice).toBeHidden();
           await expect(toast).toBeHidden();
+          await expect(page.locator('#release-indicator')).toBeHidden();
+          await expect(page.locator('#release-panel')).toBeHidden();
           await expect(page.locator('#release-announcement')).toBeEmpty();
         }
       }
@@ -63,11 +101,101 @@ test('endpoint failure leaves both release notices hidden', async ({ browser }) 
     await expect(page.locator('#build-version')).toContainText(`v${installed}`);
     await expect(page.locator('#release-toast')).toBeHidden();
     await expect(page.locator('#release-notice')).toBeHidden();
+    await expect(page.locator('#release-indicator')).toBeHidden();
+    await expect(page.locator('#release-panel')).toBeHidden();
     await expect(page.locator('#release-announcement')).toBeEmpty();
   } finally { await context.close(); await mf.dispose(); }
 });
 
-test('manual dismissal survives reload, and fresh metadata for a newer version shows again', async ({ browser }) => {
+test('unstable or unavailable release metadata hides the header indicator like the footer notice', async ({ browser }) => {
+  test.skip(!/^\d+\.\d+\.\d+$/.test(installed), 'Release checks require a stable installed version');
+  const mf = await releaseRuntime(newer);
+  const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion } });
+  try {
+    const page = await context.newPage();
+    const notesUrl = `https://github.com/example-owner/supervisor/releases/tag/v${newer}`;
+    for (const [body, shown] of [
+      [{ available: true, installed, latest: `${newer}-rc.1`, notesUrl: `${notesUrl}-rc.1` }, false],
+      [{ available: true, installed: `${installed}-dev`, latest: newer, notesUrl }, false],
+      [{ available: false, installed, latest: newer, notesUrl }, false],
+      // Positive control: the same route with stable metadata shows all three surfaces.
+      [{ available: true, installed, latest: newer, notesUrl }, true],
+    ]) {
+      await page.route(`**${releasePath}`, route => route.fulfill({ json: body }));
+      const completed = page.waitForResponse(releaseResponse);
+      await page.goto(String(await mf.ready)); await completed;
+      await expect(page.locator('#build-version')).toContainText(`v${installed}`);
+      if (shown) {
+        await expect(page.locator('#release-notice')).toBeVisible();
+        await expect(page.locator('#release-indicator')).toBeVisible();
+        continue;
+      }
+      // Let the client finish handling the response before asserting absence.
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 50)));
+      await expect(page.locator('#release-notice')).toBeHidden();
+      await expect(page.locator('#release-toast')).toBeHidden();
+      await expect(page.locator('#release-indicator')).toBeHidden();
+      await expect(page.locator('#release-panel')).toBeHidden();
+      await expect(page.locator('.preferences button')).toHaveCount(0);
+      await page.unroute(`**${releasePath}`);
+    }
+  } finally { await context.close(); await mf.dispose(); }
+});
+
+for (const width of [390, 1440]) {
+  test(`header update indicator at ${width}px: viewport, row, keyboard and links in both themes and locales`, async ({ browser, browserName }) => {
+    test.skip(!/^\d+\.\d+\.\d+$/.test(installed), 'Release checks require a stable installed version');
+    const mf = await releaseRuntime(newer);
+    const viewport = { width, height: width === 390 ? 844 : 900 };
+    const context = await newContext(browser, { ...test.info().project.use, viewport, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion } });
+    try {
+      const page = await context.newPage();
+      const completed = page.waitForResponse(releaseResponse);
+      await page.goto(String(await mf.ready)); await completed;
+      const indicator = page.locator('#release-indicator'), panel = page.locator('#release-panel'), toast = page.locator('#release-toast');
+      for (const locale of ['en', 'cs']) {
+        await page.locator('#locale').selectOption(locale);
+        for (const theme of ['light', 'dark']) {
+          await page.locator('#theme').selectOption(theme);
+          await page.locator('#theme').blur();
+          await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+          const named = page.locator('.preferences').getByRole('button', { name: indicatorName(locale, newer), exact: true });
+          await expect(named).toBeInViewport({ ratio: 1 });
+          await expect(named).toHaveAttribute('aria-expanded', 'false');
+          const target = await named.boundingBox();
+          expect(target.width).toBeGreaterThanOrEqual(44);
+          expect(target.height).toBeGreaterThanOrEqual(44);
+          await expectHeaderRow(page, width);
+          await screenshot(page, { path: test.info().outputPath(`release-indicator-${width}-${locale}-${theme}.png`), clip: await headerClip(page, width) });
+
+          // Keyboard: the indicator is reached from the skip link and toggles the release links.
+          await tabFromSkip(page, browserName, indicator);
+          await page.keyboard.press('Enter');
+          await expect(indicator).toHaveAttribute('aria-expanded', 'true');
+          await expect(panel).toBeVisible();
+          await expect(panel).toContainText(locale === 'en' ? `Supervisor v${newer} is available (installed v${installed})` : `Je dostupný Supervisor v${newer} (nainstalováno v${installed})`);
+          const panelLinks = await linkAttributes(panel.getByRole('link'));
+          expect(panelLinks.map(link => link.text)).toEqual(locale === 'en' ? ['Release notes', 'How to update'] : ['Poznámky k vydání', 'Jak aktualizovat']);
+          expect(panelLinks).toEqual(await linkAttributes(toast.getByRole('link')));
+          for (const link of panelLinks) expect(link).toMatchObject({ target: '_blank', rel: 'noopener noreferrer' });
+          await expectHeaderRow(page, width);
+          await screenshot(page, { path: test.info().outputPath(`release-indicator-${width}-${locale}-${theme}-open.png`), clip: await headerClip(page, width) });
+          await panel.getByRole('link').first().focus();
+          await page.keyboard.press('Escape');
+          await expect(panel).toBeHidden();
+          await expect(indicator).toBeFocused();
+          await expect(indicator).toHaveAttribute('aria-expanded', 'false');
+          await page.keyboard.press('Space');
+          await expect(panel).toBeVisible();
+          await page.keyboard.press('Space');
+          await expect(panel).toBeHidden();
+        }
+      }
+    } finally { await context.close(); await mf.dispose(); }
+  });
+}
+
+test('manual dismissal survives reload, and fresh metadata for a newer version shows again', async ({ browser, browserName }) => {
   test.skip(!/^\d+\.\d+\.\d+$/.test(installed), 'Release checks require a stable installed version');
   const mf = await releaseRuntime(newer);
   const nextMf = await releaseRuntime(next);
@@ -99,6 +227,7 @@ test('manual dismissal survives reload, and fresh metadata for a newer version s
     const close = toast.getByRole('button', { name: 'Dismiss update notice' });
     await close.focus();
     await expect(close).toBeFocused();
+    const footerBefore = await footer.innerHTML();
     await page.keyboard.press('Enter');
     await expect(toast).toBeHidden();
     await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
@@ -108,6 +237,16 @@ test('manual dismissal survives reload, and fresh metadata for a newer version s
     await expect(footer).toContainText(`v${newer}`);
     await expect(toast).toBeHidden();
     await expect(page.locator('#release-announcement')).toBeEmpty();
+    expect(await footer.innerHTML()).toBe(footerBefore);
+    const indicator = page.locator('.preferences').getByRole('button', { name: `Update v${newer}`, exact: true });
+    await expect(indicator).toBeInViewport({ ratio: 1 });
+    await tabFromSkip(page, browserName, indicator);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#release-panel')).toBeVisible();
+    await expect(toast).toBeHidden();
+    expect(await linkAttributes(page.locator('#release-panel').getByRole('link'))).toEqual(await linkAttributes(footer.getByRole('link')));
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#release-panel')).toBeHidden();
     await screenshot(page, { path: test.info().outputPath('release-toast-dismissed-after-reload.png') });
 
     // Keep the dashboard origin (and its storage), but read through a fresh

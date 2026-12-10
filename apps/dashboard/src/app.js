@@ -567,6 +567,19 @@ if (typeof document !== 'undefined') {
     releaseAnnouncement.textContent = '';
     if (focused) $('dashboard-heading').focus({ preventScroll: true });
   });
+  // The header indicator exists only while an update is available; it stays after toast dismissal.
+  const releasePanel = $('release-panel');
+  /** @type {HTMLButtonElement | null} */
+  let releaseIndicator = null;
+  function setReleasePanel(open) {
+    releasePanel.hidden = !open;
+    releaseIndicator?.setAttribute('aria-expanded', String(open));
+  }
+  releasePanel.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    setReleasePanel(false);
+    releaseIndicator?.focus();
+  });
   function renderRelease() {
     const node = $('release-notice');
     node.replaceChildren();
@@ -574,7 +587,25 @@ if (typeof document !== 'undefined') {
     releaseToast.hidden = node.hidden || dismissedRelease === release.latest;
     const message = node.hidden ? '' : t('releaseAvailable', release);
     releaseAnnouncement.textContent = releaseToast.hidden ? '' : message;
-    if (node.hidden) return;
+    const panelLinks = $('release-panel-links');
+    panelLinks.replaceChildren();
+    if (node.hidden) {
+      setReleasePanel(false);
+      releaseIndicator?.remove(); releaseIndicator = null;
+      return;
+    }
+    if (!releaseIndicator) {
+      const indicator = releaseIndicator = /** @type {HTMLButtonElement} */ (el('button', undefined, 'release-indicator'));
+      indicator.type = 'button'; indicator.id = 'release-indicator';
+      indicator.setAttribute('aria-controls', 'release-panel');
+      indicator.setAttribute('aria-expanded', 'false');
+      indicator.addEventListener('click', () => setReleasePanel(releasePanel.hidden));
+      indicator.addEventListener('keydown', event => { if (event.key === 'Escape' && !releasePanel.hidden) setReleasePanel(false); });
+      document.querySelector('.preferences')?.prepend(indicator);
+    }
+    releaseIndicator.textContent = t('releaseIndicator', release);
+    releaseIndicator.title = message;
+    $('release-panel-message').textContent = message;
     node.append(message);
     const notes = githubNotesUrl(release.notesUrl);
     const upgrade = githubNotesUrl(release.howToUpdateUrl);
@@ -587,6 +618,8 @@ if (typeof document !== 'undefined') {
     for (const [label, href] of links) {
       const link = el('a', label); link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer';
       node.append(' · ', link);
+      if (panelLinks.firstChild) panelLinks.append(' · ');
+      panelLinks.append(link.cloneNode(true));
       if (!releaseToast.hidden) {
         if (toastLinks.firstChild) toastLinks.append(' · ');
         toastLinks.append(link.cloneNode(true));
