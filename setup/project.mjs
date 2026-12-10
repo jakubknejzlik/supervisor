@@ -31,7 +31,7 @@ export async function createProject(dir, root, config, accountId, manifest) {
   if ((await readdir(dir)).some(entry => entry !== '.local')) throw new Error('Project directory must be empty or contain an existing setup project.');
   // Copy only audited source, never an npm cache's node_modules or operator files.
   const boundary = JSON.parse(await readFile(new URL('scripts/export-boundary.json', root), 'utf8'));
-  for (const path of new Set(boundary.files.map(file => file.to))) {
+  for (const path of new Set(boundary.files.filter(file => file.pending !== true).map(file => file.to))) {
     if (path === '.gitignore') continue; // npm excludes this file even in an allowlist.
     await mkdir(resolve(dir, path, '..'), { recursive: true });
     await cp(join(fileURLToPath(root), path), join(dir, path), { recursive: false, errorOnExist: true, force: false });

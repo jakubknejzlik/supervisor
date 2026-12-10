@@ -10,6 +10,28 @@ New files require a reviewed manifest change. Only regular text blobs are allowe
 symlinks, submodules, binary artifacts and unknown paths fail the boundary check.
 No transformations depend on local state, timestamps, credentials or machine paths.
 
+## Add a file in two reviewed PRs
+
+The trusted scan always reads the manifest from trusted `main`, never from the
+candidate. Approve a new export path before adding its content:
+
+1. In PR 1, add only the manifest entry, for example
+   `{ "from": "docs/new-guide.md", "to": "docs/new-guide.md", "pending": true }`.
+   Neither source nor destination may exist in that commit. Pending entries use
+   the same path safety rules as normal entries; `pending` accepts only `true`,
+   and entry keys other than `from`, `to` and `pending` are rejected. The exporter
+   skips the absent entry, allowing `clean-proof` and the trusted scan to pass.
+   Have the maintainer review and merge this PR into `main` to approve the path.
+2. Base PR 2 on that approved `main`, add the file and remove `pending` from the
+   entry. Both checks can now pass because the trusted manifest includes the path.
+
+Adding a file and its manifest entry together before approval fails the trusted
+scan with `path-or-mode`, including when the candidate marks it pending or changes
+its own scanner. Keeping `pending` when either the source or export destination
+exists in the commit fails clean export with
+`Pending boundary path already present; drop pending`. Remove the flag when
+activating an approved entry.
+
 ## Export an exact reviewed revision
 
 Install Bun 1.4.3, Node 22+ and gitleaks **8.30.1**. Use a scratch directory outside

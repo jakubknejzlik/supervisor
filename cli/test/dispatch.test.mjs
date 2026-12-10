@@ -6,13 +6,19 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { parse } from '../index.mjs';
 const baseline = JSON.parse(await readFile(new URL('./setup-baseline.json', import.meta.url), 'utf8'));
-it('preserves original setup dispatch and unchanged setup modules outside the shared preflight extraction', async () => {
+it('preserves original setup dispatch and setup modules outside the reviewed preflight and pending-path changes', async () => {
   const old = baseline.bin;
   const current = await readFile('bin/supervisor.mjs', 'utf8');
   expect(current.slice(current.indexOf('try { await setup'), -2)).toBe(old.slice(old.indexOf('try { await setup')));
   // S6 deliberately extracts preflight's client/zone resolver for the deployment
   // guard; its behavior is covered by the setup and guard matrix suites.
-  for (const [path, sha256] of Object.entries(baseline.setup).filter(([path]) => path !== 'setup/preflight.mjs')) expect(createHash('sha256').update(await readFile(path)).digest('hex')).toBe(sha256);
+  for (const [path, sha256] of Object.entries(baseline.setup).filter(([path]) => path !== 'setup/preflight.mjs')) {
+    let source = await readFile(path, 'utf8');
+    // Pending approvals have no packaged bytes to copy. Keep the historical
+    // hash guard for every other byte of project setup.
+    if (path === 'setup/project.mjs') source = source.replace('boundary.files.filter(file => file.pending !== true)', 'boundary.files');
+    expect(createHash('sha256').update(source).digest('hex')).toBe(sha256);
+  }
 });
 it('existing invocations produce identical stdout/stderr/exit codes through the old and new executable', async () => {
   const root = await mkdtemp(join(tmpdir(), 'supervisor-dispatch-'));

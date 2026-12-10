@@ -32,6 +32,159 @@ function commit(repo, message) {
 }
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
+// Small, self-contained export repositories: no project data or real policy.
+function exportFixture(name) {
+  const repo = fixture(name);
+  const paths = ['README.md', '.gitleaks.toml', 'scripts/export-boundary.json',
+    'scripts/boundary-lib.mjs', 'scripts/scan-public-history.mjs', 'scripts/clean-export.ts'];
+  mkdirSync(join(repo, 'scripts'));
+  for (const path of paths.filter(path => path !== 'scripts/export-boundary.json')) {
+    copyFileSync(path, join(repo, path));
+  }
+  writeFileSync(join(repo, 'README.md'), 'Synthetic export fixture\n');
+  writeFileSync(join(repo, 'scripts/export-boundary.json'), JSON.stringify({
+    version: 1, files: paths.map(path => ({ from: path, to: path })),
+  }));
+  commit(repo, 'Export tools');
+  return repo;
+}
+function setExportEntry(repo, entry) {
+  const path = join(repo, 'scripts/export-boundary.json');
+  const manifest = JSON.parse(readFileSync(path, 'utf8'));
+  manifest.files = manifest.files.filter(file => file.to !== entry.to);
+  manifest.files.push(entry);
+  writeFileSync(path, JSON.stringify(manifest));
+}
+function cleanProof(repo) {
+  return spawnSync('bun', ['scripts/clean-export.ts', '--generic', '--skip-proof', '--output', join(scratch, 'exports')],
+    { cwd: repo, env, encoding: 'utf8' });
+}
+function expectCleanProof(repo, added = false) {
+  const result = cleanProof(repo);
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const proof = JSON.parse(readFileSync(/Export proof: (.+)/.exec(result.stdout)[1], 'utf8'));
+  expect(proof.fileCount).toBe(added ? 7 : 6);
+  expect(proof.files.some(file => file.to === 'new-file.txt')).toBe(added);
+  expect(existsSync(join(proof.clone, 'new-file.txt'))).toBe(added);
+  expect(proof.scan.findings).toEqual([]);
+}
+function trustedCheckout(repo, name) {
+  const trusted = join(scratch, name);
+  execFileSync('git', ['clone', '--quiet', repo, trusted], { env, stdio: 'pipe' });
+  return trusted;
+}
+function trustedScan(trusted, repo, passes) {
+  const reportFile = join(mkdtempSync(join(scratch, 'trusted-report-')), 'report.json');
+  const result = spawnSync(process.execPath, [join(trusted, 'scripts/scan-public-history.mjs'),
+    '--repo', repo, '--policy', policy, '--scratch', scratch, '--report', reportFile], { env, encoding: 'utf8' });
+  expect(result.status, result.stdout + result.stderr).toBe(passes ? 0 : 1);
+  const report = JSON.parse(readFileSync(reportFile, 'utf8'));
+  expect([...new Set(report.findings.map(item => item.category))]).toEqual(passes ? [] : ['path-or-mode']);
+}
+
+it('passes clean-proof and the trusted scan through two reviewed add-a-file steps', () => {
+  const repo = exportFixture('two-step-export');
+  const trusted = trustedCheckout(repo, 'two-step-trusted');
+  const entry = { from: 'new-file.txt', to: 'new-file.txt' };
+  setExportEntry(repo, { ...entry, pending: true });
+  commit(repo, 'Approve absent path');
+  expectCleanProof(repo);
+  trustedScan(trusted, repo, true);
+
+  // PR 1 is now on main; refresh only the trusted checkout from that main.
+  git(trusted, 'fetch', '--quiet', 'origin', 'main');
+  git(trusted, 'checkout', '--quiet', '--detach', 'FETCH_HEAD');
+  setExportEntry(repo, entry);
+  writeFileSync(join(repo, entry.from), 'Synthetic approved content\n');
+  commit(repo, 'Activate approved path');
+  expectCleanProof(repo, true);
+  trustedScan(trusted, repo, true);
+
+  setExportEntry(repo, { from: 'unapproved.txt', to: 'unapproved.txt', pending: true });
+  writeFileSync(join(repo, 'unapproved.txt'), 'Synthetic unapproved content\n');
+  commit(repo, 'Unapproved pending path with content');
+  const rejected = cleanProof(repo);
+  expect(rejected.status).not.toBe(0);
+  expect(rejected.stderr).toContain('Pending boundary path already present; drop pending');
+  trustedScan(trusted, repo, false);
+  writeFileSync(join(repo, 'scripts/scan-public-history.mjs'), 'process.exit(0);\n');
+  writeFileSync(join(repo, 'scripts/boundary-lib.mjs'), 'export const destinations = new Set(["unapproved.txt"]);\n');
+  commit(repo, 'Replace candidate scanner and library');
+  expect(spawnSync(process.execPath, ['scripts/scan-public-history.mjs'], { cwd: repo, env }).status).toBe(0);
+  trustedScan(trusted, repo, false);
+});
+
+it.each([true, false])('rejects file plus manifest entry before approval (pending=%s)', pending => {
+  const repo = exportFixture(`unapproved-export-${pending}`);
+  const trusted = trustedCheckout(repo, `unapproved-trusted-${pending}`);
+  setExportEntry(repo, { from: 'new-file.txt', to: 'new-file.txt', ...(pending ? { pending: true } : {}) });
+  writeFileSync(join(repo, 'new-file.txt'), 'Synthetic unapproved content\n');
+  commit(repo, 'Unapproved path with content');
+  if (pending) {
+    const result = cleanProof(repo);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('Pending boundary path already present; drop pending');
+  } else expectCleanProof(repo, true);
+  trustedScan(trusted, repo, false);
+});
+
+it('rejects keeping pending after approval when the file is committed', () => {
+  const repo = exportFixture('pending-after-approval');
+  setExportEntry(repo, { from: 'new-file.txt', to: 'new-file.txt', pending: true });
+  commit(repo, 'Approve absent path');
+  const trusted = trustedCheckout(repo, 'pending-after-approval-trusted');
+  // Working-tree bytes do not make an absent committed path present.
+  writeFileSync(join(repo, 'new-file.txt'), 'Synthetic approved content\n');
+  expectCleanProof(repo);
+  commit(repo, 'Keep pending with content');
+  const result = cleanProof(repo);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain('Pending boundary path already present; drop pending');
+  trustedScan(trusted, repo, true);
+});
+
+it.each(['source-file', 'destination-file', 'source-directory', 'destination-directory', 'source-symlink', 'destination-symlink'])(
+  'rejects pending mappings when the committed %s exists', kind => {
+    const repo = exportFixture(`pending-${kind}`);
+    setExportEntry(repo, { from: 'future-source', to: 'future-destination', pending: true });
+    const path = join(repo, kind.startsWith('source') ? 'future-source' : 'future-destination');
+    if (kind.endsWith('directory')) { mkdirSync(path); writeFileSync(join(path, 'child.txt'), 'Synthetic child\n'); }
+    else if (kind.endsWith('symlink')) symlinkSync('absent-target', path);
+    else writeFileSync(path, 'Synthetic content\n');
+    commit(repo, 'Pending mapping with existing path');
+    const result = cleanProof(repo);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('Pending boundary path already present; drop pending');
+  },
+);
+
+it('still rejects absent sources without pending', () => {
+  const repo = exportFixture('missing-normal-export');
+  setExportEntry(repo, { from: 'missing.txt', to: 'missing.txt' });
+  commit(repo, 'Missing normal source');
+  const result = cleanProof(repo);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain('Boundary source missing or not a regular Git blob');
+});
+
+it.each([false, null, 0, 1, 'true', {}, [], undefined])('rejects pending value %s', pending => {
+  expect(() => validateBoundary({ version: 1, files: [{ from: 'new.txt', to: 'new.txt', pending }] }))
+    .toThrow('Invalid boundary entry');
+});
+it('validates pending entries with the normal safety rules and rejects unknown entry keys', () => {
+  expect(() => validateBoundary({ version: 1, files: [{ from: 'new.txt', to: 'new.txt', pending: true }] })).not.toThrow();
+  for (const pending of [true, undefined]) {
+    const entry = { from: 'new.txt', to: 'new.txt', ...(pending ? { pending } : {}) };
+    expect(() => validateBoundary({ version: 1, files: [{ ...entry, unknown: true }] })).toThrow('Invalid boundary entry');
+    for (const path of ['.env.local', '../escape', '.git/config', 'live/source.ts']) {
+      expect(() => validateBoundary({ version: 1, files: [{ ...entry, from: path, to: path }] }))
+        .toThrow('Unsafe or duplicate boundary path');
+    }
+    expect(() => validateBoundary({ version: 1, files: [{ ...entry, from: '../escape' }] })).toThrow();
+    expect(() => validateBoundary({ version: 1, files: [entry, entry] })).toThrow();
+  }
+});
+
 // Execute the CLI's actual environment block without running an export.
 const exportSource = readFileSync('scripts/clean-export.ts', 'utf8');
 const exportEnvSource = exportSource.slice(exportSource.indexOf('const env:'), exportSource.indexOf('const gitExport ='));
