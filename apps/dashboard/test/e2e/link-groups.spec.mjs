@@ -28,6 +28,7 @@ test.beforeAll(async () => {
       Approval: { state: 'not_relevant' }, 'Agent state': { state: 'queued' },
     } } }],
     ['no-action', { name: 'Without next action', links: { issues: groups.issues, preview: groups.preview, Empty: [] } }],
+    ['single', { name: 'Single group', links: { slack: groups.slack } }],
     ['legacy', { name: 'Legacy explicit action', links: { slack: [], changes: [], preview: [], issues: [], other: [] }, nextAction: { label: 'Legacy review', links: {
       issue: { state: 'linked', items: groups.issues }, change: { state: 'missing' },
       preview: { state: 'linked', items: [groups.preview[0], { ...link('Verified preview', 'verified'), revisionVerified: true }] },
@@ -73,13 +74,52 @@ for (const locale of ['en', 'cs']) test(`${locale}: named groups have distinct h
     await expect(noAction.locator('.record-link-groups a')).toHaveText([tickets, 'Preview / test']);
     const legacyRow = page.locator('[data-record-id="links:legacy"]');
     await expect(legacyRow.locator('.record-link-groups a')).toHaveCount(0);
+    const single = page.locator('[data-record-id="links:single"] .record-link-groups');
+    await expect(single.locator('a')).toHaveText([slack]);
+    await expect(single.getByRole('button')).toHaveCount(0);
+    // Shortcuts stack one per line, left-aligned inside the Links cell, with the +N button last.
+    const layout = list => list.evaluate(node => {
+      const cell = node.closest('td'), style = getComputedStyle(cell), box = cell.getBoundingClientRect();
+      const content = { left: box.left + parseFloat(style.paddingLeft), right: box.right - parseFloat(style.paddingRight) };
+      return { content, height: node.getBoundingClientRect().height, items: [...node.children].map(child => {
+        const rect = child.getBoundingClientRect();
+        return { tag: child.tagName, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
+          ellipsis: getComputedStyle(child).textOverflow === 'ellipsis', truncated: child.scrollWidth > child.clientWidth };
+      }) };
+    });
+    const original = page.viewportSize();
+    const widths = test.info().project.name === 'desktop' ? [1440, 1050, 390] : [original.width];
+    for (const width of widths) {
+      if (width !== original.width) await page.setViewportSize({ width, height: original.height });
+      const { content, items } = await layout(shortcuts);
+      expect(items.map(item => item.tag), `${width}px order`).toEqual(['A', 'A', 'A', 'BUTTON']);
+      for (const [index, item] of items.entries()) {
+        expect(Math.abs(item.left - content.left), `${width}px item ${index} left edge`).toBeLessThanOrEqual(0.5);
+        expect(item.right, `${width}px item ${index} stays inside the cell`).toBeLessThanOrEqual(content.right + 0.5);
+        if (index) {
+          const gap = item.top - items[index - 1].bottom;
+          expect(gap, `${width}px item ${index} sits below the previous one`).toBeGreaterThanOrEqual(3);
+          expect(gap, `${width}px item ${index} small vertical gap`).toBeLessThanOrEqual(5);
+        }
+      }
+      if (width >= 1050) {
+        // The long custom group name is cut with an ellipsis instead of widening the column.
+        expect(items[2].ellipsis, `${width}px custom group ellipsis`).toBe(true);
+        expect(items[2].truncated, `${width}px custom group truncated`).toBe(true);
+      }
+      const one = await layout(single);
+      expect(one.items).toHaveLength(1);
+      expect(one.height, `${width}px single group is one line`).toBeLessThanOrEqual(26);
+      expect((await layout(legacyRow.locator('.record-link-groups'))).height, `${width}px no groups adds nothing`).toBe(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}px horizontal overflow`).toBe(true);
+    }
     const screenshots = join(tmpdir(), 'supervisor-link-groups');
     mkdirSync(screenshots, { recursive: true });
     const prefix = join(screenshots, `${locale}-${test.info().project.name}`);
+    const desktop = test.info().project.name === 'desktop';
+    if (desktop) await page.setViewportSize({ width: 1440, height: original.height });
     await screenshot(page, { path: `${prefix}-table.png`, fullPage: true });
-    // The shortcut list stays on one line even with all legacy groups plus a long custom name.
-    expect(await shortcuts.evaluate(node => node.getBoundingClientRect().height)).toBeLessThanOrEqual(26);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    if (desktop) await page.setViewportSize(original);
     await shortcuts.getByRole('button').click();
     const dialog = page.getByRole('dialog');
     const sources = dialog.locator('section').filter({ has: page.locator('h3', { hasText: locale === 'en' ? 'Links and evidence' : 'Odkazy a důkazy' }) });

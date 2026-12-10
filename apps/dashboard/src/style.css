@@ -208,9 +208,9 @@ label{gap:4px;font-size:.8125rem}
 .deadline-due-soon{background:var(--review-bg);color:var(--review-ink)}
 .deadline-overdue{background:var(--dependency-bg);color:var(--dependency-ink)}
 
-.record-link-groups{display:flex;align-items:center;gap:10px;min-width:0;overflow:hidden;font-size:.8125rem;white-space:nowrap}
-.record-link-groups a{flex:1 1 0;min-width:0;max-width:9rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.record-link-groups button{flex-shrink:0;padding:0}
+.record-link-groups{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0;font-size:.8125rem;white-space:nowrap}
+.record-link-groups a{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.record-link-groups button{max-width:100%;padding:0;text-align:left}
 
 .attachments { grid-column: 1 / -1; min-width: 0; }
 .attachment-list { list-style: none; padding: 0; margin: 0; }
