@@ -6,8 +6,12 @@ exhaustive source-to-destination manifest: sanitized workspace files are include
 byte for byte; the generic workflow templates also become
 `.github/workflows/ci.yml` and `.github/workflows/boundary.yml`. Legacy runtime, collector, private records,
 reports, decisions, owner instructions and private design/runbooks are excluded.
-New files require a reviewed manifest change. Only regular text blobs are allowed;
-symlinks, submodules, binary artifacts and unknown paths fail the boundary check.
+New files are exported only after a reviewed manifest change. The boundary check
+does not require manifest membership: it rejects invalid paths and the internal-path
+denylist (`internalPath` in `scripts/boundary-lib.mjs`, e.g. `.work-relay/`, `.local/`,
+`.gitattributes`, `AGENTS.md`, `.env*`) anywhere in history, and secret-scans every
+other tracked HEAD file. Only regular text blobs are allowed; symlinks, submodules
+and binary artifacts fail the boundary check.
 No transformations depend on local state, timestamps, credentials or machine paths.
 
 ## Export an exact reviewed revision

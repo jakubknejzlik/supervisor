@@ -408,11 +408,12 @@ it('protected release boundary checks tagger and notes against the exact private
 });
 
 
-it.each(['generic', 'complete'])('%s candidate-only scan passes with an unrelated unapproved file; all-refs reports path-or-mode', mode => {
+it.each(['generic', 'complete'])('%s candidate-only scan passes with an unrelated internal file; all-refs reports path-or-mode', mode => {
   const repo = fixture(`candidate-isolation-${mode}`);
   const options = mode === 'generic' ? { generic: true } : { policyFile: policy };
   git(repo, 'checkout', '-qb', 'unrelated');
-  writeFileSync(join(repo, 'unapproved.txt'), 'Unrelated content\n'); commit(repo, 'Unrelated file');
+  mkdirSync(join(repo, '.work-relay'));
+  writeFileSync(join(repo, '.work-relay/unapproved.txt'), 'Unrelated content\n'); commit(repo, 'Unrelated file');
   git(repo, 'checkout', '-qb', 'candidate', 'main');
   writeFileSync(join(repo, 'README.md'), 'Candidate content\n'); commit(repo, 'Candidate change');
   for (const allRefs of [false, true]) {
@@ -434,15 +435,67 @@ it.each(['generic', 'complete'])('%s candidate-only scan passes with an unrelate
   expect(() => scanBoundary(repo, { ...options, allRefs: true, scratch })).toThrow('Gitleaks git failed');
 });
 
-it.each(['generic', 'complete'])('%s candidate-only scan rejects an unapproved file removed from its own history', mode => {
+it.each(['generic', 'complete'])('%s candidate-only scan rejects an internal file removed from its own history', mode => {
   const repo = fixture(`candidate-history-${mode}`);
   const options = mode === 'generic' ? { generic: true } : { policyFile: policy };
   git(repo, 'checkout', '-qb', 'candidate');
-  writeFileSync(join(repo, 'unapproved.txt'), 'Historical content\n'); commit(repo, 'Historical file');
-  rmSync(join(repo, 'unapproved.txt')); commit(repo, 'Remove historical file');
+  mkdirSync(join(repo, '.local'));
+  writeFileSync(join(repo, '.local/unapproved.txt'), 'Historical content\n'); commit(repo, 'Historical file');
+  rmSync(join(repo, '.local'), { recursive: true }); commit(repo, 'Remove historical file');
   const reportFile = join(scratch, `candidate-history-${mode}.json`);
   expect(() => scanBoundary(repo, { ...options, scratch, reportFile })).toThrow('Boundary failed');
   expect(JSON.parse(readFileSync(reportFile, 'utf8')).findings.map(item => item.category)).toEqual(['path-or-mode']);
+});
+
+const newPublicFile = 'docs/synthetic-new-guide.md';
+it('the synthetic new public file is absent from the export manifest', () => {
+  expect(boundary.files.some(file => file.to === newPublicFile)).toBe(false);
+});
+it.each(['generic', 'complete'].flatMap(mode => [false, true].map(allRefs => ({ mode, allRefs }))))(
+  '$mode scan (all refs: $allRefs) accepts a new ordinary public file that is not in the manifest', ({ mode, allRefs }) => {
+    const repo = fixture(`new-public-${mode}-${allRefs}`);
+    mkdirSync(join(repo, 'docs'));
+    writeFileSync(join(repo, newPublicFile), 'Synthetic new public guide\n'); commit(repo, 'New public file');
+    const report = scanBoundary(repo, { ...(mode === 'generic' ? { generic: true } : { policyFile: policy }), allRefs, scratch });
+    expect(report).toMatchObject({ findings: [], commits: 2, gitleaks: { historyExit: 0, directoryExit: 0 } });
+  },
+);
+
+it.each(['.work-relay/x.md', '.local/x.md', 'docs/.work-relay/x.md', '.gitattributes', 'docs/.gitattributes'].flatMap(path => ['head', 'history'].map(scope => ({ path, scope }))))(
+  'rejects internal path $path in $scope', ({ path, scope }) => {
+    const repo = fixture(`internal-${path.replaceAll('/', '_')}-${scope}`);
+    mkdirSync(join(repo, path, '..'), { recursive: true });
+    writeFileSync(join(repo, path), 'Synthetic internal content\n'); commit(repo, 'Internal file');
+    if (scope === 'history') { rmSync(join(repo, path)); commit(repo, 'Remove internal file'); }
+    const reportFile = join(scratch, `internal-${path.replaceAll('/', '_')}-${scope}.json`);
+    expect(() => scanBoundary(repo, { policyFile: policy, scratch, reportFile })).toThrow('Boundary failed');
+    expect(JSON.parse(readFileSync(reportFile, 'utf8')).findings.map(item => item.category)).toEqual(['path-or-mode']);
+  },
+);
+
+it('validateBoundary rejects the added internal destinations', () => {
+  for (const to of ['.work-relay/x.md', '.local/x.md', 'docs/.local/x.md', '.gitattributes', 'docs/.gitattributes']) {
+    expect(() => validateBoundary({ version: 1, files: [{ from: 'README.md', to }] })).toThrow('Unsafe or duplicate boundary path');
+  }
+});
+
+it.each(['history', 'materialized'])('rejects a synthetic secret in a new file not in the manifest (%s scan)', scope => {
+  const repo = fixture(`new-secret-${scope}`);
+  mkdirSync(join(repo, 'docs'));
+  copyFileSync('scripts/test/fixtures/synthetic-secret.txt', join(repo, 'docs/synthetic-new-notes.txt'));
+  commit(repo, 'New file with synthetic secret');
+  // Local-only attributes hide every patch from the gitleaks history scan, so
+  // only the materialized HEAD directory scan can detect the new file.
+  if (scope === 'materialized') {
+    mkdirSync(join(repo, '.git/info'), { recursive: true });
+    writeFileSync(join(repo, '.git/info/attributes'), '* -diff\n');
+  }
+  const reportFile = join(scratch, `new-secret-${scope}.json`);
+  expect(() => scanBoundary(repo, { policyFile: policy, scratch, reportFile })).toThrow(scope === 'history' ? 'Gitleaks git failed' : 'Gitleaks dir failed');
+  const report = JSON.parse(readFileSync(reportFile, 'utf8'));
+  expect(report.findings).toEqual([]);
+  expect(report.gitleaks).toMatchObject(scope === 'history' ? { historyExit: 1, failed: true } : { historyExit: 0, directoryExit: 1, failed: true });
+  expect(readFileSync(reportFile, 'utf8')).not.toContain(readFileSync('scripts/test/fixtures/synthetic-secret.txt', 'utf8').trim());
 });
 
 it('keeps candidate CI and its template identical without fetching other branch or tag refs', () => {

@@ -10,7 +10,11 @@ export class BoundaryError extends Error {}
 
 export const toolRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const boundary = JSON.parse(readFileSync(join(toolRoot, 'scripts/export-boundary.json'), 'utf8'));
-export const destinations = new Set(boundary.files.map(file => file.to));
+// Internal paths that must never be committed or exported. Any other valid
+// regular text file may be public; the manifest maps exports, not the scan scope.
+// A committed .gitattributes could mark files -diff/binary and hide history
+// patches from gitleaks, so it stays internal as well.
+export const internalPath = /^(live|dashboard|projects|reports|docs\/self-hosted)(\/|$)|(^|\/)(\.work-relay|\.local)(\/|$)|(^|\/)(AGENTS\.md|project-register\.json|decisions\.json|deploy\.config\.json|\.env.*|\.gitattributes)$/;
 export function git(repo, args, options = {}) {
   try {
     return execFileSync('git', ['-C', repo, ...args], {
@@ -22,12 +26,15 @@ export function validPath(path) {
   return typeof path === 'string' && /^[A-Za-z0-9._/-]+$/.test(path) &&
     !path.split('/').some(part => !part || part === '..' || part === '.git');
 }
+// One rule for the history scan and the gitleaks materialization of HEAD.
+export function publicEntry(header, path) {
+  return validPath(path) && !internalPath.test(path) && /^100(644|755) blob /.test(header);
+}
 export function validateBoundary(manifest) {
   if (manifest.version !== 1 || !Array.isArray(manifest.files) || manifest.files.length === 0) throw new BoundaryError('Invalid boundary');
   const seen = new Set();
   for (const { from, to } of manifest.files) {
-    if (!validPath(from) || !validPath(to) || seen.has(to) ||
-        /^(live|dashboard|projects|reports|docs\/self-hosted)(\/|$)|(^|\/)(AGENTS\.md|project-register\.json|decisions\.json|deploy\.config\.json|\.env.*)$/.test(to)) {
+    if (!validPath(from) || !validPath(to) || seen.has(to) || internalPath.test(to)) {
       throw new BoundaryError('Unsafe or duplicate boundary path');
     }
     seen.add(to);
@@ -150,7 +157,7 @@ export function scanBoundary(repo, { policyFile, generic = false, allRefs = fals
   for (const commit of commits) {
     for (const row of git(repo, ['ls-tree', '-rz', commit]).split('\0').filter(Boolean)) {
       const [header, path] = row.split('\t');
-      if (!validPath(path) || !destinations.has(path) || !/^100(644|755) blob /.test(header)) {
+      if (!publicEntry(header, path)) {
         findings.push({ object: commit, line: 0, category: 'path-or-mode' });
       }
       findings.push(...inspectText(path, commit, policy));
@@ -194,9 +201,10 @@ export function scanBoundary(repo, { policyFile, generic = false, allRefs = fals
       if (result.status !== 0) throw new BoundaryError('Protected policy secrets scan failed; values redacted');
     }
     // Materialize tracked HEAD bytes only, avoiding ignored build/dependency/local state.
+    // Entries failing publicEntry are already path-or-mode findings above.
     for (const row of git(repo, ['ls-tree', '-rz', 'HEAD']).split('\0').filter(Boolean)) {
       const [header, path] = row.split('\t');
-      if (!validPath(path) || !destinations.has(path) || !/^100(644|755) blob /.test(header)) continue;
+      if (!publicEntry(header, path)) continue;
       const target = join(temp, path); mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, git(repo, ['cat-file', 'blob', header.split(' ')[2]], { encoding: null }));
     }
