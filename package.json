@@ -128,7 +128,6 @@
     "packages/core/test/category.test.mjs",
     "packages/core/test/due-date.test.mjs",
     "packages/core/test/i18n.test.mjs",
-    "packages/core/test/next-action.test.mjs",
     "packages/core/test/identity.test.mjs",
     "packages/core/test/release.test.mjs",
     "playwright.config.mjs",

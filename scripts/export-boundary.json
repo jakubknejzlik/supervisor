@@ -274,10 +274,6 @@
       "to": "packages/core/test/i18n.test.mjs"
     },
     {
-      "from": "packages/core/test/next-action.test.mjs",
-      "to": "packages/core/test/next-action.test.mjs"
-    },
-    {
       "from": "packages/core/test/identity.test.mjs",
       "to": "packages/core/test/identity.test.mjs"
     },
