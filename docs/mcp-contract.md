@@ -223,6 +223,60 @@ Example patch with an existing group and custom groups/evidence:
 }
 ```
 
+## Next-action handoff and follow-up timing
+
+These are changes on main, not yet in a stable release.
+
+`nextAction` carries the current action: `label` is the concrete action and
+optional `responsible` names the party who must do it (1–200 characters,
+nonblank, no U+0000–U+001F or U+007F). Timing fields describe that action only:
+
+| Field | Meaning |
+| --- | --- |
+| `handoff` | `{sentAt, evidence?}`: the handoff message was sent. It never means acceptance. |
+| `acceptance` | `{state: "confirmed", confirmedAt, by?, evidence}` with at least one evidence item, or `{state: "unknown"}`. |
+| `lastReminderAt` | When the last reminder was sent. |
+| `nextCheckAt` | When the agent should next look for a response. |
+
+Timestamps are ISO 8601 date-times with `Z` or an offset. Evidence items use the
+`{label, url}` HTTPS link rule from link groups, with at most 50 items. Confirmed
+acceptance must include evidence other than the handoff's own message URLs: a sent
+message alone never proves acceptance. `null` clears `handoff`, `acceptance`,
+`lastReminderAt` or `nextCheckAt`. Other `nextAction` keys (`label`, `links`,
+`isViewer` and custom keys) remain free-form for older clients.
+
+These fields are separate from the record's `dueDate`, `checkedAt` and `lastCheck`.
+Writing them never changes the due date or the last source check, and
+`check_record` never changes `nextAction`.
+
+Writes use `upsert_record` with `expectedRev`. `patch.nextAction` replaces the whole
+object under the existing shallow merge: a reminder, rescheduled check or confirmed
+acceptance sends the full current action. Replacing the action with a new one, or
+completing it with `nextAction: null`, carries no handoff, acceptance, reminder or
+check forward. Omitting `nextAction` preserves it. A retried event with its old
+revision returns `rev_conflict` and changes nothing. Invalid timing returns
+`invalid_arguments` before any mutation, audit or version change. To keep the
+published `upsert_record` input schema stable, the store validates these fields
+on writes; they are not listed under `patch` in `tools/list`.
+
+Stored data is never migrated or rewritten. The shared read helper
+`nextActionTiming(nextAction)` returns `{action, responsible, handoff, acceptance,
+lastReminderAt, nextCheckAt}`. Missing, legacy or invalid values read as `null`.
+Acceptance reads as `{state: "unknown"}` unless it is confirmed with its own evidence.
+
+```json
+{
+  "nextAction": {
+    "label": "Review results",
+    "responsible": "Sample reviewer",
+    "handoff": {"sentAt": "2026-03-01T09:00:00Z", "evidence": [{"label": "Handoff", "url": "https://example.com/thread/1"}]},
+    "acceptance": {"state": "confirmed", "confirmedAt": "2026-03-01T10:00:00Z", "evidence": [{"label": "Reply", "url": "https://example.com/thread/2"}]},
+    "lastReminderAt": "2026-03-02T09:00:00Z",
+    "nextCheckAt": "2026-03-04T09:00:00Z"
+  }
+}
+```
+
 ## Typed task relationships
 
 These backend tools are additive changes on main, not yet in a stable release.
