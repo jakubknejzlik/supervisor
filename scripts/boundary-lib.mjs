@@ -10,7 +10,6 @@ export class BoundaryError extends Error {}
 
 export const toolRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const boundary = JSON.parse(readFileSync(join(toolRoot, 'scripts/export-boundary.json'), 'utf8'));
-export const destinations = new Set(boundary.files.map(file => file.to));
 export function git(repo, args, options = {}) {
   try {
     return execFileSync('git', ['-C', repo, ...args], {
@@ -22,12 +21,16 @@ export function validPath(path) {
   return typeof path === 'string' && /^[A-Za-z0-9._/-]+$/.test(path) &&
     !path.split('/').some(part => !part || part === '..' || part === '.git');
 }
+// Internal workspace paths that must never appear in exported content or in scanned history.
+// Other regular text files are allowed in history; only manifest entries are exported.
+export function internalPath(path) {
+  return /^(live|dashboard|projects|reports|docs\/self-hosted)(\/|$)|(^|\/)(AGENTS\.md|project-register\.json|decisions\.json|deploy\.config\.json|\.env.*)$/.test(path);
+}
 export function validateBoundary(manifest) {
   if (manifest.version !== 1 || !Array.isArray(manifest.files) || manifest.files.length === 0) throw new BoundaryError('Invalid boundary');
   const seen = new Set();
   for (const { from, to } of manifest.files) {
-    if (!validPath(from) || !validPath(to) || seen.has(to) ||
-        /^(live|dashboard|projects|reports|docs\/self-hosted)(\/|$)|(^|\/)(AGENTS\.md|project-register\.json|decisions\.json|deploy\.config\.json|\.env.*)$/.test(to)) {
+    if (!validPath(from) || !validPath(to) || seen.has(to) || internalPath(to)) {
       throw new BoundaryError('Unsafe or duplicate boundary path');
     }
     seen.add(to);
@@ -150,7 +153,7 @@ export function scanBoundary(repo, { policyFile, generic = false, allRefs = fals
   for (const commit of commits) {
     for (const row of git(repo, ['ls-tree', '-rz', commit]).split('\0').filter(Boolean)) {
       const [header, path] = row.split('\t');
-      if (!validPath(path) || !destinations.has(path) || !/^100(644|755) blob /.test(header)) {
+      if (!validPath(path) || internalPath(path) || !/^100(644|755) blob /.test(header)) {
         findings.push({ object: commit, line: 0, category: 'path-or-mode' });
       }
       findings.push(...inspectText(path, commit, policy));
@@ -196,7 +199,7 @@ export function scanBoundary(repo, { policyFile, generic = false, allRefs = fals
     // Materialize tracked HEAD bytes only, avoiding ignored build/dependency/local state.
     for (const row of git(repo, ['ls-tree', '-rz', 'HEAD']).split('\0').filter(Boolean)) {
       const [header, path] = row.split('\t');
-      if (!validPath(path) || !destinations.has(path) || !/^100(644|755) blob /.test(header)) continue;
+      if (!validPath(path) || internalPath(path) || !/^100(644|755) blob /.test(header)) continue;
       const target = join(temp, path); mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, git(repo, ['cat-file', 'blob', header.split(' ')[2]], { encoding: null }));
     }
