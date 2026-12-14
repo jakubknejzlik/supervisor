@@ -10,7 +10,6 @@ export class BoundaryError extends Error {}
 
 export const toolRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const boundary = JSON.parse(readFileSync(join(toolRoot, 'scripts/export-boundary.json'), 'utf8'));
-export const destinations = new Set(boundary.files.map(file => file.to));
 export function git(repo, args, options = {}) {
   try {
     return execFileSync('git', ['-C', repo, ...args], {
@@ -22,12 +21,19 @@ export function validPath(path) {
   return typeof path === 'string' && /^[A-Za-z0-9._/-]+$/.test(path) &&
     !path.split('/').some(part => !part || part === '..' || part === '.git');
 }
+// Internal paths never belong in public history. Other safe text paths need no
+// manifest entry to pass the boundary scan; the manifest only selects export content.
+export function internalPath(path) {
+  return /^(live|dashboard|projects|reports|docs\/self-hosted)(\/|$)|(^|\/)(AGENTS\.md|project-register\.json|decisions\.json|deploy\.config\.json|\.env.*)$/.test(path);
+}
+export function publicPath(path) {
+  return validPath(path) && !internalPath(path);
+}
 export function validateBoundary(manifest) {
   if (manifest.version !== 1 || !Array.isArray(manifest.files) || manifest.files.length === 0) throw new BoundaryError('Invalid boundary');
   const seen = new Set();
   for (const { from, to } of manifest.files) {
-    if (!validPath(from) || !validPath(to) || seen.has(to) ||
-        /^(live|dashboard|projects|reports|docs\/self-hosted)(\/|$)|(^|\/)(AGENTS\.md|project-register\.json|decisions\.json|deploy\.config\.json|\.env.*)$/.test(to)) {
+    if (!validPath(from) || !publicPath(to) || seen.has(to)) {
       throw new BoundaryError('Unsafe or duplicate boundary path');
     }
     seen.add(to);
@@ -150,7 +156,7 @@ export function scanBoundary(repo, { policyFile, generic = false, allRefs = fals
   for (const commit of commits) {
     for (const row of git(repo, ['ls-tree', '-rz', commit]).split('\0').filter(Boolean)) {
       const [header, path] = row.split('\t');
-      if (!validPath(path) || !destinations.has(path) || !/^100(644|755) blob /.test(header)) {
+      if (!publicPath(path) || !/^100(644|755) blob /.test(header)) {
         findings.push({ object: commit, line: 0, category: 'path-or-mode' });
       }
       findings.push(...inspectText(path, commit, policy));
@@ -196,13 +202,14 @@ export function scanBoundary(repo, { policyFile, generic = false, allRefs = fals
     // Materialize tracked HEAD bytes only, avoiding ignored build/dependency/local state.
     for (const row of git(repo, ['ls-tree', '-rz', 'HEAD']).split('\0').filter(Boolean)) {
       const [header, path] = row.split('\t');
-      if (!validPath(path) || !destinations.has(path) || !/^100(644|755) blob /.test(header)) continue;
+      if (!publicPath(path) || !/^100(644|755) blob /.test(header)) continue;
       const target = join(temp, path); mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, git(repo, ['cat-file', 'blob', header.split(' ')[2]], { encoding: null }));
     }
     // Patch scans do not cover commit/tag messages or identities. Scan those as files too.
-    mkdirSync(join(temp, 'git-metadata'));
-    for (const { oid, content } of metadata) writeFileSync(join(temp, 'git-metadata', oid), content);
+    // "@" never occurs in a public path, so tracked files cannot collide with metadata.
+    mkdirSync(join(temp, '@git-metadata'));
+    for (const { oid, content } of metadata) writeFileSync(join(temp, '@git-metadata', oid), content);
     gitleaks = runGitleaks(repo, temp, undefined, allRefs);
   } catch (error) {
     if (!(error instanceof BoundaryError)) throw error;
