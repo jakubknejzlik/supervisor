@@ -19,6 +19,54 @@ const linkName = z.string().min(1).max(CATEGORY_MAX_LENGTH).regex(CATEGORY_CHARA
 const linkLabel = z.string().min(1).max(200).regex(CATEGORY_CHARACTERS).refine(value => value.trim().length > 0, 'Expected a nonblank label');
 const linkItem = z.object({ label: linkLabel, url: z.string().url() }).catchall(z.unknown()).refine(usableLink, 'Expected an HTTPS URL without credentials');
 export const linkGroups = z.record(linkName, z.array(linkItem));
+// nextAction follow-up timing. Validated by the store on writes (not advertised in the
+// pinned MCP input schema). Legacy keys such as label, links and isViewer stay free-form.
+const timestamp = z.string().datetime({ offset: true });
+const actionEvidence = z.array(linkItem).max(50);
+export const nextActionHandoff = z.object({ sentAt: timestamp, evidence: actionEvidence.optional() }).strict();
+const confirmedAcceptance = z.object({ state: z.literal('confirmed'), confirmedAt: timestamp, by: linkLabel.optional(), evidence: actionEvidence.min(1) }).strict();
+export const nextActionAcceptance = z.discriminatedUnion('state', [z.object({ state: z.literal('unknown') }).strict(), confirmedAcceptance]);
+// A sent handoff message alone never proves acceptance.
+const onlyHandoffEvidence = (acceptance: z.infer<typeof confirmedAcceptance>, handoff: unknown) => {
+  const parsed = nextActionHandoff.safeParse(handoff);
+  const sent = new Set(parsed.success ? (parsed.data.evidence ?? []).map(item => item.url) : []);
+  return acceptance.evidence.every(item => sent.has(item.url));
+};
+export const nextAction = z.object({
+  responsible: linkLabel.optional(),
+  handoff: nextActionHandoff.nullable().optional(),
+  acceptance: nextActionAcceptance.nullable().optional(),
+  lastReminderAt: timestamp.nullable().optional(),
+  nextCheckAt: timestamp.nullable().optional(),
+}).catchall(z.unknown()).superRefine((action, ctx) => {
+  if (action.acceptance?.state === 'confirmed' && onlyHandoffEvidence(action.acceptance, action.handoff)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['acceptance', 'evidence'], message: 'Acceptance evidence must not be only the handoff message' });
+  }
+}).nullable();
+const valid = <T>(schema: z.ZodType<T>, value: unknown): T | null => {
+  const parsed = schema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+};
+export type NextActionTiming = {
+  action: string | null; responsible: string | null;
+  handoff: z.infer<typeof nextActionHandoff> | null;
+  acceptance: { state: 'unknown' } | z.infer<typeof confirmedAcceptance>;
+  lastReminderAt: string | null; nextCheckAt: string | null;
+};
+// Read projection only: never rewrites stored data. Missing, legacy or invalid
+// values read as null; acceptance is unknown unless confirmed with its own evidence.
+export function nextActionTiming(value: unknown): NextActionTiming {
+  const action = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  const accepted = valid(confirmedAcceptance, action.acceptance);
+  return {
+    action: typeof action.label === 'string' && action.label.trim() ? action.label : null,
+    responsible: valid(linkLabel, action.responsible),
+    handoff: valid(nextActionHandoff, action.handoff),
+    acceptance: accepted && !onlyHandoffEvidence(accepted, action.handoff) ? accepted : { state: 'unknown' },
+    lastReminderAt: valid(timestamp, action.lastReminderAt),
+    nextCheckAt: valid(timestamp, action.nextCheckAt),
+  };
+}
 // Other record fields remain extensible; known fields are validated on writes.
 export const recordPatch = z.object({ links: linkGroups.optional(), category: category.nullable().optional(), dueDate: z.string().refine(value => parseDueDate(value) !== null, 'Expected a real calendar date in YYYY-MM-DD format').nullable().optional(), requestedFrom: requestedFrom.optional(), waitingOnYou: z.never().optional(), relationships: z.never().optional() }).catchall(z.unknown());
 const relationship = z.object({ type: z.enum(['relates_to', 'blocks']), fromTaskId: id, toTaskId: id }).strict();

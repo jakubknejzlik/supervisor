@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { canonical } from '@supervisor/core/canonical';
 import { DurableObject } from 'cloudflare:workers';
 import { matchesCategory } from '@supervisor/core/category';
-import { schemas, isWrite, StoreError, taskSummary, type Tool, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
+import { schemas, isWrite, StoreError, taskSummary, nextAction, type Tool, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
 
 type Row = { id: string; data: string; rev: number; checkedAt: string | null; updatedAt: string };
 type Audit = { seq: number; at: string; actor: string; clientId: string | null; source: string | null; tool: string; recordId: string; fromRev: number; toRev: number; changedFields: string; note: string | null };
@@ -742,6 +742,8 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       const patch = (args as { patch: object }).patch;
       if (this.env.ATTACHMENTS_ENABLED === 'true' && Object.hasOwn(patch, 'attachmentCount')) throw new StoreError('invalid_arguments');
       if (Object.hasOwn(patch, 'checkedAt') || Object.hasOwn(patch, 'lastCheck')) throw new StoreError('checkedAt_requires_check_tool');
+      // Kept out of the pinned MCP input schema; rejected before any mutation or audit.
+      if (Object.hasOwn(patch, 'nextAction')) nextAction.parse((patch as { nextAction: unknown }).nextAction);
     }
     // Synchronous SQLite transaction: revision test, record and audit commit together.
     const result = this.ctx.storage.transactionSync(() => {

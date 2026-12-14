@@ -107,6 +107,54 @@ describe('SQLite DO via real MCP SDK', () => {
     expect(tools.find(t => t.name === 'upsert_record').description).toContain('dueDate');
   });
 
+  it('round-trips nextAction handoff, acceptance and follow-up timing with revision checks and legacy clients', async () => {
+    const id = 'synthetic:next-action-timing';
+    const sent = { label: 'Handoff message', url: 'https://example.com/thread/1' };
+    const handoff = { sentAt: '2026-03-01T09:00:00Z', evidence: [sent] };
+    const base = { label: 'Review results', responsible: 'Synthetic reviewer', links: { Slack: { state: 'linked', items: [sent] } } };
+    const created = await create(id, { name: 'Task', dueDate: '2026-03-10', nextAction: base });
+    expect((await tool('check_record', { id, expectedRev: 1, result: 'Source open', source: 'manual' })).failed).toBe(false);
+    const checked = (await tool('get_record', { id })).value;
+    const steps = [
+      { ...base, handoff, nextCheckAt: '2026-03-02T09:00:00Z' },
+      { ...base, handoff, lastReminderAt: '2026-03-02T09:00:00Z', nextCheckAt: '2026-03-04T09:00:00Z' },
+      { ...base, handoff, acceptance: { state: 'confirmed', confirmedAt: '2026-03-03T10:00:00Z', evidence: [{ label: 'Reply', url: 'https://example.com/thread/2' }] }, lastReminderAt: '2026-03-02T09:00:00Z', nextCheckAt: '2026-03-05T09:00:00Z' },
+      { label: 'Merge after approval', responsible: 'Synthetic maintainer' },
+      null,
+    ];
+    let rev = 2;
+    for (const nextAction of steps) {
+      const written = await tool('upsert_record', { id, expectedRev: rev, patch: { nextAction } });
+      expect(written.failed).toBe(false);
+      rev++;
+      const read = (await tool('get_record', { id })).value;
+      expect(read).toEqual(written.value);
+      expect(read.data).toEqual({ ...checked.data, nextAction });
+      expect(read.checkedAt).toBe(checked.checkedAt);
+      expect((await tool('list_records', { prefix: id })).value).toEqual([read]);
+      expect(await tool('upsert_record', { id, expectedRev: rev - 1, patch: { nextAction } })).toEqual({ failed: true, value: { error: 'rev_conflict', currentRev: rev } });
+      expect((await tool('get_record', { id })).value).toEqual(read);
+    }
+    // Idempotent retry at the current revision changes no data fields.
+    await tool('upsert_record', { id, expectedRev: rev, patch: { nextAction: null } });
+    expect((await audit(id))[0].changedFields).toEqual(['rev', 'updatedAt']);
+    expect(await audit(id)).toHaveLength(2 + steps.length + 1);
+    rev++;
+    for (const nextAction of [
+      { ...base, handoff, acceptance: { state: 'confirmed', confirmedAt: '2026-03-03T10:00:00Z', evidence: [sent] } },
+      { ...base, handoff, acceptance: { state: 'confirmed', confirmedAt: '2026-03-03T10:00:00Z', evidence: [] } },
+      { ...base, nextCheckAt: 'tomorrow' },
+    ]) {
+      expect(await tool('upsert_record', { id, expectedRev: rev, patch: { nextAction } })).toEqual({ failed: true, value: { error: 'invalid_arguments' } });
+    }
+    expect((await tool('get_record', { id })).value.rev).toBe(rev);
+    expect(await audit(id)).toHaveLength(2 + steps.length + 1);
+    // An older client keeps writing its free-form action and preserves the due date.
+    const legacy = await tool('upsert_record', { id, expectedRev: rev, patch: { nextAction: { label: 'Legacy', isViewer: true } } });
+    expect(legacy.value.data).toMatchObject({ dueDate: '2026-03-10', nextAction: { label: 'Legacy', isViewer: true } });
+    expect(created.data.dueDate).toBe('2026-03-10');
+  });
+
   it('collects the first category match after earlier nonmatching IDs with limit 1', async () => {
     const prefix = 'synthetic:category-limit:';
     await create(prefix + '0', { category: 'Other', agent: 'Operations' });

@@ -408,11 +408,11 @@ it('protected release boundary checks tagger and notes against the exact private
 });
 
 
-it.each(['generic', 'complete'])('%s candidate-only scan passes with an unrelated unapproved file; all-refs reports path-or-mode', mode => {
+it.each(['generic', 'complete'])('%s candidate-only scan passes with an unrelated internal file; all-refs reports path-or-mode', mode => {
   const repo = fixture(`candidate-isolation-${mode}`);
   const options = mode === 'generic' ? { generic: true } : { policyFile: policy };
   git(repo, 'checkout', '-qb', 'unrelated');
-  writeFileSync(join(repo, 'unapproved.txt'), 'Unrelated content\n'); commit(repo, 'Unrelated file');
+  writeFileSync(join(repo, 'decisions.json'), '{}\n'); commit(repo, 'Unrelated file');
   git(repo, 'checkout', '-qb', 'candidate', 'main');
   writeFileSync(join(repo, 'README.md'), 'Candidate content\n'); commit(repo, 'Candidate change');
   for (const allRefs of [false, true]) {
@@ -434,16 +434,41 @@ it.each(['generic', 'complete'])('%s candidate-only scan passes with an unrelate
   expect(() => scanBoundary(repo, { ...options, allRefs: true, scratch })).toThrow('Gitleaks git failed');
 });
 
-it.each(['generic', 'complete'])('%s candidate-only scan rejects an unapproved file removed from its own history', mode => {
+it.each(['generic', 'complete'])('%s candidate-only scan rejects an internal file removed from its own history', mode => {
   const repo = fixture(`candidate-history-${mode}`);
   const options = mode === 'generic' ? { generic: true } : { policyFile: policy };
   git(repo, 'checkout', '-qb', 'candidate');
-  writeFileSync(join(repo, 'unapproved.txt'), 'Historical content\n'); commit(repo, 'Historical file');
-  rmSync(join(repo, 'unapproved.txt')); commit(repo, 'Remove historical file');
+  mkdirSync(join(repo, 'reports'));
+  writeFileSync(join(repo, 'reports/history.md'), 'Historical content\n'); commit(repo, 'Historical file');
+  rmSync(join(repo, 'reports'), { recursive: true }); commit(repo, 'Remove historical file');
   const reportFile = join(scratch, `candidate-history-${mode}.json`);
   expect(() => scanBoundary(repo, { ...options, scratch, reportFile })).toThrow('Boundary failed');
   expect(JSON.parse(readFileSync(reportFile, 'utf8')).findings.map(item => item.category)).toEqual(['path-or-mode']);
 });
+
+it.each(['generic', 'complete'])('%s scan accepts unlisted non-internal files in history and HEAD without exporting them', mode => {
+  const repo = fixture(`candidate-unlisted-${mode}`);
+  const options = mode === 'generic' ? { generic: true } : { policyFile: policy };
+  mkdirSync(join(repo, 'packages/core/test'), { recursive: true });
+  writeFileSync(join(repo, 'packages/core/test/removed.test.mjs'), 'Removed synthetic test\n'); commit(repo, 'Add test');
+  rmSync(join(repo, 'packages/core/test/removed.test.mjs')); commit(repo, 'Remove test');
+  writeFileSync(join(repo, 'unlisted.txt'), 'Unlisted synthetic content\n'); commit(repo, 'Unlisted file');
+  expect(boundary.files.map(file => file.to)).not.toContain('unlisted.txt');
+  expect(scanBoundary(repo, { ...options, allRefs: true, scratch })).toMatchObject({ commits: 4, findings: [] });
+});
+
+it.each(['live/runtime.ts', 'dashboard/data.json', 'projects/a/notes.md', 'reports/r.md', 'docs/self-hosted/runbook.md',
+  'AGENTS.md', 'nested/AGENTS.md', 'project-register.json', 'decisions.json', 'deploy.config.json', '.env', 'apps/worker/.env.local'])(
+  'generic scan rejects internal path %s in history', path => {
+    const repo = fixture(`internal-${path.replace(/[^a-z0-9]/gi, '-')}`);
+    mkdirSync(join(repo, path, '..'), { recursive: true });
+    writeFileSync(join(repo, path), 'Synthetic internal content\n'); commit(repo, 'Internal file');
+    rmSync(join(repo, path)); commit(repo, 'Remove internal file');
+    const reportFile = join(scratch, `internal-${path.replace(/[^a-z0-9]/gi, '-')}.json`);
+    expect(() => scanBoundary(repo, { generic: true, scratch, reportFile })).toThrow('Boundary failed');
+    expect(JSON.parse(readFileSync(reportFile, 'utf8')).findings.map(item => item.category)).toEqual(['path-or-mode']);
+  },
+);
 
 it('keeps candidate CI and its template identical without fetching other branch or tag refs', () => {
   const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
