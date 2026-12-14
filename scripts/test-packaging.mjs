@@ -58,6 +58,14 @@ try {
     assert.ok((await command(installed, [name, '--help'], { env })).includes(`Usage: supervisor ${name}`));
   }
   console.log('installed CLI: PASS (byte-exact legacy top-level usage/rc; setup/login/upload/logout help)');
+  // Copy the installed package's skills into a clean agent profile and discover them there.
+  const profile = join(scratch, 'profile', 'skills');
+  await cp(join(prefix, 'node_modules/supervisor/skills'), profile, { recursive: true });
+  const skills = (await readdir(profile)).sort();
+  assert.deepEqual(skills, ['supervisor', 'supervisor-sidechat-workflow']);
+  for (const name of skills) assert.match(await readFile(join(profile, name, 'SKILL.md'), 'utf8'), new RegExp(`^---\\nname: ${name}\\ndescription: \\S`));
+  assert.ok((await readFile(join(profile, 'supervisor/SKILL.md'), 'utf8')).includes('](../supervisor-sidechat-workflow/SKILL.md)'));
+  console.log(`installed skills: PASS (clean profile discovers ${skills.join(', ')})`);
   const tgz = await readFile(join(scratch, `supervisor-${version}.tgz`));
   server = createServer((req, res) => {
     if (req.url !== '/x.tgz') { res.writeHead(404).end(); return; }

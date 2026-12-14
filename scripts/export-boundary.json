@@ -530,6 +530,14 @@
       "to": "skills/supervisor/SKILL.md"
     },
     {
+      "from": "skills/supervisor-sidechat-workflow/SKILL.md",
+      "to": "skills/supervisor-sidechat-workflow/SKILL.md"
+    },
+    {
+      "from": "scripts/test/skills.test.mjs",
+      "to": "scripts/test/skills.test.mjs"
+    },
+    {
       "from": "apps/worker/test/store.test.mjs",
       "to": "apps/worker/test/store.test.mjs"
     },

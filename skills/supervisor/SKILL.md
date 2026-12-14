@@ -1,6 +1,6 @@
 ---
 name: supervisor
-description: Read and maintain tasks through the Supervisor MCP, and introduce stable releases according to the connected instance's deployed version.
+description: Read and maintain tasks through the Supervisor MCP, handle a selected dashboard record in a side chat with the bundled supervisor-sidechat-workflow skill, and introduce stable releases according to the connected instance's deployed version.
 ---
 
 # Supervisor
@@ -29,6 +29,14 @@ the record back and report its actual state. Do not infer who is waiting from
 free text: `requestedFrom` uses verified principals, and `waitingOnYou` is a
 viewer projection from the authenticated dashboard API, not a writable field or
 a field guaranteed by MCP record reads.
+
+## Side chats for a selected record
+
+When the user selects a dashboard record (a `?record=` link) to handle it in a
+focused side chat, load and follow the
+[`supervisor-sidechat-workflow` skill](../supervisor-sidechat-workflow/SKILL.md),
+which ships next to this skill. It is the single source for resolving the record,
+relaying decisions, revision-checked updates and the side-chat title.
 
 ## What's New workflow
 

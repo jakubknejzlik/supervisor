@@ -169,6 +169,8 @@
     "setup/prompt.mjs",
     "setup/runner.mjs",
     "skills/supervisor/SKILL.md",
+    "skills/supervisor-sidechat-workflow/SKILL.md",
+    "scripts/test/skills.test.mjs",
     "sst.config.ts",
     "tsconfig.dashboard.json",
     "tsconfig.infra.json",
