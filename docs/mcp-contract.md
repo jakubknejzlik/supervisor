@@ -328,7 +328,7 @@ the missing policy.
 | `reminders` | Up to 50 confirmed sends `{kind, sentAt, evidence}`. `kind` is `reminder`, `replan` or `checkpoint`; `evidence` needs 1–50 items |
 | `attempt` | `{kind, startedAt, outcome, recovery}`: a send that is `pending` (unconfirmed) or `failed`, with a recovery step of 1–1000 characters |
 | `blocker` | `{reportedAt, reason, evidence, nextStep?, decision?}` reported by the responsible party; `evidence` needs 1–50 items |
-| `escalated` | `{key, at, why, decision}`: the escalation raised for the action, with `why` one of `reminder_limit`, `time_limit` or `blocker` |
+| `escalated` | `{key, at, why, decision, requested, waitingOn, priorWaitingOn}`: the escalation raised for the action, with `why` one of `reminder_limit`, `time_limit` or `blocker`. `requested` is the principal it added to `requestedFrom` (`null` if already there), `waitingOn` the text it wrote and `priorWaitingOn` the text before it (or `null`) |
 
 Every duration comes from the policy; there is no default per party or channel.
 These values are separate from the task `dueDate`. The server stores them and
@@ -338,6 +338,12 @@ decision that agents follow, and `escalationKey` is the correlation key: the
 `commitment` (or record ID), `label`, `responsible` and `planExpiresAt`. A
 replaced action or renewed plan therefore has a new key, and earlier escalations
 never match it.
+`commitmentGroups` groups records by `commitment`; its anchor is the binary-first
+open record of all records passed in, so passes that also read unselected
+records of the commitment agree on it. `escalationRequest` returns the
+`requestedFrom`, `waitingOn` and `escalated` fields for an escalation, keeping
+other requests, and `retireEscalation` removes only those again once the action
+is completed or replaced.
 
 ## Records needing supervisory action
 

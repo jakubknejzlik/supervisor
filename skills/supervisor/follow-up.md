@@ -124,7 +124,9 @@ Re-read every record of the commitment, then apply the first matching row:
 | A due record, contact authorized | [Claim, then send](#claim-before-sending) one follow-up. |
 
 When the anchor's `nextAction.escalation.policy` is set, decide with the
-[escalation workflow](escalation.md) instead of this table.
+[escalation workflow](escalation.md) instead of this table, and group its
+records as described under
+[Commitment and anchor](escalation.md#commitment-and-anchor).
 
 A record is due when `nextCheckAt` is at or before `asOf`, or when it has no
 `nextCheckAt` and either an unacknowledged handoff or a missed `dueDate`.

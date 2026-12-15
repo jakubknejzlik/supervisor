@@ -5,7 +5,8 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { schemas } from '@supervisor/core/schema';
 import { validateNextAction } from '@supervisor/core/next-action';
-import { escalationKey, escalationOf, escalationStep, responseCheckAt } from '@supervisor/core/escalation';
+import { commitmentGroups, commitmentOf, escalationKey, escalationOf, escalationRequest, escalationStep, responseCheckAt, retireEscalation } from '@supervisor/core/escalation';
+import { waitingOnYou } from '@supervisor/core/identity';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } }));
 vi.stubGlobal('WebSocketRequestResponsePair', class {});
@@ -85,8 +86,9 @@ afterEach(() => {
 });
 const at = value => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(ms(value)); return ms(value); };
 
-function store() {
-  const db = new DatabaseSync(':memory:'); databases.push(db);
+/** The real store over SQLite; with a file path, a later `store(path)` is a process restart over the persisted records. */
+function store(path = ':memory:') {
+  const db = new DatabaseSync(path); databases.push(db);
   const exec = (query, ...bindings) => {
     if (!/^\s*(SELECT|PRAGMA)\b/i.test(query)) { bindings.length ? db.prepare(query).run(...bindings) : db.exec(query); return { rowsWritten: 1 }; }
     const rows = db.prepare(query).all(...bindings);
@@ -97,7 +99,9 @@ function store() {
   // Writes run in a storage transaction; alarms are not part of this fixture.
   storage.transactionSync = fn => fn();
   const identity = { issuer: 'https://access.example.com', sub: 'sample-supervisor', email: 'agent@example.com', clientId: null, capabilities: ['supervisor:read', 'supervisor:write'] };
-  return async (tool, args) => JSON.parse(await instance.call(tool, args, identity));
+  const call = async (tool, args) => JSON.parse(await instance.call(tool, args, identity));
+  call.close = () => { databases.splice(databases.indexOf(db), 1); db.close(); };
+  return call;
 }
 
 /**
@@ -120,11 +124,14 @@ function mockSender(sources, base, outcomes = []) {
     },
   };
 }
-function environment({ base = 'https://example.com/hooks/dns', outcomes, authorized = ['Sample agent', 'Sample reviewer', 'Sample builder'], unavailable = [], noContact = {} } = {}) {
+function environment({ base = 'https://example.com/hooks/dns', outcomes, authorized = ['Sample agent', 'Sample reviewer', 'Sample builder'], unavailable = [], noContact = {}, persisted = false } = {}) {
   const sources = new Map();
-  const call = store();
+  const path = persisted ? join(mkdtempSync(join(scratch, 'store-')), 'records.sqlite') : ':memory:';
+  const call = store(path);
   return {
     call, sources,
+    /** A new process: nothing survives except the persisted records and the external sources. */
+    restart() { this.call.close(); this.call = store(path); },
     sender: mockSender(sources, base, outcomes),
     // Approving, reassigning or applying a plan is never part of a check.
     executor: { apply: vi.fn(), approve: vi.fn(), reassign: vi.fn() },
@@ -133,7 +140,7 @@ function environment({ base = 'https://example.com/hooks/dns', outcomes, authori
   };
 }
 
-const sourceId = record => escalationOf(record.data)?.commitment ?? record.id;
+const sourceId = record => commitmentOf(record.id, record.data);
 /** Reread the authoritative source: the latest message of each kind. */
 function evidenceFor(env, record) {
   const source = env.sources.get(sourceId(record));
@@ -143,7 +150,6 @@ function evidenceFor(env, record) {
   for (const kind of ['completed', 'acknowledgement', 'blocker', 'progress', 'delivered']) if (latest(kind)) evidence[kind] = latest(kind);
   return evidence;
 }
-const binary = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const without = (object, key) => { const { [key]: _, ...rest } = object; return rest; };
 
 /** One check of the documented escalation workflow. */
@@ -167,14 +173,24 @@ async function check(env, { asOf, gate = async () => {} }) {
     cursor = page.nextCursor;
   }
   report.selected = items.map(item => item.id);
-  // Group by commitment; the binary-first open record is the anchor.
-  const groups = new Map();
+  // Read every record of the selected commitments, not only the due page: linked
+  // records and records with the same explicit commitment, even without an edge.
+  const records = new Map();
+  for (const id of report.selected) records.set(id, await get(id));
   for (const id of report.selected) {
-    const record = await get(id);
-    if (record.data.state === 'paused') { report.held.push({ id, reason: 'paused' }); continue; }
-    groups.set(sourceId(record), [...(groups.get(sourceId(record)) ?? []), id].sort(binary));
+    for (const { otherTask } of (await call('list_task_relationships', { taskId: id })).value) if (!records.has(otherTask.id)) records.set(otherTask.id, await get(otherTask.id));
   }
-  for (const [, [anchorId, ...others]] of groups) {
+  const explicit = new Set([...records.values()].map(record => escalationOf(record.data)?.commitment).filter(Boolean));
+  if (explicit.size) {
+    const all = (await call('list_records', { limit: 500 })).value;
+    expect(all.length).toBeLessThan(500);
+    for (const record of all) if (explicit.has(escalationOf(record.data)?.commitment) && !records.has(record.id)) records.set(record.id, record);
+  }
+  for (const id of report.selected) if (records.get(id).data.state === 'paused') report.held.push({ id, reason: 'paused' });
+  // The binary-first open record of the whole commitment is the anchor, due or not.
+  const selected = new Set(report.selected);
+  for (const [, [anchorId, ...others]] of commitmentGroups([...records.values()])) {
+    if (![anchorId, ...others].some(id => selected.has(id))) continue;
     for (const id of others) report.covered.push({ id, anchor: anchorId });
     for (let attempt = 0; attempt < 6; attempt++) {
       const record = await get(anchorId);
@@ -195,7 +211,10 @@ async function check(env, { asOf, gate = async () => {} }) {
         report.blocked.push({ id: record.id, reason: step.reason });
         done = await write(record, { status: why, ...nextAction({ top: { nextCheckAt: step.nextCheckAt }, escalation: state.attempt ? { attempt: state.attempt } : {} }) });
       } else if (step.type === 'reconcile') {
-        done = await write(record, { state: 'done', status: `Already done: ${step.evidence.url} (${step.evidence.at}); no follow-up needed.`, links: { ...data.links, evidence: [...(data.links?.evidence ?? []), { label: 'Change evidence', url: step.evidence.url }] }, nextAction: null });
+        // Retire the escalation's own request; other outstanding requests keep the record open.
+        const { requestedFrom, waitingOn, outstanding } = retireEscalation(data);
+        const status = `Already done: ${step.evidence.url} (${step.evidence.at}); no follow-up needed.${outstanding ? ` Still waiting on: ${waitingOn}.` : ''}`;
+        done = await write(record, { ...(outstanding ? {} : { state: 'done' }), status, waitingOn, ...(Array.isArray(data.requestedFrom) ? { requestedFrom } : {}), links: { ...data.links, evidence: [...(data.links?.evidence ?? []), { label: 'Change evidence', url: step.evidence.url }] }, nextAction: null });
         if (done) report.reconciled.push(record.id);
       } else if (step.type === 'record_acknowledgement') {
         const ok = await write(record, { status: `${responsible} acknowledged at ${step.acknowledgement.at}.`, ...nextAction({ top: { acceptance: { confirmedAt: step.acknowledgement.at, evidence: [{ label: 'Acknowledgement', url: step.acknowledgement.url }] }, nextCheckAt: state.checkpoint?.dueAt ?? null } }) });
@@ -242,16 +261,15 @@ async function check(env, { asOf, gate = async () => {} }) {
           : { top: { lastReminderAt: receipt.at, nextCheckAt: next }, escalation: { reminders } }) });
         if (ok) report.sent.push({ id: record.id, kind, url: receipt.url, at: receipt.at });
       } else if (step.type === 'escalate') {
-        const requested = [...(Array.isArray(data.requestedFrom) ? data.requestedFrom : [])];
-        if (!requested.some(item => item.email === step.owner.principal.email)) requested.push(step.owner.principal);
+        const request = escalationRequest(data, step.owner, `decide how to proceed with "${action.label}"`);
         const tried = step.tried.map(item => `${item.kind} ${item.sentAt} ${item.url}`).join('; ');
         const patch = {
           status: `Escalated to ${step.owner.label} (${step.why}): ${step.responsible} owns the work. Tried: ${tried}.${step.blocker ? ` Blocker: ${step.blocker.reason}.` : ''}`,
-          waitingOn: `${step.owner.label}: decide how to proceed with "${action.label}"`,
-          requestedFrom: requested,
+          waitingOn: request.waitingOn,
+          requestedFrom: request.requestedFrom,
           ...nextAction({ top: { nextCheckAt: null }, escalation: {
             ...(step.blocker ? { blocker: { reportedAt: step.blocker.at, reason: step.blocker.reason, evidence: [{ label: 'Blocker', url: step.blocker.url }], decision: step.blocker.decision } } : {}),
-            escalated: { key: step.key, at: iso(asOf), why: step.why, decision: step.decision },
+            escalated: { key: step.key, at: iso(asOf), why: step.why, decision: step.decision, ...request.escalated },
           } }),
         };
         if (!(await write(record, patch))) { done = false; continue; }
@@ -558,4 +576,111 @@ it('linked records of one commitment raise a single escalation; missing policy, 
   expect(env.sender.calls.map(item => item.to)).toEqual(['Sample reviewer']);
   expect((await recordOf(env, 'sample:legacy')).rev).toBe(1);
   expect((await recordOf(env, 'sample:paused')).rev).toBe(1);
+});
+
+// ---------------------------------------------------------------------------
+// Regression: repeated checks, linked records and stale alerts.
+
+/** A plan handed off at 10:00 that expires at 11:00, with a 60-minute response window. */
+const expiring = (commitment, policy = AGENT) => ({ name: 'Sample plan', owner: 'Sample operator', state: 'waiting', nextAction: { label: 'Apply the sample plan', responsible: 'Sample agent', handoff: { sentAt: '2026-03-10T10:00:00Z', evidence: [{ label: 'Handoff', url: `https://example.com/hooks/${commitment}/0` }] }, nextCheckAt: '2026-03-10T11:00:00Z', escalation: { policy, commitment, planExpiresAt: '2026-03-10T11:00:00Z' } } });
+const viewer = email => ({ issuer: 'https://access.example.com', sub: email, email, clientId: null, capabilities: ['supervisor:read'] });
+
+it.each([['insertion order', false], ['reverse insertion order', true]])('six records linked to one expired commitment get one fresh-plan request; a later pass with only siblings due sends nothing, also after a restart (%s)', async (_, reverse) => {
+  const env = environment({ base: 'https://example.com/hooks/plan', persisted: true });
+  env.source('sample-plan');
+  const ids = [1, 2, 3, 4, 5, 6].map(n => `sample:plan-${n}`), [anchor, ...siblings] = ids;
+  for (const id of reverse ? [...ids].reverse() : ids) await seed(env, id, expiring('sample-plan'));
+  for (const id of siblings) expect((await env.call('add_task_relationship', { type: 'relates_to', fromTaskId: anchor, toTaskId: id })).error).toBeUndefined();
+
+  const gate = barrier(2), asOf = at('2026-03-10T11:00:00Z');
+  const passes = await Promise.all([check(env, { asOf, gate }), check(env, { asOf, gate })]);
+  expect(passes.map(report => report.selected)).toEqual([ids, ids]);
+  expect(env.sender.calls).toEqual([expect.objectContaining({ kind: 'replan', channel: 'Webhook', to: 'Sample agent', records: ids, at: '2026-03-10T11:00:00Z' })]);
+  expect(env.sender.calls[0].text).toMatch(/Do not apply it\. .*fresh plan/);
+  expect(passes.flatMap(report => report.sent)).toEqual([{ id: anchor, kind: 'replan', url: 'https://example.com/hooks/plan/1', at: '2026-03-10T11:00:00Z' }]);
+  expect(passes.flatMap(report => report.escalations)).toEqual([]);
+  expect((await recordOf(env, anchor)).data.nextAction.nextCheckAt).toBe('2026-03-10T12:00:00Z');
+
+  // 11:05: the anchor is outside the due set; its siblings are still due. No sibling is promoted.
+  const later = await check(env, { asOf: at('2026-03-10T11:05:00Z') });
+  expect(later.selected).toEqual(siblings);
+  expect(later).toMatchObject({ sent: [], escalations: [], writes: [], covered: siblings.map(id => ({ id, anchor })) });
+  // The same check after a process restart, from the persisted records only.
+  env.restart();
+  const restarted = await check(env, { asOf: at('2026-03-10T11:05:00Z') });
+  expect(restarted).toMatchObject({ selected: siblings, sent: [], escalations: [], writes: [] });
+  expect(env.sender.calls).toHaveLength(1);
+  for (const id of siblings) expect((await recordOf(env, id)).rev).toBe(1);
+  for (const id of ids) await untouched(env, id, 'Sample agent');
+});
+
+it('records with the same explicit commitment but no relationship edge act once across restarts; a distinct commitment of the same party proceeds on its own', async () => {
+  const env = environment({ base: 'https://example.com/hooks/plan', persisted: true });
+  for (const commitment of ['sample-pair', 'sample-other']) env.source(commitment);
+  const policy = { ...AGENT, reminderLimit: 1 };
+  // Same commitment, action, responsible party, plan and handoff evidence; no edge between them.
+  await seed(env, 'sample:pair-b', expiring('sample-pair', policy));
+  await seed(env, 'sample:pair-a', expiring('sample-pair', policy));
+  await seed(env, 'sample:other', expiring('sample-other', policy));
+  expect((await env.call('list_task_relationships', { taskId: 'sample:pair-a' })).value).toEqual([]);
+
+  const first = await check(env, { asOf: at('2026-03-10T11:00:00Z') });
+  expect(first.sent.map(item => [item.id, item.kind])).toEqual([['sample:other', 'replan'], ['sample:pair-a', 'replan']]);
+  expect(env.sender.calls.map(item => item.records)).toEqual([['sample:other'], ['sample:pair-a', 'sample:pair-b']]);
+
+  env.restart();
+  const later = await check(env, { asOf: at('2026-03-10T11:05:00Z') });
+  expect(later).toMatchObject({ selected: ['sample:pair-b'], sent: [], escalations: [], writes: [], covered: [{ id: 'sample:pair-b', anchor: 'sample:pair-a' }] });
+
+  // At the limit, overlapping checks after another restart raise one escalation per commitment.
+  env.restart();
+  const gate = barrier(2), asOf = at('2026-03-10T12:00:00Z');
+  const reports = await Promise.all([check(env, { asOf, gate }), check(env, { asOf, gate })]);
+  expect(reports.flatMap(report => report.escalations).map(item => [item.id, item.why, item.records])).toEqual([['sample:other', 'reminder_limit', ['sample:other']], ['sample:pair-a', 'reminder_limit', ['sample:pair-a', 'sample:pair-b']]]);
+  env.restart();
+  expect(await check(env, { asOf: at('2026-03-10T12:05:00Z') })).toMatchObject({ sent: [], escalations: [], writes: [] });
+  expect(env.sender.calls).toHaveLength(2);
+  expect((await recordOf(env, 'sample:pair-b')).rev).toBe(1);
+  for (const id of ['sample:pair-a', 'sample:pair-b', 'sample:other']) await untouched(env, id, 'Sample agent');
+});
+
+const REVIEWER = { email: 'reviewer@example.com' };
+it.each([
+  ['no other request', {}, null],
+  ['another principal’s request', { requestedFrom: [REVIEWER], waitingOn: 'Sample reviewer: confirm the sample budget' }, 'reviewer@example.com'],
+  ['the same principal’s different question', { requestedFrom: [OWNER.principal], waitingOn: 'Sample owner: approve the sample maintenance window' }, 'owner@example.com'],
+])('completion after an escalation retires only the escalation’s request (%s)', async (_, outstanding, recipient) => {
+  const env = environment();
+  const first = example(0), id = first.id;
+  const source = env.source(id);
+  await seed(env, id, { ...first.patch, ...outstanding });
+  for (const time of ['09:00', '10:00', '11:00']) await check(env, { asOf: at(`2026-03-10T${time}:00Z`) });
+  expect((await check(env, { asOf: at('2026-03-10T12:00:00Z') })).escalations).toHaveLength(1);
+  let back = await recordOf(env, id);
+  const question = 'Sample owner: decide how to proceed with "Apply the sample DNS change"';
+  expect(back.data.requestedFrom).toEqual(outstanding.requestedFrom?.some(item => item.email === OWNER.principal.email) ? [OWNER.principal] : [...(outstanding.requestedFrom ?? []), OWNER.principal]);
+  expect(back.data.waitingOn).toBe(outstanding.waitingOn ? `${outstanding.waitingOn}; ${question}` : question);
+  const escalatedRev = back.rev;
+
+  // Verified completion evidence; the next check reconciles the stored record.
+  source.messages.push({ kind: 'completed', at: '2026-03-10T12:30:00Z', url: 'https://example.com/state/dns/applied' });
+  expect(await check(env, { asOf: at('2026-03-10T13:00:00Z') })).toMatchObject({ sent: [], escalations: [], reconciled: [id] });
+  back = await recordOf(env, id);
+  expect(back.data.nextAction).toBeNull();
+  expect(back.data.requestedFrom).toEqual(outstanding.requestedFrom ?? []);
+  expect(back.data.waitingOn).toBe(outstanding.waitingOn ?? null);
+  expect(back.data.links.evidence).toContainEqual({ label: 'Change evidence', url: 'https://example.com/state/dns/applied' });
+  // The original question stays open and visible to its recipient; the owner no longer waits on the escalation.
+  expect(back.data.state).toBe(recipient ? 'waiting' : 'done');
+  if (recipient) expect(waitingOnYou(back.data, viewer(recipient))).toBe(true);
+  if (recipient !== OWNER.principal.email) expect(waitingOnYou(back.data, viewer(OWNER.principal.email))).toBe(false);
+  // History is kept: every earlier revision is still in the audit trail.
+  const audit = (await env.call('get_audit', { recordId: id })).value;
+  expect(audit.map(entry => entry.toRev).sort((a, b) => a - b)).toEqual(Array.from({ length: back.rev }, (_, i) => i + 1));
+  expect(back.rev).toBe(escalatedRev + 1);
+
+  // No stale alert for the completed action.
+  expect(await check(env, { asOf: at('2026-03-11T13:00:00Z') })).toMatchObject({ sent: [], escalations: [], writes: [] });
+  expect(env.sender.calls.map(item => item.kind)).toEqual(['handoff', 'reminder', 'replan']);
+  await untouched(env, id, 'Sample agent');
 });

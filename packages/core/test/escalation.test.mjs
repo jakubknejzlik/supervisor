@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { escalationState, nextActionFollowUp, validateNextAction } from '@supervisor/core/next-action';
-import { escalationKey, escalationStep } from '@supervisor/core/escalation';
+import { commitmentGroups, escalationKey, escalationRequest, escalationStep, retireEscalation } from '@supervisor/core/escalation';
 
 const MIN = 60 * 1000;
 const T0 = '2026-03-10T09:00:00Z';
@@ -23,7 +23,7 @@ it('validates the per-action policy strictly and keeps older nextAction shapes v
     reminders: [{ kind: 'reminder', sentAt: T0, evidence: link('Reminder', 2) }],
     attempt: { kind: 'reminder', startedAt: T0, outcome: 'failed', recovery: 'Resend once Email accepts messages.' },
     blocker: { reportedAt: T0, reason: 'Waiting for access', evidence: link('Blocker', 3), nextStep: 'Request access', decision: 'Grant access or drop the task' },
-    escalated: { key: 'k', at: T0, why: 'blocker', decision: 'Grant access or drop the task' },
+    escalated: { key: 'k', at: T0, why: 'blocker', decision: 'Grant access or drop the task', requested: owner.principal, waitingOn: 'Sample owner: decide', priorWaitingOn: null },
   };
   expect(escalationState.parse(full)).toEqual(full);
   for (const value of [{ label: 'x', escalation: full }, { label: 'x', escalation: null }, { label: 'x', escalation: {} }, { label: 'x' }]) expect(() => validateNextAction(value)).not.toThrow();
@@ -38,6 +38,7 @@ it('validates the per-action policy strictly and keeps older nextAction shapes v
     { reminders: [{ kind: 'reminder', sentAt: T0 }] },
     { blocker: { reportedAt: T0, reason: 'x', evidence: [] } },
     { escalated: { key: 'k', at: T0, why: 'reassigned', decision: 'x' } },
+    { escalated: { key: 'k', at: T0, why: 'blocker', decision: 'x' } }, // must say what it requested
     { checkpoint: { kind: 'progress', dueAt: '2026-03-10' } },
     { approved: true },
   ];
@@ -100,7 +101,7 @@ it('escalates on the reminder limit, the time limit or whichever comes first', (
   expect(step({ ...record({ policy: human }), dueDate: '2026-03-01' }, 20)).toMatchObject({ type: 'wait', reason: 'response_window' });
   // Already escalated for this key: nothing more.
   const data = record({ policy: human, reminders: sent(2) });
-  const escalated = { ...data, nextAction: { ...data.nextAction, escalation: { ...data.nextAction.escalation, escalated: { key: escalationKey('sample:task', data), at: iso(4320), why: 'reminder_limit', decision: 'x' } } } };
+  const escalated = { ...data, nextAction: { ...data.nextAction, escalation: { ...data.nextAction.escalation, escalated: { key: escalationKey('sample:task', data), at: iso(4320), why: 'reminder_limit', decision: 'x', requested: null, waitingOn: 'Sample owner: decide', priorWaitingOn: null } } } };
   expect(step(escalated, 9000)).toEqual({ type: 'wait', until: null, reason: 'escalated' });
 });
 
@@ -140,4 +141,51 @@ it('never counts failed or unconfirmed sends and states blockers instead of send
   expect(step(record({ policy: human }), 1440, open, { authorized: true, available: false })).toEqual({ type: 'review', reason: 'channel_unavailable', nextCheckAt: iso(1500) });
   // An expired plan is never applied: the follow-up asks for a fresh plan.
   expect(step(record({ policy: human, planExpiresAt: iso(100) }), 1440)).toMatchObject({ type: 'send', kind: 'replan' });
+});
+
+it('picks the same anchor from all records of a commitment, whichever of them are due or inserted first', () => {
+  const linked = id => ({ id, data: record({ policy: agent, commitment: 'sample-plan' }) });
+  const ids = ['sample:plan-6', 'sample:plan-2', 'sample:plan-1', 'sample:plan-5', 'sample:plan-4', 'sample:plan-3'];
+  const forward = commitmentGroups(ids.map(linked));
+  expect(commitmentGroups([...ids].reverse().map(linked))).toEqual(forward);
+  expect(forward).toEqual(new Map([['sample-plan', ['sample:plan-1', 'sample:plan-2', 'sample:plan-3', 'sample:plan-4', 'sample:plan-5', 'sample:plan-6']]]));
+  // Records found twice (selected and linked) count once; done and paused records never anchor.
+  const done = { id: 'sample:plan-0', data: { ...record({ policy: agent, commitment: 'sample-plan' }), state: 'done' } };
+  const paused = { id: 'sample:plan-00', data: { ...record({ policy: agent, commitment: 'sample-plan' }), state: 'paused' } };
+  expect(commitmentGroups([done, paused, ...ids.map(linked), linked('sample:plan-1')]).get('sample-plan')[0]).toBe('sample:plan-1');
+  // A distinct commitment of the same responsible party is its own group; without a commitment the record is.
+  const other = { id: 'sample:other', data: record({ policy: agent, commitment: 'sample-other' }) };
+  const alone = { id: 'sample:alone', data: record({ policy: agent }) };
+  expect([...commitmentGroups([linked('sample:plan-2'), other, alone]).entries()]).toEqual([['sample-plan', ['sample:plan-2']], ['sample-other', ['sample:other']], ['sample:alone', ['sample:alone']]]);
+  // Binary (UTF-8) order, as in the store.
+  expect(commitmentGroups([linked('sample:\u{1F600}'), linked('sample:\uFF61')]).get('sample-plan')).toEqual(['sample:\uFF61', 'sample:\u{1F600}']);
+});
+
+it('retires only the request its escalation added, keeping other outstanding requests', () => {
+  const reviewer = { email: 'reviewer@example.com' };
+  const escalate = data => {
+    const request = escalationRequest(data, owner, 'decide how to proceed');
+    const next = { ...data, requestedFrom: request.requestedFrom, waitingOn: request.waitingOn };
+    next.nextAction = { ...data.nextAction, escalation: { ...data.nextAction.escalation, escalated: { key: 'k', at: T0, why: 'reminder_limit', decision: 'x', ...request.escalated } } };
+    expect(() => validateNextAction(next.nextAction)).not.toThrow();
+    return next;
+  };
+  // Nothing else outstanding: the escalation's request is the only one, and it goes.
+  const plain = escalate(record({ policy: human }));
+  expect(plain).toMatchObject({ requestedFrom: [owner.principal], waitingOn: 'Sample owner: decide how to proceed' });
+  expect(retireEscalation(plain)).toEqual({ requestedFrom: [], waitingOn: null, outstanding: false });
+  // Another principal's question stays.
+  const other = escalate({ ...record({ policy: human }), requestedFrom: [reviewer], waitingOn: 'Sample reviewer: confirm the budget' });
+  expect(other).toMatchObject({ requestedFrom: [reviewer, owner.principal], waitingOn: 'Sample reviewer: confirm the budget; Sample owner: decide how to proceed' });
+  expect(retireEscalation(other)).toEqual({ requestedFrom: [reviewer], waitingOn: 'Sample reviewer: confirm the budget', outstanding: true });
+  // The same principal with a different question: still asked afterwards.
+  const same = escalate({ ...record({ policy: human }), requestedFrom: [{ email: 'OWNER@example.com' }], waitingOn: 'Sample owner: approve the window' });
+  expect(same.nextAction.escalation.escalated.requested).toBeNull();
+  expect(retireEscalation(same)).toEqual({ requestedFrom: [owner.principal], waitingOn: 'Sample owner: approve the window', outstanding: true });
+  // A waitingOn rewritten after the escalation is left alone; a subject principal is not an email principal.
+  expect(retireEscalation({ ...plain, waitingOn: 'Sample owner: a newer question' }).waitingOn).toBe('Sample owner: a newer question');
+  const subject = { issuer: 'https://access.example.com', sub: 'owner', email: 'owner@example.com' };
+  expect(retireEscalation({ ...plain, requestedFrom: [subject, owner.principal] }).requestedFrom).toEqual([subject]);
+  // Without an escalation nothing is retired.
+  expect(retireEscalation({ ...record({ policy: human }), requestedFrom: [reviewer], waitingOn: 'q' })).toEqual({ requestedFrom: [reviewer], waitingOn: 'q', outstanding: true });
 });

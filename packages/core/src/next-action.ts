@@ -27,7 +27,13 @@ export const escalationState = z.object({
   reminders: z.array(z.object({ kind: z.enum(['reminder', 'replan', 'checkpoint']), sentAt: timestamp, evidence: evidence.min(1) }).strict()).max(50).optional(),
   attempt: z.object({ kind: z.enum(['handoff', 'reminder', 'replan', 'checkpoint']), startedAt: timestamp, outcome: z.enum(['pending', 'failed']), recovery: note }).strict().optional(),
   blocker: z.object({ reportedAt: timestamp, reason: note, evidence: evidence.min(1), nextStep: note.optional(), decision: note.optional() }).strict().optional(),
-  escalated: z.object({ key: z.string().min(1).max(10000), at: timestamp, why: z.enum(['reminder_limit', 'time_limit', 'blocker']), decision: note }).strict().optional(),
+  // `requested` is the owner principal this escalation added to `requestedFrom`
+  // (null when it was already there); `waitingOn` is the text it wrote, and
+  // `priorWaitingOn` the text before it. Retiring the escalation restores only these.
+  escalated: z.object({
+    key: z.string().min(1).max(10000), at: timestamp, why: z.enum(['reminder_limit', 'time_limit', 'blocker']), decision: note,
+    requested: requestedPrincipal.nullable(), waitingOn: z.string().min(1).max(4000), priorWaitingOn: z.string().min(1).max(4000).nullable(),
+  }).strict().optional(),
 }).strict();
 export type EscalationState = z.infer<typeof escalationState>;
 export type EscalationPolicy = z.infer<typeof escalationPolicy>;

@@ -2,8 +2,9 @@
 
 This workflow keeps a supervised next action from silently stalling. It is part
 of the [Supervisor skill](SKILL.md) and runs inside the
-[follow-up workflow](follow-up.md): selection, grouping, the anchor and the
-[pause and no-contact](follow-up.md#pause-and-no-contact) rules are the same.
+[follow-up workflow](follow-up.md): selection and the
+[pause and no-contact](follow-up.md#pause-and-no-contact) rules are the same,
+and records are grouped as described under [Commitment and anchor](#commitment-and-anchor).
 When a commitment's anchor has a `nextAction.escalation.policy`, decide with
 this workflow instead of the follow-up decision table.
 
@@ -49,6 +50,26 @@ that the first pass selects it:
 ```json
 {"tool": "upsert_record", "arguments": {"id": "sample:dns-change", "expectedRev": 0, "patch": {"name": "Apply the sample DNS change", "owner": "Sample operator", "state": "waiting", "status": "The plan to apply the sample DNS change is approved until 2026-03-10T11:00:00Z.", "nextAction": {"label": "Apply the sample DNS change", "responsible": "Sample agent", "nextCheckAt": "2026-03-10T09:00:00Z", "escalation": {"policy": {"party": "agent", "channel": "Webhook", "owner": {"label": "Sample owner", "principal": {"email": "owner@example.com"}}, "responseMinutes": 60, "reminderLimit": 2, "timeLimitMinutes": 1440}, "planExpiresAt": "2026-03-10T11:00:00Z"}}}}}
 ```
+
+## Commitment and anchor
+
+Records with the same `escalation.commitment` track one commitment; a record
+without one is its own commitment. Before deciding, read **every** record of
+each selected commitment, not only the due page:
+
+1. The selected records, and their linked records from `list_task_relationships`.
+2. Every record with the same explicit `commitment`, even without a relationship
+   edge: read `list_records` with the narrowest prefix the mandate covers, and
+   split the prefix when a result reaches `limit`.
+
+The **anchor** is the binary-first record of the commitment that is not `done`
+or `paused`, whether or not it is due itself. Decide, claim, send and escalate on
+the anchor only; the other records are covered by it and are not written. A
+pass in which only siblings are due therefore still waits on the anchor's
+`nextCheckAt`, and it does not promote a sibling to send again. Everything the
+decision needs is in the stored records, so a restarted process decides the same.
+A different `commitment` is decided on its own, even for the same responsible
+party.
 
 ## Decide
 
@@ -151,9 +172,13 @@ When the limit is reached and the work is still unresolved, raise exactly one
 escalation for the current key, on the anchor, with its `expectedRev`:
 
 - `escalation.escalated`: `key`, `at`, `why` (`reminder_limit`, `time_limit` or
-  `blocker`) and the concrete `decision` needed.
-- Add `policy.owner.principal` to `requestedFrom` and set `waitingOn` to the
-  owner's label and the decision.
+  `blocker`), the concrete `decision` needed and the request fields below.
+- Ask the owner without dropping other requests. Add `policy.owner.principal`
+  to `requestedFrom` unless it is already there, and append "owner label:
+  decide how to proceed with \"label\"" to any existing `waitingOn`. Record in
+  `escalated` what you added: `requested` (the principal, or `null` if it was
+  already asked), `waitingOn` (the text you wrote) and `priorWaitingOn` (the
+  text before, or `null`).
 - In `status`, say who owns the work, what was tried (the handoff and each
   reminder, with times and links) and the evidence you read.
 - Keep `responsible`, `state`, the handoff and every approval unchanged. Drop
@@ -165,22 +190,30 @@ it; do nothing. Repeated or concurrent checks and linked records with the same
 commitment are reported as covered by the anchor and are not written.
 
 ```json
-{"tool": "upsert_record", "arguments": {"id": "sample:dns-change", "expectedRev": 7, "patch": {"status": "Escalated to Sample owner (reminder_limit): Sample agent owns the work. Tried: handoff 2026-03-10T09:00:00Z https://example.com/hooks/dns/1; reminder 2026-03-10T10:00:00Z https://example.com/hooks/dns/2; replan 2026-03-10T11:00:00Z https://example.com/hooks/dns/3.", "waitingOn": "Sample owner: decide how to proceed with \"Apply the sample DNS change\"", "requestedFrom": [{"email": "owner@example.com"}], "nextAction": {"label": "Apply the sample DNS change", "responsible": "Sample agent", "handoff": {"sentAt": "2026-03-10T09:00:00Z", "evidence": [{"label": "Handoff", "url": "https://example.com/hooks/dns/1"}]}, "lastReminderAt": "2026-03-10T11:00:00Z", "nextCheckAt": null, "escalation": {"policy": {"party": "agent", "channel": "Webhook", "owner": {"label": "Sample owner", "principal": {"email": "owner@example.com"}}, "responseMinutes": 60, "reminderLimit": 2, "timeLimitMinutes": 1440}, "planExpiresAt": "2026-03-10T11:00:00Z", "reminders": [{"kind": "reminder", "sentAt": "2026-03-10T10:00:00Z", "evidence": [{"label": "Reminder", "url": "https://example.com/hooks/dns/2"}]}, {"kind": "replan", "sentAt": "2026-03-10T11:00:00Z", "evidence": [{"label": "Reminder", "url": "https://example.com/hooks/dns/3"}]}], "escalated": {"key": "[\"sample:dns-change\",\"Apply the sample DNS change\",\"Sample agent\",\"2026-03-10T11:00:00Z\"]", "at": "2026-03-10T12:00:00Z", "why": "reminder_limit", "decision": "Decide how to proceed with \"Apply the sample DNS change\" (Sample agent): no response since the handoff at 2026-03-10T09:00:00Z; 2 reminder(s) sent. Options: keep waiting with a new deadline, change the responsible party, or stop the action."}}}}}}
+{"tool": "upsert_record", "arguments": {"id": "sample:dns-change", "expectedRev": 7, "patch": {"status": "Escalated to Sample owner (reminder_limit): Sample agent owns the work. Tried: handoff 2026-03-10T09:00:00Z https://example.com/hooks/dns/1; reminder 2026-03-10T10:00:00Z https://example.com/hooks/dns/2; replan 2026-03-10T11:00:00Z https://example.com/hooks/dns/3.", "waitingOn": "Sample owner: decide how to proceed with \"Apply the sample DNS change\"", "requestedFrom": [{"email": "owner@example.com"}], "nextAction": {"label": "Apply the sample DNS change", "responsible": "Sample agent", "handoff": {"sentAt": "2026-03-10T09:00:00Z", "evidence": [{"label": "Handoff", "url": "https://example.com/hooks/dns/1"}]}, "lastReminderAt": "2026-03-10T11:00:00Z", "nextCheckAt": null, "escalation": {"policy": {"party": "agent", "channel": "Webhook", "owner": {"label": "Sample owner", "principal": {"email": "owner@example.com"}}, "responseMinutes": 60, "reminderLimit": 2, "timeLimitMinutes": 1440}, "planExpiresAt": "2026-03-10T11:00:00Z", "reminders": [{"kind": "reminder", "sentAt": "2026-03-10T10:00:00Z", "evidence": [{"label": "Reminder", "url": "https://example.com/hooks/dns/2"}]}, {"kind": "replan", "sentAt": "2026-03-10T11:00:00Z", "evidence": [{"label": "Reminder", "url": "https://example.com/hooks/dns/3"}]}], "escalated": {"key": "[\"sample:dns-change\",\"Apply the sample DNS change\",\"Sample agent\",\"2026-03-10T11:00:00Z\"]", "at": "2026-03-10T12:00:00Z", "why": "reminder_limit", "decision": "Decide how to proceed with \"Apply the sample DNS change\" (Sample agent): no response since the handoff at 2026-03-10T09:00:00Z; 2 reminder(s) sent. Options: keep waiting with a new deadline, change the responsible party, or stop the action.", "requested": {"email": "owner@example.com"}, "waitingOn": "Sample owner: decide how to proceed with \"Apply the sample DNS change\"", "priorWaitingOn": null}}}}}}
 ```
 
 ## Reconcile with evidence
 
 Before reminding about or escalating an expired plan, check whether its
 intended change already happened. If it did, record the evidence and complete
-the action: `state: "done"`, `nextAction: null`, the evidence link in `links`
-and a short `status`. Send nothing and raise no escalation.
+the action: `nextAction: null`, the evidence link in `links` and a short
+`status`. Send nothing and raise no escalation.
+
+If the action was escalated, **retire the escalation's request** in the same
+write: remove `escalated.requested` from `requestedFrom`, and if `waitingOn` is
+still `escalated.waitingOn`, set it back to `escalated.priorWaitingOn`. Keep every
+other request and question. Set `state: "done"` only when no request remains in
+`requestedFrom`; otherwise keep the state, so the remaining question stays
+visible to whoever it was asked of, and name it in `status`. The audit trail
+keeps the earlier revisions; never delete them.
 
 **Never reuse an expired approval and never apply an expired plan.** If the
 change did not happen, follow up with the current responsible party for a fresh
 plan, if contact is authorized. The fresh plan is a new next action with its own
 `label`, `planExpiresAt` and policy. Write it without the old `escalation`
-state. If the old action was escalated, remove the owner's request in the same
-write unless the owner still has to decide something.
+state. If the old action was escalated, retire its request in the same write,
+as above, unless the owner still has to decide something.
 
 ## Report
 

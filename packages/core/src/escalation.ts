@@ -1,5 +1,5 @@
 import { escalationState, followUpStatus, type EscalationPolicy, type EscalationState } from './next-action';
-import type { RequestedPrincipal } from './schema';
+import { requestedFrom, type RequestedPrincipal } from './schema';
 
 /** One item found in the authoritative source of the commitment, reread in this check. */
 export type Found = { at: string; url: string };
@@ -56,6 +56,83 @@ export function escalationKey(id: string, data: Record<string, unknown>): string
   const follow = followUpStatus(data);
   const state = escalationOf(data);
   return JSON.stringify([state?.commitment ?? id, follow?.action ?? null, follow?.responsible ?? null, state?.planExpiresAt ?? null]);
+}
+
+/** The commitment a record tracks: its explicit `escalation.commitment`, else the record itself. */
+export function commitmentOf(id: string, data: Record<string, unknown>): string {
+  return escalationOf(data)?.commitment ?? id;
+}
+
+const utf8 = new TextEncoder();
+/** Binary (UTF-8 byte) order, the order of record IDs in the store. */
+export function binaryOrder(a: string, b: string): number {
+  const x = utf8.encode(a), y = utf8.encode(b);
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return x.length - y.length;
+}
+
+/**
+ * Groups open records by commitment; the first ID of each group is its anchor.
+ * Pass every record of the commitments involved, not only the due page: the
+ * selected records, their linked records and every record with the same
+ * explicit commitment. The anchor is then the same for every overlapping pass,
+ * even when it is not due itself. `done` and `paused` records are left out.
+ */
+export function commitmentGroups(records: { id: string; data: Record<string, unknown> }[]): Map<string, string[]> {
+  const groups = new Map<string, string[]>();
+  for (const { id, data } of records) {
+    if (data.state === 'done' || data.state === 'paused') continue;
+    const commitment = commitmentOf(id, data);
+    const members = groups.get(commitment) ?? [];
+    if (!members.includes(id)) members.push(id);
+    groups.set(commitment, members);
+  }
+  for (const members of groups.values()) members.sort(binaryOrder);
+  return groups;
+}
+
+const nonblank = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+const samePrincipal = (a: RequestedPrincipal, b: RequestedPrincipal) => 'sub' in a || 'sub' in b
+  ? 'sub' in a && 'sub' in b && a.issuer === b.issuer && a.sub === b.sub
+  : a.email.toLowerCase() === b.email.toLowerCase();
+const requestsOf = (data: Record<string, unknown>) => {
+  const parsed = requestedFrom.safeParse(data.requestedFrom);
+  return parsed.success ? parsed.data : [];
+};
+
+/**
+ * Record fields for raising an escalation to `owner`. Other outstanding
+ * requests stay: the owner principal is added only when not already asked, and
+ * the question is appended to an existing `waitingOn`. `escalated` records
+ * exactly what was added, so that {@link retireEscalation} removes only that.
+ */
+export function escalationRequest(data: Record<string, unknown>, owner: { label: string; principal: RequestedPrincipal }, question: string) {
+  const current = requestsOf(data);
+  const requested = current.some(principal => samePrincipal(principal, owner.principal)) ? null : owner.principal;
+  const priorWaitingOn = nonblank(data.waitingOn) ? data.waitingOn : null;
+  const text = `${owner.label}: ${question}`;
+  const waitingOn = priorWaitingOn ? `${priorWaitingOn}; ${text}` : text;
+  return { requestedFrom: requested ? [...current, requested] : current, waitingOn, escalated: { requested, waitingOn, priorWaitingOn } };
+}
+
+/**
+ * Record fields after the escalated action is completed or replaced: the
+ * escalation's own request is retired from `requestedFrom` and `waitingOn`;
+ * unrelated requests and questions stay. `outstanding` is true while any
+ * request remains, so the record must stay open and visible to its recipients.
+ */
+export function retireEscalation(data: Record<string, unknown>): { requestedFrom: RequestedPrincipal[]; waitingOn: string | null; outstanding: boolean } {
+  const escalated = escalationOf(data)?.escalated;
+  let requests = requestsOf(data);
+  let waitingOn = nonblank(data.waitingOn) ? data.waitingOn : null;
+  if (escalated?.requested) {
+    const added = escalated.requested;
+    const index = requests.findIndex(principal => samePrincipal(principal, added));
+    if (index >= 0) requests = requests.filter((_, i) => i !== index);
+  }
+  // A `waitingOn` changed after the escalation is someone else's; leave it.
+  if (escalated && waitingOn === escalated.waitingOn) waitingOn = escalated.priorWaitingOn;
+  return { requestedFrom: requests, waitingOn, outstanding: requests.length > 0 };
 }
 
 /** Next check after a confirmed send: the end of its response window, or the limit if that comes first. */
