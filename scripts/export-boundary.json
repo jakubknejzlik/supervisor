@@ -574,6 +574,14 @@
       "to": "apps/worker/test/escalation-skill.test.mjs"
     },
     {
+      "from": "skills/supervisor/attachments.md",
+      "to": "skills/supervisor/attachments.md"
+    },
+    {
+      "from": "apps/worker/test/attachments-skill.test.mjs",
+      "to": "apps/worker/test/attachments-skill.test.mjs"
+    },
+    {
       "from": "packages/core/src/escalation.ts",
       "to": "packages/core/src/escalation.ts"
     },

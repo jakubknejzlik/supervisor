@@ -1,6 +1,6 @@
 ---
 name: supervisor
-description: Read and maintain tasks through the Supervisor MCP, handle a selected dashboard record in a focused side chat, follow up on expired plans and unconfirmed handoffs, escalate overdue next actions to their configured owner, record per-source coverage of inbox checks, and introduce stable releases according to the connected instance's deployed version.
+description: Read and maintain tasks through the Supervisor MCP, handle a selected dashboard record in a focused side chat, follow up on expired plans and unconfirmed handoffs, escalate overdue next actions to their configured owner, record per-source coverage of inbox checks, attach review files to tasks when attachments are enabled, and introduce stable releases according to the connected instance's deployed version.
 ---
 
 # Supervisor
@@ -80,6 +80,16 @@ webhook. When the dashboard owner asks you to maintain the registry, the same
 workflow covers finding an existing source by its stable key, adding it with
 `create_source`, editing, disabling or re-enabling it with `update_source`
 and verifying each change by reading it back.
+
+## Attachment workflow
+
+When a reviewer needs a file on a task, such as a saved email message or a
+screenshot for approval, read and follow the
+[attachment workflow](attachments.md) before uploading anything. It covers when
+attaching is and is not appropriate, detecting that attachments are enabled from
+the listed tools, uploading, reusing one file on several tasks, unlinking without
+deleting a shared file, the enforced limits, readback, and reporting a failed or
+incomplete upload.
 
 ## What's New workflow
 
