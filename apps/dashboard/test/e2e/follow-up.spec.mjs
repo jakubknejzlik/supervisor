@@ -119,6 +119,8 @@ for (const locale of ['en', 'cs']) test(`${locale}: owner, sent versus accepted,
     await expect(field(l.acceptanceLabel).getByRole('link', { name: 'Sample reply' })).toHaveAttribute('href', reply[0].url);
     await expect(field(locale === 'en' ? 'Last reminder' : 'Poslední připomínka')).toHaveText(l.notRecorded);
     await expect(details.locator('.followup-overdue')).toHaveText(l.overdue);
+    // Follow-up details never join the context metadata list that other views address.
+    await expect(page.getByRole('dialog').locator('.record-metadata')).toHaveCount(1);
     const modal = await page.getByRole('dialog').locator('.record-modal-content').evaluate(node => node.scrollWidth <= node.clientWidth);
     expect(modal, 'modal follow-up details do not overflow').toBe(true);
     await screenshot(page, { path: test.info().outputPath(`follow-up-detail-${locale}.png`), fullPage: true });
@@ -161,6 +163,13 @@ for (const locale of ['en', 'cs']) test(`${locale}: live updates move follow-up 
     await expect(dialog.locator('.follow-up-details .followup-missing')).toHaveText(l.missing);
     await expect(row.locator('.followup-missing')).toHaveText(l.missing);
     await expect(row.locator('.follow-up-owner')).toHaveText(l.owner + l.notRecorded);
+    await expect(dialog.locator('.record-metadata')).toHaveCount(1);
+    // A missing owner wraps inside the task cell instead of overflowing it.
+    const ownerFits = await row.locator('.follow-up-owner').evaluate(node => {
+      const cell = node.closest('td').getBoundingClientRect(), rect = node.getBoundingClientRect();
+      return rect.left >= cell.left - 0.5 && rect.right <= cell.right + 0.5;
+    });
+    expect(ownerFits, 'missing owner stays inside its cell').toBe(true);
 
     await write({ state: 'done', nextAction: action({ handoff, nextCheckAt: past }) });
     await expect(dialog.locator('.follow-up-details')).toHaveCount(0);

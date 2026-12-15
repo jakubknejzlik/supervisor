@@ -229,7 +229,8 @@ if (typeof document !== 'undefined') {
   function followUpDetails(record) {
     const view = followUpView(record);
     if (!view || (!view.tracked && !view.missing)) return null;
-    const list = el('dl', undefined, 'record-metadata follow-up-details');
+    // Own class: `.record-metadata` stays the single context metadata list in the modal.
+    const list = el('dl', undefined, 'follow-up-details');
     const item = (label, ...values) => {
       const row = el('div'), value = el('dd'); value.append(...values);
       row.append(el('dt', label), value); list.append(row); return value;
