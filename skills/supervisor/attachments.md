@@ -22,7 +22,7 @@ Do not attach:
 
 - secrets, tokens, cookies, credentials, key files or configuration that holds
   them, including inside screenshots or logs;
-- private customer or personal data that the review does not need; redact or
+- sensitive end-user data that the review does not need; redact or
   crop it first, or describe it in the task instead;
 - files that are not needed for the review, such as whole folders, build output
   or copies "for reference". Link the source location in the record instead.
