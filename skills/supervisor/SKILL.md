@@ -1,6 +1,6 @@
 ---
 name: supervisor
-description: Read and maintain tasks through the Supervisor MCP, handle a selected dashboard record in a focused side chat, follow up on expired plans and unconfirmed handoffs, and introduce stable releases according to the connected instance's deployed version.
+description: Read and maintain tasks through the Supervisor MCP, handle a selected dashboard record in a focused side chat, follow up on expired plans and unconfirmed handoffs, escalate overdue next actions to their configured owner, and introduce stable releases according to the connected instance's deployed version.
 ---
 
 # Supervisor
@@ -56,6 +56,12 @@ before contacting anyone. It covers evidence and authorization checks, one
 follow-up per commitment across linked records and overlapping checks, pause and
 no-contact instructions, acknowledgements, replacement plans, the fallback for
 instances without `list_supervision_items`, and dry runs.
+
+When a next action has an escalation policy, also read and follow the
+[escalation workflow](escalation.md). It covers per-action response deadlines,
+reminder and time limits, sending and recording handoffs and reminders, failed
+and unconfirmed sends, acknowledgements, checkpoints, blockers, reconciling
+expired plans with evidence and raising one escalation to the configured owner.
 
 ## What's New workflow
 

@@ -238,6 +238,7 @@ action. `label` is the concrete action. The optional keys below are validated on
 | `acceptance` | `{confirmedAt, evidence}`: acceptance was confirmed; `evidence` needs 1–50 items |
 | `lastReminderAt` | Time of the most recent reminder |
 | `nextCheckAt` | When the agent should check this action again |
+| `escalation` | Escalation policy and state of this action; see [Escalation policy](#escalation-policy) |
 
 Timestamps are ISO 8601 date-times with `Z` or an offset. Evidence items use the
 `{label, url}` link-item rules above: HTTPS only, no credentials, and extra item
@@ -308,6 +309,35 @@ recorded, do not send it again.
   }
 }
 ```
+
+### Escalation policy
+
+This is a change on main, not yet in a stable release.
+
+`nextAction.escalation` is validated on `upsert_record` with the same write
+boundary. It and each nested object reject unknown keys. `null` or a missing key
+means no policy: nothing is sent or escalated for that action, and agents report
+the missing policy.
+
+| Key | Value |
+| --- | --- |
+| `policy` | `{party, channel, owner, responseMinutes, reminderLimit?, timeLimitMinutes?}`. `party` is `human` or `agent`, `channel` a label, `owner` is `{label, principal}` with a `requestedFrom` principal. `responseMinutes` and `timeLimitMinutes` are integers 1–527040. `reminderLimit` is 0–20. At least one of `reminderLimit` and `timeLimitMinutes` is required. |
+| `commitment` | Label shared by records that track the same commitment |
+| `planExpiresAt` | Timestamp at which an approved plan expires |
+| `checkpoint` | `{kind, dueAt}`, where `kind` is `progress` or `result` |
+| `reminders` | Up to 50 confirmed sends `{kind, sentAt, evidence}`. `kind` is `reminder`, `replan` or `checkpoint`; `evidence` needs 1–50 items |
+| `attempt` | `{kind, startedAt, outcome, recovery}`: a send that is `pending` (unconfirmed) or `failed`, with a recovery step of 1–1000 characters |
+| `blocker` | `{reportedAt, reason, evidence, nextStep?, decision?}` reported by the responsible party; `evidence` needs 1–50 items |
+| `escalated` | `{key, at, why, decision}`: the escalation raised for the action, with `why` one of `reminder_limit`, `time_limit` or `blocker` |
+
+Every duration comes from the policy; there is no default per party or channel.
+These values are separate from the task `dueDate`. The server stores them and
+never sends, schedules, escalates, reassigns or approves anything because of
+them. `escalationStep` in `@supervisor/core/escalation` is the read-only
+decision that agents follow, and `escalationKey` is the correlation key: the
+`commitment` (or record ID), `label`, `responsible` and `planExpiresAt`. A
+replaced action or renewed plan therefore has a new key, and earlier escalations
+never match it.
 
 ## Records needing supervisory action
 

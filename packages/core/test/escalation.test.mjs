@@ -1,0 +1,143 @@
+import { expect, it } from 'vitest';
+import { escalationState, nextActionFollowUp, validateNextAction } from '@supervisor/core/next-action';
+import { escalationKey, escalationStep } from '@supervisor/core/escalation';
+
+const MIN = 60 * 1000;
+const T0 = '2026-03-10T09:00:00Z';
+const at = minutes => Date.parse(T0) + minutes * MIN;
+const iso = minutes => new Date(at(minutes)).toISOString().replace('.000Z', 'Z');
+const owner = { label: 'Sample owner', principal: { email: 'owner@example.com' } };
+const human = { party: 'human', channel: 'Email', owner, responseMinutes: 1440, reminderLimit: 2 };
+const agent = { party: 'agent', channel: 'Webhook', owner, responseMinutes: 15, timeLimitMinutes: 60 };
+const link = (label, n) => [{ label, url: `https://example.com/thread/${n}` }];
+const handoff = { sentAt: T0, evidence: link('Handoff', 1) };
+const record = (escalation, extra = {}) => ({ state: 'waiting', nextAction: { label: 'Review the sample change', responsible: 'Sample reviewer', handoff, ...extra, escalation } });
+const open = { readable: true };
+const allowed = { authorized: true, available: true };
+const step = (data, minutes, evidence = open, contact = allowed) => escalationStep({ id: 'sample:task', data, asOf: at(minutes), evidence, contact });
+
+it('validates the per-action policy strictly and keeps older nextAction shapes valid', () => {
+  const full = {
+    policy: { ...human, timeLimitMinutes: 4320 }, commitment: 'sample-commitment', planExpiresAt: T0,
+    checkpoint: { kind: 'result', dueAt: T0 },
+    reminders: [{ kind: 'reminder', sentAt: T0, evidence: link('Reminder', 2) }],
+    attempt: { kind: 'reminder', startedAt: T0, outcome: 'failed', recovery: 'Resend once Email accepts messages.' },
+    blocker: { reportedAt: T0, reason: 'Waiting for access', evidence: link('Blocker', 3), nextStep: 'Request access', decision: 'Grant access or drop the task' },
+    escalated: { key: 'k', at: T0, why: 'blocker', decision: 'Grant access or drop the task' },
+  };
+  expect(escalationState.parse(full)).toEqual(full);
+  for (const value of [{ label: 'x', escalation: full }, { label: 'x', escalation: null }, { label: 'x', escalation: {} }, { label: 'x' }]) expect(() => validateNextAction(value)).not.toThrow();
+  const invalid = [
+    { policy: { ...human, reminderLimit: undefined } }, // neither limit
+    { policy: { ...agent, responseMinutes: undefined } }, // no default deadline
+    { policy: { ...agent, responseMinutes: 0 } }, { policy: { ...agent, timeLimitMinutes: 1.5 } }, { policy: { ...human, reminderLimit: 21 } },
+    { policy: { ...agent, party: 'webhook' } }, { policy: { ...agent, owner: { label: 'Sample owner' } } }, { policy: { ...agent, extra: true } },
+    { attempt: { kind: 'reminder', startedAt: T0, outcome: 'sent', recovery: 'x' } }, // a confirmed send is a reminder, not an attempt
+    { attempt: { kind: 'reminder', startedAt: T0, outcome: 'failed', recovery: ' ' } },
+    { reminders: [{ kind: 'reminder', sentAt: T0, evidence: [] }] }, // no message reference
+    { reminders: [{ kind: 'reminder', sentAt: T0 }] },
+    { blocker: { reportedAt: T0, reason: 'x', evidence: [] } },
+    { escalated: { key: 'k', at: T0, why: 'reassigned', decision: 'x' } },
+    { checkpoint: { kind: 'progress', dueAt: '2026-03-10' } },
+    { approved: true },
+  ];
+  for (const escalation of invalid) {
+    expect(nextActionFollowUp.safeParse({ label: 'x', escalation }).success, JSON.stringify(escalation)).toBe(false);
+    expect(() => validateNextAction({ label: 'x', escalation })).toThrow();
+  }
+});
+
+it('correlates by commitment and current action, so replaced actions and renewed plans get a new key', () => {
+  const base = record({ policy: agent, commitment: 'shared' });
+  expect(escalationKey('sample:a', base)).toBe(escalationKey('sample:b', base));
+  expect(escalationKey('sample:a', record({ policy: agent }))).not.toBe(escalationKey('sample:b', record({ policy: agent })));
+  expect(escalationKey('sample:a', base)).not.toBe(escalationKey('sample:a', { ...base, nextAction: { ...base.nextAction, label: 'Replacement plan' } }));
+  expect(escalationKey('sample:a', base)).not.toBe(escalationKey('sample:a', { ...base, nextAction: { ...base.nextAction, responsible: 'Sample builder' } }));
+  expect(escalationKey('sample:a', record({ policy: agent, planExpiresAt: iso(60) }))).not.toBe(escalationKey('sample:a', record({ policy: agent, planExpiresAt: iso(120) })));
+});
+
+it('never contacts without a policy, while paused, without evidence or for completed work', () => {
+  const noPolicy = { state: 'waiting', nextAction: { label: 'Review', responsible: 'Sample reviewer', handoff } };
+  expect(step(noPolicy, 10000)).toEqual({ type: 'policy_missing' });
+  expect(step(record({ policy: undefined }), 10000)).toEqual({ type: 'policy_missing' });
+  // An invalid stored policy (for example one written before validation) counts as missing.
+  expect(step(record({ policy: { ...agent, responseMinutes: undefined } }), 10000)).toEqual({ type: 'policy_missing' });
+  expect(step({ ...record({ policy: agent }), state: 'paused' }, 10000)).toEqual({ type: 'hold', reason: 'paused' });
+  expect(step({ ...record({ policy: agent }), state: 'done' }, 10000)).toEqual({ type: 'none', reason: 'done' });
+  expect(step(record({ policy: agent }), 10000, { readable: false })).toEqual({ type: 'review', reason: 'evidence_unavailable', nextCheckAt: iso(10060) });
+  const completed = { at: iso(30), url: 'https://example.com/state/applied' };
+  expect(step(record({ policy: agent }), 10000, { readable: true, completed })).toEqual({ type: 'reconcile', evidence: completed });
+  expect(step(record({ policy: agent }), 120, open, { authorized: true, available: true, quietUntil: iso(600) })).toEqual({ type: 'hold', reason: 'no_contact', until: iso(600) });
+});
+
+it('applies each policy’s own deadline: an agent webhook window never borrows a human email window', () => {
+  // 20 minutes after the handoff: the agent's 15-minute window has ended; the human's day has not.
+  expect(step(record({ policy: agent }), 20)).toEqual({ type: 'send', kind: 'reminder', to: 'Sample reviewer', channel: 'Webhook', limitAt: iso(60) });
+  expect(step(record({ policy: human }), 20)).toEqual({ type: 'wait', until: iso(1440), reason: 'response_window' });
+  expect(step(record({ policy: human }), 1440)).toMatchObject({ type: 'send', kind: 'reminder', channel: 'Email', limitAt: null });
+  // No confirmed handoff yet: the handoff itself is due and no response clock runs.
+  const fresh = { state: 'waiting', nextAction: { label: 'Review', responsible: 'Sample reviewer', escalation: { policy: human } } };
+  expect(step(fresh, 100000)).toEqual({ type: 'send', kind: 'handoff', to: 'Sample reviewer', channel: 'Email', limitAt: null });
+});
+
+it('escalates on the reminder limit, the time limit or whichever comes first', () => {
+  const sent = n => Array.from({ length: n }, (_, i) => ({ kind: 'reminder', sentAt: iso(1440 * (i + 1)), evidence: link('Reminder', i + 2) }));
+  // Reminder limit only: two reminders, then escalation once the second window ends.
+  expect(step(record({ policy: human, reminders: sent(1) }), 2880)).toMatchObject({ type: 'send', kind: 'reminder' });
+  expect(step(record({ policy: human, reminders: sent(2) }), 4319)).toMatchObject({ type: 'wait', reason: 'response_window' });
+  const limited = step(record({ policy: human, reminders: sent(2) }), 4320);
+  expect(limited).toMatchObject({ type: 'escalate', why: 'reminder_limit', owner, responsible: 'Sample reviewer' });
+  expect(limited.tried.map(item => item.kind)).toEqual(['handoff', 'reminder', 'reminder']);
+  expect(limited.decision).toMatch(/no response since the handoff at 2026-03-10T09:00:00Z; 2 reminder\(s\) sent/);
+  // Time limit only: escalates at the deadline even inside a response window.
+  expect(step(record({ policy: agent, reminders: [] }), 59)).toMatchObject({ type: 'send', kind: 'reminder' });
+  expect(step(record({ policy: agent, reminders: [{ kind: 'reminder', sentAt: iso(50), evidence: link('Reminder', 2) }] }), 60)).toMatchObject({ type: 'escalate', why: 'time_limit' });
+  // Both: whichever is reached first.
+  const both = { ...human, timeLimitMinutes: 2000 };
+  expect(step(record({ policy: both, reminders: sent(1) }), 2000)).toMatchObject({ type: 'escalate', why: 'time_limit' });
+  expect(step(record({ policy: { ...human, reminderLimit: 0, timeLimitMinutes: 2000 } }), 1440)).toMatchObject({ type: 'escalate', why: 'reminder_limit' });
+  // The task due date plays no part.
+  expect(step({ ...record({ policy: human }), dueDate: '2026-03-01' }, 20)).toMatchObject({ type: 'wait', reason: 'response_window' });
+  // Already escalated for this key: nothing more.
+  const data = record({ policy: human, reminders: sent(2) });
+  const escalated = { ...data, nextAction: { ...data.nextAction, escalation: { ...data.nextAction.escalation, escalated: { key: escalationKey('sample:task', data), at: iso(4320), why: 'reminder_limit', decision: 'x' } } } };
+  expect(step(escalated, 9000)).toEqual({ type: 'wait', until: null, reason: 'escalated' });
+});
+
+it('distinguishes no response, acknowledged work with a missed checkpoint, and reported blockers', () => {
+  const acknowledgement = { at: iso(30), url: 'https://example.com/thread/ack' };
+  expect(step(record({ policy: human }), 40, { readable: true, acknowledgement })).toEqual({ type: 'record_acknowledgement', acknowledgement });
+  const acceptance = { confirmedAt: iso(30), evidence: [{ label: 'Acknowledgement', url: acknowledgement.url }] };
+  const checkpoint = { kind: 'result', dueAt: iso(2000) };
+  // Acknowledged: no more non-response reminders, even long after the window.
+  expect(step(record({ policy: human }, { acceptance }), 10000)).toEqual({ type: 'wait', until: null, reason: 'responded' });
+  expect(step(record({ policy: human, checkpoint }, { acceptance }), 1999)).toEqual({ type: 'wait', until: checkpoint.dueAt, reason: 'checkpoint' });
+  expect(step(record({ policy: human, checkpoint }, { acceptance }), 2000)).toMatchObject({ type: 'send', kind: 'checkpoint' });
+  const followed = [1, 2].map(n => ({ kind: 'checkpoint', sentAt: iso(2000 + (n - 1) * 1440), evidence: link('Checkpoint', n + 10) }));
+  const missed = step(record({ policy: human, checkpoint, reminders: followed }, { acceptance }), 2000 + 2880);
+  expect(missed).toMatchObject({ type: 'escalate', why: 'reminder_limit' });
+  expect(missed.decision).toMatch(/result checkpoint at .* was missed; 2 follow-up\(s\) sent/);
+  // Progress reported after acknowledgement meets the checkpoint.
+  expect(step(record({ policy: human, checkpoint }, { acceptance }), 3000, { readable: true, progress: { at: iso(1900), url: 'https://example.com/thread/result' } })).toEqual({ type: 'wait', until: null, reason: 'responded' });
+
+  const blocker = { at: iso(100), url: 'https://example.com/thread/blocked', reason: 'No access to the sample bucket', nextStep: 'Ask for access' };
+  expect(step(record({ policy: human }), 200, { readable: true, blocker })).toEqual({ type: 'record_blocker', blocker });
+  const decision = { ...blocker, decision: 'Grant Sample reviewer access to the sample bucket, or drop the task' };
+  expect(step(record({ policy: human }), 200, { readable: true, blocker: decision })).toMatchObject({ type: 'escalate', why: 'blocker', decision: decision.decision, blocker: decision });
+  // A recorded blocker counts as a response: no non-response reminders.
+  const recorded = { reportedAt: blocker.at, reason: blocker.reason, evidence: [{ label: 'Blocker', url: blocker.url }] };
+  expect(step(record({ policy: human, blocker: recorded }), 10000, { readable: true, blocker })).toEqual({ type: 'wait', until: null, reason: 'responded' });
+});
+
+it('never counts failed or unconfirmed sends and states blockers instead of sending', () => {
+  const pending = { kind: 'reminder', startedAt: iso(1440), outcome: 'pending', recovery: 'Delivery unconfirmed; reread the thread.' };
+  const delivered = { at: iso(1440), url: 'https://example.com/thread/9' };
+  expect(step(record({ policy: human, attempt: pending }), 1500, { readable: true, delivered })).toEqual({ type: 'confirm_attempt', kind: 'reminder', delivered });
+  // Not delivered: the reminder is still due and the count is unchanged.
+  expect(step(record({ policy: human, attempt: { ...pending, outcome: 'failed' } }), 1500)).toMatchObject({ type: 'send', kind: 'reminder' });
+  expect(step(record({ policy: human, attempt: pending }), 1500, { readable: true, delivered: { ...delivered, at: iso(1000) } })).toMatchObject({ type: 'send', kind: 'reminder' });
+  expect(step(record({ policy: human }), 1440, open, { authorized: false, available: true })).toEqual({ type: 'review', reason: 'not_authorized', nextCheckAt: iso(2880) });
+  expect(step(record({ policy: human }), 1440, open, { authorized: true, available: false })).toEqual({ type: 'review', reason: 'channel_unavailable', nextCheckAt: iso(1500) });
+  // An expired plan is never applied: the follow-up asks for a fresh plan.
+  expect(step(record({ policy: human, planExpiresAt: iso(100) }), 1440)).toMatchObject({ type: 'send', kind: 'replan' });
+});

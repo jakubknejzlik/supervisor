@@ -1271,7 +1271,8 @@ example `$CODEX_HOME/skills/supervisor` for Codex. The skill links its
 [side-chat workflow](../skills/supervisor/side-chat.md) by a relative path, so
 side chats that handle a single dashboard record find it in a clean profile.
 The [follow-up workflow](../skills/supervisor/follow-up.md) for expired plans and
-unconfirmed handoffs ships the same way.
+unconfirmed handoffs ships the same way, as does the
+[escalation workflow](../skills/supervisor/escalation.md) for overdue next actions.
 Repository docs such as the MCP contract are referenced by release-tag URLs, so
 the installed skill needs no files outside its directory.
 Invoke the skill explicitly in a side chat to allow it to rename that side chat.

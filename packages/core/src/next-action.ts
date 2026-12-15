@@ -1,11 +1,36 @@
 import { z } from 'zod';
-import { linkItem, linkLabel } from './schema';
+import { linkItem, linkLabel, requestedPrincipal } from './schema';
 
 const timestamp = z.string().datetime({ offset: true });
 const evidence = z.array(linkItem).max(50);
 // Strict nested objects: an extra key such as `accepted` can never ride along on a handoff.
 const handoff = z.object({ sentAt: timestamp, evidence: evidence.optional() }).strict();
 const acceptance = z.object({ confirmedAt: timestamp, evidence: evidence.min(1) }).strict();
+
+// Escalation policy and state of one next action. Every duration is explicit on
+// the policy: there is no default response deadline for any party or channel.
+const minutes = z.number().int().min(1).max(527040);
+const note = z.string().min(1).max(1000).refine(value => value.trim().length > 0, 'Expected nonblank text');
+export const escalationPolicy = z.object({
+  party: z.enum(['human', 'agent']),
+  channel: linkLabel,
+  owner: z.object({ label: linkLabel, principal: requestedPrincipal }).strict(),
+  responseMinutes: minutes,
+  reminderLimit: z.number().int().min(0).max(20).optional(),
+  timeLimitMinutes: minutes.optional(),
+}).strict().refine(value => value.reminderLimit !== undefined || value.timeLimitMinutes !== undefined, { message: 'Set reminderLimit, timeLimitMinutes or both', path: ['reminderLimit'] });
+export const escalationState = z.object({
+  policy: escalationPolicy.optional(),
+  commitment: linkLabel.optional(),
+  planExpiresAt: timestamp.optional(),
+  checkpoint: z.object({ kind: z.enum(['progress', 'result']), dueAt: timestamp }).strict().optional(),
+  reminders: z.array(z.object({ kind: z.enum(['reminder', 'replan', 'checkpoint']), sentAt: timestamp, evidence: evidence.min(1) }).strict()).max(50).optional(),
+  attempt: z.object({ kind: z.enum(['handoff', 'reminder', 'replan', 'checkpoint']), startedAt: timestamp, outcome: z.enum(['pending', 'failed']), recovery: note }).strict().optional(),
+  blocker: z.object({ reportedAt: timestamp, reason: note, evidence: evidence.min(1), nextStep: note.optional(), decision: note.optional() }).strict().optional(),
+  escalated: z.object({ key: z.string().min(1).max(10000), at: timestamp, why: z.enum(['reminder_limit', 'time_limit', 'blocker']), decision: note }).strict().optional(),
+}).strict();
+export type EscalationState = z.infer<typeof escalationState>;
+export type EscalationPolicy = z.infer<typeof escalationPolicy>;
 
 type Evidence = z.infer<typeof evidence>;
 type Handoff = z.infer<typeof handoff>;
@@ -37,6 +62,7 @@ export const nextActionFollowUp = z.object({
   acceptance: acceptance.nullable().optional(),
   lastReminderAt: timestamp.nullable().optional(),
   nextCheckAt: timestamp.nullable().optional(),
+  escalation: escalationState.nullable().optional(),
 }).catchall(z.unknown()).superRefine((value, ctx) => {
   const problem = value.acceptance ? acceptanceProblem(value.handoff ?? null, value.acceptance) : null;
   if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['acceptance'], message: problem });

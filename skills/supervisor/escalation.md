@@ -1,0 +1,197 @@
+# Supervisor escalation workflow
+
+This workflow keeps a supervised next action from silently stalling. It is part
+of the [Supervisor skill](SKILL.md) and runs inside the
+[follow-up workflow](follow-up.md): selection, grouping, the anchor and the
+[pause and no-contact](follow-up.md#pause-and-no-contact) rules are the same.
+When a commitment's anchor has a `nextAction.escalation.policy`, decide with
+this workflow instead of the follow-up decision table.
+
+An **escalation** asks the configured owner to decide what happens next. It
+never reassigns the work, approves anything or executes a plan. The current
+`responsible` party keeps the work until someone explicitly changes it.
+
+## Policy per next action
+
+Each supervised next action carries its own policy in `nextAction.escalation`.
+The server validates these keys on `upsert_record`; see the
+[MCP contract](https://github.com/{repository}/blob/v{version}/docs/mcp-contract.md).
+
+| Key | Meaning |
+| --- | --- |
+| `policy.party` | `human` or `agent` |
+| `policy.channel` | The channel used to contact the responsible party, for example `Email` or `Webhook` |
+| `policy.owner` | `{label, principal}` of the owner who decides escalations, for example `Sample owner` |
+| `policy.responseMinutes` | Response deadline after each confirmed send |
+| `policy.reminderLimit` | Reminders sent before escalating (0–20) |
+| `policy.timeLimitMinutes` | Time after the handoff, or after a missed checkpoint, before escalating |
+| `commitment` | Shared ID when several records track the same commitment |
+| `planExpiresAt` | When an approved plan expires |
+| `checkpoint` | `{kind, dueAt}`: an agreed `progress` or `result` checkpoint |
+| `reminders` | Confirmed reminders, each with `sentAt` and the message link |
+| `attempt` | A pending or failed send with its recovery step |
+| `blocker` | A blocker reported by the responsible party |
+| `escalated` | The escalation raised for the current action |
+
+A policy needs `reminderLimit`, `timeLimitMinutes` or both. With both, the first
+one reached applies. All durations come from the policy. Never use a human or
+email deadline for an agent or webhook, or the other way round, and never assume a
+default. These times are separate from the task `dueDate`.
+
+A next action without a policy is reported as **no escalation policy** in every
+pass that selects it. This workflow sends nothing for it, schedules nothing and
+never escalates it. Mandate-based follow-ups from the follow-up workflow are not
+affected.
+
+Set `nextCheckAt` to the time the handoff is due when you create the action, so
+that the first pass selects it:
+
+```json
+{"tool": "upsert_record", "arguments": {"id": "sample:dns-change", "expectedRev": 0, "patch": {"name": "Apply the sample DNS change", "owner": "Sample operator", "state": "waiting", "status": "The plan to apply the sample DNS change is approved until 2026-03-10T11:00:00Z.", "nextAction": {"label": "Apply the sample DNS change", "responsible": "Sample agent", "nextCheckAt": "2026-03-10T09:00:00Z", "escalation": {"policy": {"party": "agent", "channel": "Webhook", "owner": {"label": "Sample owner", "principal": {"email": "owner@example.com"}}, "responseMinutes": 60, "reminderLimit": 2, "timeLimitMinutes": 1440}, "planExpiresAt": "2026-03-10T11:00:00Z"}}}}}
+```
+
+## Decide
+
+Per commitment, at the pass time `asOf`:
+
+1. Run the [checks before any action](follow-up.md#before-any-action) and
+   reread the anchor with `get_record`.
+2. **Reread the authoritative evidence** before every send or escalation. That
+   means the work thread, and for an infrastructure plan the live state that
+   shows whether the intended change has already happened. If it cannot be read,
+   send nothing, report the missing source and recheck one hour later.
+3. Apply the first matching row.
+
+| Situation | Action |
+| --- | --- |
+| `state` is `done` | Nothing. Completed actions raise no alerts. |
+| `state` is `paused` | Nothing: no contact, no escalation. |
+| The intended change or result is already in place | [Reconcile](#reconcile-with-evidence). Send nothing. |
+| No policy | Report "no escalation policy". Send and write nothing. |
+| The responsible party reported a new blocker | [Record it](#blockers); escalate if only the owner can decide. |
+| A new acknowledgement | Record `acceptance` with its link. Drop `attempt`. Set `nextCheckAt` to the checkpoint, or clear it. |
+| `attempt.outcome` is `pending` and that message is in the thread | Record the send as confirmed. |
+| `escalated.key` equals the current key | Nothing. The owner decides. |
+| `nextCheckAt` is after `asOf` | Nothing. |
+| A no-contact window is active | Send nothing. Set `nextCheckAt` to its end and note it in `status`. |
+| No confirmed handoff yet | [Send](#send-and-record) the handoff. |
+| No response, and the reminder or time limit is reached | [Escalate](#escalate-once). |
+| No response, and the response window has ended | Send a reminder. If `planExpiresAt` has passed, ask for a fresh plan instead. |
+| Acknowledged or blocked, checkpoint met | Nothing. |
+| Acknowledged or blocked, checkpoint missed | Send a checkpoint follow-up, or escalate when the limit is reached. |
+
+The **key** of an action is its `commitment` (or record ID), `label`,
+`responsible` and `planExpiresAt`. A replaced action, responsible party or
+renewed plan has a new key and its own policy, so earlier escalations and
+reminders never apply to it.
+
+**Acknowledgement is not resolution.** It stops reminders about non-response,
+but a missed agreed checkpoint still triggers a follow-up. Without a checkpoint,
+nothing more is chased until one is agreed.
+
+**Contact must be authorized and the channel available.** If the mandate does
+not cover contacting the responsible party through `policy.channel`, or that
+channel is unavailable, send nothing. Write the blocker in `status`, for example
+"Reminder to Sample agent due; Webhook is unavailable", and set `nextCheckAt`
+to a review time: `responseMinutes` later when not authorized, one hour later
+when the channel is unavailable.
+
+## Send and record
+
+A handoff or reminder that is due is **sent**, not recommended. A note such as
+"waiting on the responsible party; contact them next", a dashboard update or a
+report line is not a handoff. When contact is due and authorized, call the
+channel's messaging tool in the same pass:
+
+1. **Claim** on the anchor with its `expectedRev`. Write `escalation.attempt`
+   with `kind`, `startedAt: asOf`, `outcome: "pending"` and a recovery step, and
+   set `nextCheckAt` one hour later. On `rev_conflict`, send nothing; reread and
+   decide again.
+2. **Send** one message through `policy.channel`. Name the action and its
+   records. For an expired plan, ask for the current state or a fresh plan;
+   never ask to apply it.
+3. **Record the outcome:**
+   - **Confirmed** (the channel returned a message reference): drop `attempt`.
+     For a handoff, write `handoff: {sentAt, evidence: [message]}`. For a
+     reminder, append `{kind, sentAt, evidence}` to `reminders` and set
+     `lastReminderAt`. Set `nextCheckAt` to `sentAt + responseMinutes`, or to
+     the time limit if that is earlier. Only now does a response clock start
+     or a reminder count.
+   - **Failed**: set `attempt.outcome` to `failed` with a specific recovery step,
+     for example "Webhook rejected the reminder (HTTP 503); resend at the next
+     check once Webhook accepts messages, or ask the owner for another
+     channel". Recheck one hour later.
+   - **Unknown** (timeout, no reference): keep `pending` with the recovery step
+     "Delivery unconfirmed; reread the thread for this message before sending
+     again", and recheck one hour later.
+
+A failed or unconfirmed send never starts a response clock and never counts as
+a reminder. Reconcile a `pending` attempt as described under
+[ambiguous outcomes](follow-up.md#ambiguous-outcomes) before sending again.
+
+Example of a confirmed follow-up after the plan expired, asking for a fresh plan:
+
+```json
+{"tool": "upsert_record", "arguments": {"id": "sample:dns-change", "expectedRev": 6, "patch": {"status": "The plan expired at 2026-03-10T11:00:00Z; asked Sample agent for a fresh plan at 2026-03-10T11:00:00Z.", "nextAction": {"label": "Apply the sample DNS change", "responsible": "Sample agent", "handoff": {"sentAt": "2026-03-10T09:00:00Z", "evidence": [{"label": "Handoff", "url": "https://example.com/hooks/dns/1"}]}, "lastReminderAt": "2026-03-10T11:00:00Z", "nextCheckAt": "2026-03-10T12:00:00Z", "escalation": {"policy": {"party": "agent", "channel": "Webhook", "owner": {"label": "Sample owner", "principal": {"email": "owner@example.com"}}, "responseMinutes": 60, "reminderLimit": 2, "timeLimitMinutes": 1440}, "planExpiresAt": "2026-03-10T11:00:00Z", "reminders": [{"kind": "reminder", "sentAt": "2026-03-10T10:00:00Z", "evidence": [{"label": "Reminder", "url": "https://example.com/hooks/dns/2"}]}, {"kind": "replan", "sentAt": "2026-03-10T11:00:00Z", "evidence": [{"label": "Reminder", "url": "https://example.com/hooks/dns/3"}]}]}}}}}
+```
+
+## Blockers
+
+When the responsible party reports a blocker, write `escalation.blocker` with
+`reportedAt`, `reason`, the message link and, if given, `nextStep`. Write the
+reason and next step in `status`, drop `attempt`, and set `nextCheckAt` to the
+checkpoint or clear it. A blocker counts as a response, so reminders about
+non-response stop. If resolving it needs a decision only the owner can
+make, write that question as `blocker.decision` and
+[escalate](#escalate-once) with it, in the same write.
+
+## Escalate once
+
+When the limit is reached and the work is still unresolved, raise exactly one
+escalation for the current key, on the anchor, with its `expectedRev`:
+
+- `escalation.escalated`: `key`, `at`, `why` (`reminder_limit`, `time_limit` or
+  `blocker`) and the concrete `decision` needed.
+- Add `policy.owner.principal` to `requestedFrom` and set `waitingOn` to the
+  owner's label and the decision.
+- In `status`, say who owns the work, what was tried (the handoff and each
+  reminder, with times and links) and the evidence you read.
+- Keep `responsible`, `state`, the handoff and every approval unchanged. Drop
+  `attempt` and clear `nextCheckAt`.
+
+On `rev_conflict`, reread. If `escalated.key` now matches, the other pass raised
+it; do nothing. Repeated or concurrent checks and linked records with the same
+`commitment` therefore produce one escalation. The other records of the
+commitment are reported as covered by the anchor and are not written.
+
+```json
+{"tool": "upsert_record", "arguments": {"id": "sample:dns-change", "expectedRev": 7, "patch": {"status": "Escalated to Sample owner (reminder_limit): Sample agent owns the work. Tried: handoff 2026-03-10T09:00:00Z https://example.com/hooks/dns/1; reminder 2026-03-10T10:00:00Z https://example.com/hooks/dns/2; replan 2026-03-10T11:00:00Z https://example.com/hooks/dns/3.", "waitingOn": "Sample owner: decide how to proceed with \"Apply the sample DNS change\"", "requestedFrom": [{"email": "owner@example.com"}], "nextAction": {"label": "Apply the sample DNS change", "responsible": "Sample agent", "handoff": {"sentAt": "2026-03-10T09:00:00Z", "evidence": [{"label": "Handoff", "url": "https://example.com/hooks/dns/1"}]}, "lastReminderAt": "2026-03-10T11:00:00Z", "nextCheckAt": null, "escalation": {"policy": {"party": "agent", "channel": "Webhook", "owner": {"label": "Sample owner", "principal": {"email": "owner@example.com"}}, "responseMinutes": 60, "reminderLimit": 2, "timeLimitMinutes": 1440}, "planExpiresAt": "2026-03-10T11:00:00Z", "reminders": [{"kind": "reminder", "sentAt": "2026-03-10T10:00:00Z", "evidence": [{"label": "Reminder", "url": "https://example.com/hooks/dns/2"}]}, {"kind": "replan", "sentAt": "2026-03-10T11:00:00Z", "evidence": [{"label": "Reminder", "url": "https://example.com/hooks/dns/3"}]}], "escalated": {"key": "[\"sample:dns-change\",\"Apply the sample DNS change\",\"Sample agent\",\"2026-03-10T11:00:00Z\"]", "at": "2026-03-10T12:00:00Z", "why": "reminder_limit", "decision": "Decide how to proceed with \"Apply the sample DNS change\" (Sample agent): no response since the handoff at 2026-03-10T09:00:00Z; 2 reminder(s) sent. Options: keep waiting with a new deadline, change the responsible party, or stop the action."}}}}}}
+```
+
+## Reconcile with evidence
+
+Before reminding about or escalating an expired plan, check whether its
+intended change already happened. If it did, record the evidence and complete
+the action: `state: "done"`, `nextAction: null`, the evidence link in `links`
+and a short `status`. Send nothing and raise no escalation.
+
+**Never reuse an expired approval and never apply an expired plan.** If the
+change did not happen, follow up with the current responsible party for a fresh
+plan, if contact is authorized. The fresh plan is a new next action with its own
+`label`, `planExpiresAt` and policy. Write it without the old `escalation`
+state. If the old action was escalated, remove the owner's request in the same
+write unless the owner still has to decide something.
+
+## Report
+
+Add these to the follow-up report: sends with their message links, failed or
+unconfirmed sends with their recovery steps, records without an escalation
+policy, blockers, escalations raised (one per key, naming the owner, the
+responsible party, what was tried and the decision) and reconciled records.
+
+## Dry run
+
+Use synthetic records, a mock sender and a fixed clock only. Never contact a live
+channel and never execute a plan. The mock sender returns a message reference,
+a failure or no result, so that confirmed, failed and unconfirmed sends can all
+be exercised.

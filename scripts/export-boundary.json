@@ -566,6 +566,22 @@
       "to": "apps/worker/test/follow-up-skill.test.mjs"
     },
     {
+      "from": "skills/supervisor/escalation.md",
+      "to": "skills/supervisor/escalation.md"
+    },
+    {
+      "from": "apps/worker/test/escalation-skill.test.mjs",
+      "to": "apps/worker/test/escalation-skill.test.mjs"
+    },
+    {
+      "from": "packages/core/src/escalation.ts",
+      "to": "packages/core/src/escalation.ts"
+    },
+    {
+      "from": "packages/core/test/escalation.test.mjs",
+      "to": "packages/core/test/escalation.test.mjs"
+    },
+    {
       "from": "apps/worker/test/store.test.mjs",
       "to": "apps/worker/test/store.test.mjs"
     },
