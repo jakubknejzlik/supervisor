@@ -225,7 +225,7 @@ Example patch with an existing group and custom groups/evidence:
 
 ## Next-action handoff and follow-up timing
 
-These are changes on main, not yet in a stable release.
+Added in v0.3.0.
 
 `nextAction` also records who must act and the follow-up timing for that
 action. `label` is the concrete action. The optional keys below are validated on
@@ -312,7 +312,7 @@ recorded, do not send it again.
 
 ### Escalation policy
 
-This is a change on main, not yet in a stable release.
+Added in v0.3.0.
 
 `nextAction.escalation` is validated on `upsert_record` with the same write
 boundary. It and each nested object reject unknown keys. `null` or a missing key
@@ -351,7 +351,7 @@ replaced.
 
 ## Records needing supervisory action
 
-This is a change on main, not yet in a stable release.
+Added in v0.3.0.
 
 `list_supervision_items {limit?, cursor?}` requires `supervisor:read` and is
 read-only. It never writes a record, audit row or store version, sends no
