@@ -120,3 +120,47 @@ it('uses endpoint indexes for the targeted OR query', () => {
   expect(plan.map(row => row.detail).join('\n')).toContain('MULTI-INDEX OR');
   expect(plan.some(row => /SCAN task_relationships/.test(row.detail))).toBe(false);
 });
+
+it('stores follow-up timing on nextAction with revision checks, preserving old rows, due dates and source checks', async () => {
+  const legacy = { label: 'Legacy review', isViewer: true, links: { preview: { state: 'not_relevant' } } };
+  const lastCheck = { result: 'Source checked', source: 'manual', evidence: [], recordedAt: '2026-11-28T00:00:00Z', actor: 'test@example.invalid', clientId: null };
+  const { store, db } = fixture({ old: { name: 'Old', dueDate: '2026-03-20', nextAction: legacy, lastCheck } }, []);
+  db.prepare("UPDATE records SET checkedAt = '2026-11-28T00:00:00Z'").run();
+  Object.assign(store.ctx, { getWebSockets: () => [] });
+  store.env = {};
+  Object.assign(store.ctx.storage, { transactionSync: fn => fn(), sync: async () => {} });
+  const writer = { ...identity, clientId: null, capabilities: ['supervisor:read', 'supervisor:write'] };
+  const call = async (tool, args) => JSON.parse(await store.call(tool, args, writer));
+  const raw = () => ({
+    row: db.prepare('SELECT data, rev, checkedAt FROM records WHERE id = ?').get('old'),
+    audit: db.prepare('SELECT count(*) AS n FROM audit').get().n,
+    version: db.prepare('SELECT version FROM store_state').get().version,
+  });
+  // An older stored row reads back unchanged.
+  expect((await call('get_record', { id: 'old' })).value.data).toEqual({ name: 'Old', dueDate: '2026-03-20', nextAction: legacy, lastCheck });
+
+  const handoff = { sentAt: '2026-03-10T09:00:00Z', evidence: [{ label: 'Message', url: 'https://example.com/message' }] };
+  const acceptance = { confirmedAt: '2026-03-11T09:00:00Z', evidence: [{ label: 'Reply', url: 'https://example.com/reply' }] };
+  const steps = [
+    { ...legacy, responsible: 'Sample reviewer', handoff, nextCheckAt: '2026-03-11T09:00:00Z' },
+    { ...legacy, responsible: 'Sample reviewer', handoff, lastReminderAt: '2026-03-11T09:00:00Z', nextCheckAt: '2026-03-12T09:00:00Z' },
+    { ...legacy, responsible: 'Sample reviewer', handoff, acceptance, lastReminderAt: '2026-03-11T09:00:00Z', nextCheckAt: '2026-03-12T09:00:00Z' },
+    { label: 'Replacement action', responsible: 'Sample operator' },
+    null,
+  ];
+  for (const [index, nextAction] of steps.entries()) {
+    const rev = index + 1;
+    const written = await call('upsert_record', { id: 'old', expectedRev: rev, patch: { nextAction } });
+    expect(written.value).toMatchObject({ rev: rev + 1, checkedAt: '2026-11-28T00:00:00Z' });
+    const stored = raw();
+    expect(JSON.parse(stored.row.data)).toEqual({ name: 'Old', dueDate: '2026-03-20', nextAction, lastCheck });
+    expect(stored.row).toMatchObject({ rev: rev + 1, checkedAt: '2026-11-28T00:00:00Z' });
+    expect((await call('get_record', { id: 'old' })).value).toEqual(written.value);
+    // Retry with the consumed revision, and invalid follow-up writes, leave storage untouched.
+    expect(await call('upsert_record', { id: 'old', expectedRev: rev, patch: { nextAction } })).toEqual({ error: { error: 'rev_conflict', currentRev: rev + 1 } });
+    for (const invalid of [{ acceptance: { confirmedAt: '2026-03-11T09:00:00Z' } }, { handoff: { ...handoff, accepted: true } }, { lastReminderAt: 'yesterday' }]) {
+      expect(await call('upsert_record', { id: 'old', expectedRev: rev + 1, patch: { nextAction: { ...nextAction, ...invalid } } })).toEqual({ error: { error: 'invalid_arguments' } });
+    }
+    expect(raw()).toEqual(stored);
+  }
+});

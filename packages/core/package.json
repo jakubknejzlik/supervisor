@@ -12,7 +12,8 @@
     "./i18n": "./src/i18n.ts",
     "./release": "./src/release.ts",
     "./release-shared": "./src/release-shared.ts",
-    "./links": "./src/links.ts"
+    "./links": "./src/links.ts",
+    "./next-action": "./src/next-action.ts"
   },
   "dependencies": {
     "zod": "3.25.76"

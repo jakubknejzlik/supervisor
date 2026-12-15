@@ -246,6 +246,10 @@
       "to": "packages/core/src/links.ts"
     },
     {
+      "from": "packages/core/src/next-action.ts",
+      "to": "packages/core/src/next-action.ts"
+    },
+    {
       "from": "packages/core/src/locales/cs.ts",
       "to": "packages/core/src/locales/cs.ts"
     },
@@ -276,6 +280,10 @@
     {
       "from": "packages/core/test/identity.test.mjs",
       "to": "packages/core/test/identity.test.mjs"
+    },
+    {
+      "from": "packages/core/test/next-action.test.mjs",
+      "to": "packages/core/test/next-action.test.mjs"
     },
     {
       "from": "playwright.config.mjs",

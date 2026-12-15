@@ -223,6 +223,72 @@ Example patch with an existing group and custom groups/evidence:
 }
 ```
 
+## Next-action handoff and follow-up timing
+
+These are changes on main, not yet in a stable release.
+
+`nextAction` also records who must act and the follow-up timing for that
+action. `label` is the concrete action. The optional keys below are validated on
+`upsert_record`; `label`, `links` and any other keys remain extensible:
+
+| Key | Meaning |
+| --- | --- |
+| `responsible` | Responsible party as text (1–200 characters, non-whitespace, no U+0000–U+001F or U+007F) |
+| `handoff` | `{sentAt, evidence?}`: the action was sent to the responsible party |
+| `acceptance` | `{confirmedAt, evidence}`: acceptance was confirmed; `evidence` needs 1–50 items |
+| `lastReminderAt` | Time of the most recent reminder |
+| `nextCheckAt` | When the agent should check this action again |
+
+Timestamps are ISO 8601 date-times with `Z` or an offset. Evidence items use the
+`{label, url}` link-item rules above: HTTPS only, no credentials, and extra item
+fields are preserved. `handoff` and `acceptance` reject unknown keys, so a
+handoff cannot carry an acceptance flag. `null` or a missing key means not
+recorded. Invalid values return `invalid_arguments` before any record, audit,
+version or WebSocket change. To keep the published tool input schema unchanged,
+the store write boundary checks these keys instead of `upsert_record.patch`.
+Non-object `nextAction` values and objects without these keys keep their
+previous behavior.
+
+These values are separate from the task `dueDate` and from `checkedAt` and
+`lastCheck`, which only `check_record` writes. Follow-up writes never change them.
+Missing evidence means unknown. Only an `acceptance` with evidence confirms
+acceptance; a sent handoff never implies it. `followUpStatus(data)` in
+`@supervisor/core/next-action` returns this read-time interpretation without
+rewriting stored data. Each value is reported as either `sent` or `confirmed`,
+or as `unknown`. It returns `null` when there is no object `nextAction` or when
+`state` is `done`. Raw MCP reads return the stored data unchanged.
+
+Under the existing shallow merge, each write replaces the whole `nextAction`.
+Every transition is a revision-checked `upsert_record`, and you should read the
+record back after each one:
+
+- Handoff sent: add `handoff` and, usually, `nextCheckAt`.
+- Reminder or reschedule: resend the current `nextAction` with a new
+  `lastReminderAt` and/or `nextCheckAt`. Existing handoff and acceptance
+  evidence is kept only if you resend it.
+- Acceptance confirmed: add `acceptance` with its evidence.
+- Replace the action: send the new `label` and `responsible` without the old
+  `handoff`, `acceptance` or reminder fields.
+- Completion: send `{"state":"done","nextAction":null}`. This prevents stale
+  reminders from carrying forward.
+
+A retried write with an already used `expectedRev` returns `rev_conflict` with
+`currentRev` and changes nothing. Reread the record; if the event is already
+recorded, do not send it again.
+
+```json
+{
+  "nextAction": {
+    "label": "Review results",
+    "responsible": "Sample reviewer",
+    "handoff": {"sentAt": "2026-03-10T09:00:00Z", "evidence": [{"label": "Message", "url": "https://example.com/message"}]},
+    "acceptance": {"confirmedAt": "2026-03-10T11:00:00Z", "evidence": [{"label": "Reply", "url": "https://example.com/reply"}]},
+    "lastReminderAt": "2026-03-10T10:00:00Z",
+    "nextCheckAt": "2026-03-11T09:00:00Z"
+  }
+}
+```
+
 ## Typed task relationships
 
 These backend tools are additive changes on main, not yet in a stable release.

@@ -5,6 +5,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { fixture, actor } from './fixture.mjs';
 import { runtime } from './runtime.mjs';
 import { readFileSync } from 'node:fs';
+import { followUpStatus } from '@supervisor/core/next-action';
 
 let keys, mf, base, token, client, otherKey;
 beforeAll(async () => {
@@ -105,6 +106,91 @@ describe('SQLite DO via real MCP SDK', () => {
     const { tools } = await client.listTools();
     expect(tools.find(t => t.name === 'upsert_record').inputSchema.properties.patch.properties).toHaveProperty('dueDate');
     expect(tools.find(t => t.name === 'upsert_record').description).toContain('dueDate');
+  });
+
+  it('tracks handoff, acceptance and follow-up timing on nextAction with revision-checked readback', async () => {
+    const id = 'synthetic:follow-up';
+    const message = [{ label: 'Handoff message', url: 'https://example.com/message' }];
+    const reply = [{ label: 'Accepted in thread', url: 'https://example.com/reply' }];
+    const action = { label: 'Review results', responsible: 'Sample reviewer', links: { Slack: { state: 'missing' } } };
+    let current = await create(id, { name: 'Task', state: 'review', dueDate: '2026-03-20', nextAction: action });
+    expect(followUpStatus(current.data)).toMatchObject({ handoff: { status: 'unknown' }, acceptance: { status: 'unknown' } });
+    current = (await tool('check_record', { id, expectedRev: 1, source: 'manual', result: 'Source checked' })).value;
+    const { checkedAt, data: { lastCheck } } = current;
+    const transition = async (patch, changedFields = ['data.nextAction']) => {
+      const rev = current.rev;
+      const result = await tool('upsert_record', { id, expectedRev: rev, patch });
+      expect(result.failed).toBe(false);
+      expect(result.value.rev).toBe(rev + 1);
+      expect((await tool('get_record', { id })).value).toEqual(result.value);
+      expect((await tool('list_records', { prefix: id })).value).toEqual([result.value]);
+      const history = await audit(id);
+      expect(history[0]).toMatchObject({ tool: 'upsert_record', fromRev: rev, toRev: rev + 1, changedFields: [...changedFields, 'rev', 'updatedAt'] });
+      // Retrying the same event with its consumed revision conflicts without mutation or audit.
+      expect(await tool('upsert_record', { id, expectedRev: rev, patch })).toEqual({ failed: true, value: { error: 'rev_conflict', currentRev: rev + 1 } });
+      expect((await tool('get_record', { id })).value).toEqual(result.value);
+      expect(await audit(id)).toHaveLength(history.length);
+      current = result.value;
+      // Follow-up timing never touches the task due date or the last source check.
+      expect(current.data.dueDate).toBe('2026-03-20');
+      expect(current.checkedAt).toBe(checkedAt);
+      expect(current.data.lastCheck).toEqual(lastCheck);
+      return current.data.nextAction;
+    };
+    const rejected = async patch => {
+      const before = (await tool('get_record', { id })).value, history = await audit(id);
+      expect(await tool('upsert_record', { id, expectedRev: before.rev, patch })).toEqual({ failed: true, value: { error: 'invalid_arguments' } });
+      expect((await tool('get_record', { id })).value).toEqual(before);
+      expect(await audit(id)).toHaveLength(history.length);
+    };
+
+    const handoff = { sentAt: '2026-03-10T09:00:00Z', evidence: message };
+    const sent = await transition({ nextAction: { ...action, handoff, nextCheckAt: '2026-03-11T09:00:00Z' } });
+    expect(sent).toEqual({ ...action, handoff, nextCheckAt: '2026-03-11T09:00:00Z' });
+    // A sent message alone never implies acceptance, and cannot smuggle one in.
+    expect(followUpStatus(current.data)).toMatchObject({ handoff: { status: 'sent' }, acceptance: { status: 'unknown' } });
+    await rejected({ nextAction: { ...sent, handoff: { ...handoff, accepted: true } } });
+    await rejected({ nextAction: { ...sent, acceptance: { confirmedAt: '2026-03-11T08:00:00Z' } } });
+    await rejected({ nextAction: { ...sent, acceptance: { confirmedAt: '2026-03-11T08:00:00Z', evidence: [] } } });
+    await rejected({ nextAction: { ...sent, nextCheckAt: '2026-03-12' } });
+
+    // Repeated reminders replace the last reminder; rescheduling keeps evidence.
+    const reminded = await transition({ nextAction: { ...sent, lastReminderAt: '2026-03-11T09:00:00Z', nextCheckAt: '2026-03-12T09:00:00Z' } });
+    const remindedAgain = await transition({ nextAction: { ...reminded, lastReminderAt: '2026-03-12T09:00:00Z', nextCheckAt: '2026-03-13T09:00:00Z' } });
+    expect(remindedAgain).toEqual({ ...action, handoff, lastReminderAt: '2026-03-12T09:00:00Z', nextCheckAt: '2026-03-13T09:00:00Z' });
+    const rescheduled = await transition({ nextAction: { ...remindedAgain, nextCheckAt: '2026-03-16T09:00:00Z' } });
+    expect(rescheduled).toEqual({ ...remindedAgain, nextCheckAt: '2026-03-16T09:00:00Z' });
+    expect(followUpStatus(current.data).acceptance).toEqual({ status: 'unknown' });
+
+    const acceptance = { confirmedAt: '2026-03-13T10:00:00Z', evidence: reply };
+    const accepted = await transition({ nextAction: { ...rescheduled, acceptance } });
+    expect(accepted).toEqual({ ...rescheduled, acceptance });
+    expect(followUpStatus(current.data)).toMatchObject({ handoff: { status: 'sent', evidence: message }, acceptance: { status: 'confirmed', evidence: reply } });
+
+    // Replacing the action drops the previous action's handoff, acceptance and reminders.
+    const replacement = { label: 'Deploy preview', responsible: 'Sample operator', nextCheckAt: '2026-03-17T09:00:00Z' };
+    expect(await transition({ nextAction: replacement })).toEqual(replacement);
+    expect(followUpStatus(current.data)).toEqual({ action: 'Deploy preview', responsible: 'Sample operator', handoff: { status: 'unknown' }, acceptance: { status: 'unknown' }, lastReminderAt: null, nextCheckAt: '2026-03-17T09:00:00Z' });
+
+    // Completion clears the action without carrying stale reminders forward.
+    expect(await transition({ state: 'done', nextAction: null }, ['data.nextAction', 'data.state'])).toBeNull();
+    expect(current.data).toEqual({ name: 'Task', state: 'done', dueDate: '2026-03-20', nextAction: null, lastCheck });
+    expect(followUpStatus(current.data)).toBeNull();
+  });
+
+  it('keeps older nextAction records and clients working unchanged', async () => {
+    const id = 'synthetic:legacy-next-action';
+    const legacy = { label: 'Legacy review', isViewer: true, links: { preview: { state: 'not_relevant' } }, custom: { keep: true } };
+    const original = await create(id, { name: 'Legacy', nextAction: legacy });
+    expect(original.data.nextAction).toEqual(legacy);
+    const updated = await tool('upsert_record', { id, expectedRev: 1, patch: { status: 'Updated' } });
+    expect(updated.value.data.nextAction).toEqual(legacy);
+    expect(followUpStatus(updated.value.data)).toEqual({ action: 'Legacy review', responsible: null, handoff: { status: 'unknown' }, acceptance: { status: 'unknown' }, lastReminderAt: null, nextCheckAt: null });
+    const text = await tool('upsert_record', { id, expectedRev: 2, patch: { nextAction: 'Legacy text action' } });
+    expect(text.failed).toBe(false);
+    expect((await tool('get_record', { id })).value).toEqual(text.value);
+    const { tools } = await client.listTools();
+    expect(tools.find(t => t.name === 'upsert_record').inputSchema.properties.patch.properties).not.toHaveProperty('nextAction');
   });
 
   it('collects the first category match after earlier nonmatching IDs with limit 1', async () => {

@@ -16,8 +16,8 @@ export type RequestedPrincipal = z.infer<typeof requestedPrincipal>;
 // Check controls before trimming so leading/trailing control characters cannot disappear.
 export const category = z.string().regex(CATEGORY_CHARACTERS).trim().min(1).max(CATEGORY_MAX_LENGTH);
 const linkName = z.string().min(1).max(CATEGORY_MAX_LENGTH).regex(CATEGORY_CHARACTERS).refine(value => value.trim().length > 0, 'Expected a nonblank name');
-const linkLabel = z.string().min(1).max(200).regex(CATEGORY_CHARACTERS).refine(value => value.trim().length > 0, 'Expected a nonblank label');
-const linkItem = z.object({ label: linkLabel, url: z.string().url() }).catchall(z.unknown()).refine(usableLink, 'Expected an HTTPS URL without credentials');
+export const linkLabel = z.string().min(1).max(200).regex(CATEGORY_CHARACTERS).refine(value => value.trim().length > 0, 'Expected a nonblank label');
+export const linkItem = z.object({ label: linkLabel, url: z.string().url() }).catchall(z.unknown()).refine(usableLink, 'Expected an HTTPS URL without credentials');
 export const linkGroups = z.record(linkName, z.array(linkItem));
 // Other record fields remain extensible; known fields are validated on writes.
 export const recordPatch = z.object({ links: linkGroups.optional(), category: category.nullable().optional(), dueDate: z.string().refine(value => parseDueDate(value) !== null, 'Expected a real calendar date in YYYY-MM-DD format').nullable().optional(), requestedFrom: requestedFrom.optional(), waitingOnYou: z.never().optional(), relationships: z.never().optional() }).catchall(z.unknown());

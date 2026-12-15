@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { canonical } from '@supervisor/core/canonical';
 import { DurableObject } from 'cloudflare:workers';
 import { matchesCategory } from '@supervisor/core/category';
+import { validateNextAction } from '@supervisor/core/next-action';
 import { schemas, isWrite, StoreError, taskSummary, type Tool, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
 
 type Row = { id: string; data: string; rev: number; checkedAt: string | null; updatedAt: string };
@@ -742,6 +743,8 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       const patch = (args as { patch: object }).patch;
       if (this.env.ATTACHMENTS_ENABLED === 'true' && Object.hasOwn(patch, 'attachmentCount')) throw new StoreError('invalid_arguments');
       if (Object.hasOwn(patch, 'checkedAt') || Object.hasOwn(patch, 'lastCheck')) throw new StoreError('checkedAt_requires_check_tool');
+      // Enforced here rather than in recordPatch so the advertised tool schema stays unchanged.
+      validateNextAction((patch as { nextAction?: unknown }).nextAction);
     }
     // Synchronous SQLite transaction: revision test, record and audit commit together.
     const result = this.ctx.storage.transactionSync(() => {
