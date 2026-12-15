@@ -1,5 +1,6 @@
 import { translate, stateKey, lifecycleLabel, type Locale } from '@supervisor/core/i18n';
 import { waitingOnYou } from '@supervisor/core/identity';
+import { followUpStatus } from '@supervisor/core/next-action';
 import { taskSummary, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
 
 import { build } from './build';
@@ -14,6 +15,9 @@ export function dashboardData(snapshot: { version: number; records: (RecordValue
     generatedAt: new Date().toISOString(), sourceRevision: `do:${version}`,
     repository: null, sourceCoverage: [],
     records: records.map(r => {
+      // Read-time follow-up interpretation; a stored `followUp` key never reaches the UI.
+      const { followUp: _stored, ...data } = r.data;
+      const followUp = followUpStatus(r.data);
       const claim = r.data.lastCheck as Record<string, unknown> | undefined;
       const claimed = claim && typeof claim === 'object' && 'actor' in claim;
       const summary = taskSummary(r);
@@ -23,7 +27,7 @@ export function dashboardData(snapshot: { version: number; records: (RecordValue
         recordId: r.id, project: '', agent: '', kind: translate(locale, 'task'),
         goal: '', owner: '', status: '', nextStep: '', waitingOn: '',
         sourceAt: null, evidenceType: 'recorded_evidence', independentFunctionalTest: false,
-        ...r.data, ...summary, links: normalizeLinks(r.data.links), checkedAt: r.checkedAt, rev: r.rev, updatedAt: r.updatedAt,
+        ...data, ...summary, links: normalizeLinks(r.data.links), checkedAt: r.checkedAt, rev: r.rev, updatedAt: r.updatedAt,
         stateLabel: lifecycleLabel(locale, summary.state),
         // Preserve stored check wording separately; no migration of existing records.
         checkLabel: typeof r.data.stateLabel === 'string' ? r.data.stateLabel : null,
@@ -33,6 +37,8 @@ export function dashboardData(snapshot: { version: number; records: (RecordValue
         // Always overwrite any stored/client-supplied projection.
         waitingOnYou: waitingOnYou(r.data, viewer),
         relationships: r.relationships ?? [],
+        // Omitted when absent so records without follow-up keep their existing shape.
+        ...(followUp ? { followUp } : {}),
         ...(attachments ? { attachmentCount: r.attachmentCount ?? 0 } : {}),
       };
     }),

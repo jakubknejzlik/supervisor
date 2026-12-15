@@ -269,6 +269,15 @@ rewriting stored data. Each value is reported as either `sent` or `confirmed`,
 or as `unknown`. It returns `null` when there is no object `nextAction` or when
 `state` is `done`. Raw MCP reads return the stored data unchanged.
 
+The dashboard data adds this interpretation as `followUp` on records where it is
+not `null`. It always replaces any stored `followUp` key. Rows and details show
+the next-step owner, whether the handoff was sent or accepted, the last reminder
+and the next check in the display time zone. A next check in the past is shown as
+overdue owner work. This is separate from the "On you" marker, which still comes
+only from `requestedFrom`. Open records with no next action, `nextStep` or
+`waitingOn` are marked as missing a next step. Paused, deferred and backlog records
+show neither warning, and completed records show no follow-up at all.
+
 Under the existing shallow merge, each write replaces the whole `nextAction`.
 Every transition is a revision-checked `upsert_record`, and you should read the
 record back after each one:

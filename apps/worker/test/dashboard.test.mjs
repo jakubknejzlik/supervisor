@@ -50,3 +50,29 @@ it('overwrites legacy relationship payloads with the computed projection without
   expect(dashboardData({ version: 1, records: [{ ...record, relationships }] }).records[0].relationships).toEqual(relationships);
   expect(JSON.stringify(record)).toBe(before);
 });
+
+it('projects follow-up status for open next actions only and never trusts a stored projection', () => {
+  const rec = (id, data) => ({ id, data, rev: 1, checkedAt: null, updatedAt: '2026-12-01T00:00:00Z' });
+  const handoff = { sentAt: '2026-03-10T09:00:00Z', evidence: [{ label: 'Message', url: 'https://example.com/message' }] };
+  const acceptance = { confirmedAt: '2026-03-10T11:00:00Z', evidence: [{ label: 'Reply', url: 'https://example.com/reply' }] };
+  const spoofed = { action: 'Spoofed', acceptance: { status: 'confirmed', confirmedAt: '2026-03-10T11:00:00Z', evidence: [] } };
+  const viewer = { issuer: 'https://issuer.example', sub: 'sample-user', email: 'sample@example.com' };
+  const requestedFrom = [{ issuer: viewer.issuer, sub: viewer.sub }];
+  const records = [
+    rec('sample:pending', { state: 'running', requestedFrom, followUp: spoofed, nextAction: { label: 'Review results', responsible: 'Sample reviewer', handoff, nextCheckAt: '2026-03-11T09:00:00Z' } }),
+    rec('sample:accepted', { state: 'review', nextAction: { label: 'Review results', who: 'Legacy reviewer', handoff, acceptance, lastReminderAt: '2026-03-10T10:00:00Z' } }),
+    rec('sample:done', { state: 'done', followUp: spoofed, nextAction: { label: 'Review results', handoff, nextCheckAt: '2026-03-11T09:00:00Z' } }),
+    rec('sample:legacy', { state: 'running', nextStep: 'Legacy step', followUp: spoofed }),
+  ];
+  const before = JSON.stringify(records);
+  const out = dashboardData({ version: 1, records }, viewer).records;
+  expect(out[0].followUp).toEqual({ action: 'Review results', responsible: 'Sample reviewer', handoff: { status: 'sent', ...handoff }, acceptance: { status: 'unknown' }, lastReminderAt: null, nextCheckAt: '2026-03-11T09:00:00Z' });
+  // A pending acceptance keeps the existing waiting-on-you projection.
+  expect(out[0].waitingOnYou).toBe(true);
+  expect(out[1].followUp).toMatchObject({ responsible: 'Legacy reviewer', acceptance: { status: 'confirmed', ...acceptance }, lastReminderAt: '2026-03-10T10:00:00Z' });
+  expect(out[1].waitingOnYou).toBe(false);
+  // Completed and legacy records carry no follow-up key, so no stale state reaches the dashboard.
+  for (const record of out.slice(2)) expect(Object.hasOwn(record, 'followUp')).toBe(false);
+  expect(out[3].nextStep).toBe('Legacy step');
+  expect(JSON.stringify(records)).toBe(before);
+});

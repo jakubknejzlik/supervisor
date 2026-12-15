@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { groupCategories } from '@supervisor/core/category';
-import { SupervisorLive as policy, SupervisorTheme as theme, compareRecords, recordStateLabel, recordCheckDetails, matchesRecordFilters } from '../src/app.js';
+import { SupervisorLive as policy, SupervisorTheme as theme, compareRecords, recordStateLabel, recordCheckDetails, matchesRecordFilters, followUpView } from '../src/app.js';
 it('client version gating ignores duplicates, stale and malformed changes', () => {
   for (const event of [{ type: 'changed', version: 4 }, { type: 'changed', version: 5 }, { type: 'other', version: 6 }, { type: 'changed', version: '6' }, { type: 'changed', version: NaN }, null]) expect(policy.needsRefresh(event, 5)).toBe(false);
   expect(policy.needsRefresh({ type: 'changed', version: 6, ids: [] }, 5)).toBe(true);
@@ -132,4 +132,53 @@ it('searches the group label while retaining the raw agent spelling', () => {
   const search = query => records.filter(r => matchesRecordFilters(r, { query }, groups.get(r)));
   expect(search('Qrs')).toEqual(records);
   expect(search('Q.R.S.')).toEqual([records[0]]);
+});
+
+const now = Date.parse('2026-03-12T12:00:00Z');
+const sent = { status: 'sent', sentAt: '2026-03-10T09:00:00Z', evidence: [{ label: 'Message', url: 'https://example.com/message' }] };
+const confirmed = { status: 'confirmed', confirmedAt: '2026-03-10T11:00:00+01:00', evidence: [{ label: 'Reply', url: 'https://example.com/reply' }, { label: 'Unsafe', url: 'http://example.com/unsafe' }] };
+const projected = (overrides = {}) => ({ action: 'Review results', responsible: 'Sample reviewer', handoff: { status: 'unknown' }, acceptance: { status: 'unknown' }, lastReminderAt: null, nextCheckAt: null, ...overrides });
+it('derives sent versus accepted, owner, reminder and next check from the follow-up projection', () => {
+  const pending = followUpView({ state: 'running', nextAction: { label: 'Review results' }, followUp: projected({ handoff: sent, lastReminderAt: '2026-03-11T09:00:00Z', nextCheckAt: '2026-03-13T09:00:00Z' }) }, now);
+  expect(pending).toEqual({
+    tracked: true, responsible: 'Sample reviewer', handoff: 'pending', sentAt: sent.sentAt, acceptedAt: null,
+    sentEvidence: sent.evidence, acceptedEvidence: [], lastReminderAt: '2026-03-11T09:00:00Z', nextCheckAt: '2026-03-13T09:00:00Z', overdue: false, missing: false,
+  });
+  const accepted = followUpView({ state: 'review', followUp: projected({ handoff: sent, acceptance: confirmed }) }, now);
+  expect(accepted).toMatchObject({ handoff: 'accepted', acceptedAt: confirmed.confirmedAt, acceptedEvidence: [confirmed.evidence[0]], overdue: false, missing: false });
+  expect(followUpView({ state: 'running', followUp: projected() }, now)).toMatchObject({ handoff: 'unknown', sentAt: null, overdue: false });
+});
+it('marks overdue owner work and missing next steps only while the record is active', () => {
+  const overdue = projected({ handoff: sent, acceptance: confirmed, nextCheckAt: '2026-03-12T11:59:59Z' });
+  expect(followUpView({ state: 'running', followUp: overdue }, now).overdue).toBe(true);
+  // Offsets are compared as instants: 13:30+02:00 is 11:30Z, already past.
+  expect(followUpView({ state: 'running', followUp: projected({ nextCheckAt: '2026-03-12T13:30:00+02:00' }) }, now).overdue).toBe(true);
+  expect(followUpView({ state: 'running', followUp: projected({ nextCheckAt: '2026-03-12T12:00:00Z' }) }, now).overdue).toBe(false);
+  expect(followUpView({ state: 'running', followUp: projected({ action: null }) }, now).missing).toBe(true);
+  expect(followUpView({ state: 'running', nextStep: '', waitingOn: '' }, now)).toMatchObject({ tracked: false, missing: true, overdue: false });
+  for (const state of ['paused', 'deferred', 'backlog']) {
+    expect(followUpView({ state, followUp: { ...overdue, action: null } }, now)).toMatchObject({ tracked: true, overdue: false, missing: false });
+  }
+  // Completed records never carry warnings, even from a stale snapshot that still has a projection.
+  expect(followUpView({ state: 'done', followUp: overdue }, now)).toBeNull();
+  expect(followUpView({ state: 'done', nextStep: '' }, now)).toBeNull();
+});
+it('keeps requests for your decision separate from overdue owner work', () => {
+  const overdue = { name: 'Overdue owner work', state: 'running', waitingOnYou: false, followUp: projected({ handoff: sent, nextCheckAt: '2026-03-01T00:00:00Z' }) };
+  const decision = { name: 'Decision for you', state: 'decision', waitingOnYou: true, followUp: projected({ handoff: sent, nextCheckAt: '2026-03-20T00:00:00Z' }) };
+  expect(followUpView(overdue, now).overdue).toBe(true);
+  expect(followUpView(decision, now)).toMatchObject({ overdue: false, handoff: 'pending' });
+  // A pending acceptance or an overdue check never changes the existing waiting-on-you pin or filter.
+  expect([overdue, decision].toSorted((a, b) => compareRecords(a, b, 'name', 'en')).map(r => r.name)).toEqual(['Decision for you', 'Overdue owner work']);
+  expect([overdue, decision].filter(r => matchesRecordFilters(r, { you: true }))).toEqual([decision]);
+});
+it('reads legacy and malformed records without inventing follow-up state', () => {
+  const unknown = { tracked: false, responsible: null, handoff: 'unknown', sentAt: null, acceptedAt: null, sentEvidence: [], acceptedEvidence: [], lastReminderAt: null, nextCheckAt: null, overdue: false, missing: false };
+  // Older snapshots have no projection; legacy next-step text and waitingOn still count as a next step.
+  expect(followUpView({ state: 'running', nextStep: 'Legacy next step' }, now)).toEqual(unknown);
+  expect(followUpView({ state: 'running', waitingOn: 'Sample reviewer' }, now)).toEqual(unknown);
+  expect(followUpView({ state: 'running', nextAction: { label: 'Legacy action', isViewer: true } }, now)).toEqual(unknown);
+  for (const followUp of [null, 'accepted', [], 42]) expect(followUpView({ state: 'running', nextStep: 'Next', followUp }, now)).toEqual(unknown);
+  expect(followUpView({ state: 'running', followUp: { action: 'Next', handoff: { status: 'sent', sentAt: 'yesterday' }, acceptance: { status: 'confirmed', confirmedAt: 7 }, nextCheckAt: 'soon', lastReminderAt: 1, responsible: ' ' } }, now))
+    .toEqual({ ...unknown, tracked: true });
 });

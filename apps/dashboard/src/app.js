@@ -56,6 +56,36 @@ export function recordCheckDetails(record, locale) {
   return details;
 }
 
+// The Worker projects `followUp` with the core rules; the browser bundle stays zod-free.
+// Overdue is derived at render time. Waiting-on-you stays the server's separate request flag.
+const quietStates = ['done', 'paused', 'deferred', 'backlog'];
+const usableText = value => typeof value === 'string' && value.trim() ? value : null;
+const instant = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
+const evidenceOf = value => Array.isArray(value?.evidence) ? value.evidence.filter(usableLink) : [];
+export function followUpView(record, now = Date.now()) {
+  // Completed records never carry follow-up warnings, whatever an older snapshot contains.
+  if (!record || record.state === 'done') return null;
+  const followUp = record.followUp && typeof record.followUp === 'object' && !Array.isArray(record.followUp) ? record.followUp : null;
+  const active = !quietStates.includes(record.state);
+  const action = usableText(followUp?.action) ?? usableText(record.nextAction?.label) ?? usableText(record.nextStep);
+  const acceptedAt = followUp?.acceptance?.status === 'confirmed' ? instant(followUp.acceptance.confirmedAt) : null;
+  const sentAt = followUp?.handoff?.status === 'sent' ? instant(followUp.handoff.sentAt) : null;
+  const nextCheckAt = instant(followUp?.nextCheckAt);
+  return {
+    tracked: followUp !== null,
+    responsible: usableText(followUp?.responsible),
+    handoff: acceptedAt ? 'accepted' : sentAt ? 'pending' : 'unknown',
+    sentAt, acceptedAt,
+    sentEvidence: sentAt ? evidenceOf(followUp.handoff) : [],
+    acceptedEvidence: acceptedAt ? evidenceOf(followUp.acceptance) : [],
+    lastReminderAt: instant(followUp?.lastReminderAt),
+    nextCheckAt,
+    overdue: active && nextCheckAt !== null && Date.parse(nextCheckAt) < now,
+    // A legacy waitingOn note still records what happens next.
+    missing: active && !action && !usableText(record.waitingOn),
+  };
+}
+
 // Pure policy functions shared with the Node unit tests.
 export const SupervisorLive = Object.freeze({
   needsRefresh(event, current) {
@@ -178,6 +208,44 @@ if (typeof document !== 'undefined') {
     items.forEach(item => { const link = safeLink(item); if (link) list.append(link); });
     container.append(list);
   }
+  function timeNode(value) {
+    const node = el('time', formatDate(value)); node.dateTime = value; return node;
+  }
+  const handoffLabel = view => view.handoff === 'accepted' ? t('handoffAccepted') : view.handoff === 'pending' ? t('handoffPending') : t('handoffMissing');
+  // Owner work and its timing, separate from the server's waiting-on-you request.
+  function followUpSummary(record) {
+    const view = followUpView(record);
+    if (!view || (!view.tracked && !view.missing)) return null;
+    const box = el('div', undefined, 'follow-up');
+    if (view.missing) box.append(el('span', t('nextStepMissing'), 'badge followup-missing'));
+    if (!view.tracked) return box;
+    box.append(el('span', t('nextStepOwner', { who: view.responsible || t('missing') }), 'follow-up-owner' + (view.responsible ? '' : ' missing')),
+      el('span', handoffLabel(view), 'badge handoff-' + view.handoff));
+    if (view.overdue) box.append(el('span', t('followUpOverdue'), 'badge followup-overdue'));
+    if (view.lastReminderAt) { const item = el('span', t('lastReminder') + ': ', 'follow-up-time last-reminder'); item.append(timeNode(view.lastReminderAt)); box.append(item); }
+    if (view.nextCheckAt) { const item = el('span', t('nextCheck') + ': ', 'follow-up-time next-check'); item.append(timeNode(view.nextCheckAt)); box.append(item); }
+    return box;
+  }
+  function followUpDetails(record) {
+    const view = followUpView(record);
+    if (!view || (!view.tracked && !view.missing)) return null;
+    const list = el('dl', undefined, 'record-metadata follow-up-details');
+    const item = (label, ...values) => {
+      const row = el('div'), value = el('dd'); value.append(...values);
+      row.append(el('dt', label), value); list.append(row); return value;
+    };
+    if (view.missing) item(t('nextStep'), el('span', t('nextStepMissing'), 'badge followup-missing'));
+    if (!view.tracked) return list;
+    item(t('responsible'), view.responsible || el('span', t('missing'), 'missing'));
+    const sent = item(t('handoffSent'), view.sentAt ? timeNode(view.sentAt) : el('span', t('missing'), 'missing'));
+    if (view.sentEvidence.length) linkList(sent, view.sentEvidence);
+    const accepted = item(t('acceptance'), el('span', handoffLabel(view), 'badge handoff-' + view.handoff));
+    if (view.acceptedAt) { accepted.append(' '); accepted.append(timeNode(view.acceptedAt)); linkList(accepted, view.acceptedEvidence); }
+    item(t('lastReminder'), view.lastReminderAt ? timeNode(view.lastReminderAt) : el('span', t('missing'), 'missing'));
+    const check = item(t('nextCheck'), view.nextCheckAt ? timeNode(view.nextCheckAt) : el('span', t('missing'), 'missing'));
+    if (view.overdue) check.append(' ', el('span', t('followUpOverdue'), 'badge followup-overdue'));
+    return list;
+  }
   function updateStates() {
     const selected = controls.state.selectedIndex > 0 ? controls.state.value : null;
     const labels = new Map(records.map(r => [r.state, stateLabel(r)]));
@@ -274,6 +342,8 @@ if (typeof document !== 'undefined') {
     next.className = 'modal-next-action';
     if (record.nextAction?.label || record.waitingOn) next.append(el('p', record.nextAction?.label || t('waitingOn', { who: record.waitingOn }), 'waiting'));
     appendRecordAction(next, record);
+    const followUp = followUpDetails(record);
+    if (followUp) next.append(followUp);
     section(t('lastResult'), record.status);
     const context = section(t('context'), record.goal);
     const metadata = el('dl', undefined, 'record-metadata');
@@ -360,6 +430,8 @@ if (typeof document !== 'undefined') {
     if (record.implementer || record.nextAction) tags.append(el('span', t('implementer', { who: record.implementer || t('missing') }), record.implementer ? 'person' : 'person missing'));
     if (record.jiraAssignee) tags.append(el('span', t('jiraAssignee', { who: record.jiraAssignee }), 'person'));
     if (record.nextAction) name.append(el('span', record.nextAction.label, 'badge ' + (needsYou(record) ? 'waiting-you' : 'waiting-other')));
+    const followUp = followUpSummary(record);
+    if (followUp) name.append(followUp);
     const status = cell(t('state'), 'status-cell');
     status.append(el('span', stateLabel(record), 'badge state-' + record.state));
     const checked = cell(t('checked'), 'checked-cell');
