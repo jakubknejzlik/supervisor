@@ -176,7 +176,8 @@ The current tools are:
 <!-- install-guide:tools -->
 ```text
 list_records, get_record, upsert_record, delete_record, check_record, get_audit,
-list_task_relationships, add_task_relationship, remove_task_relationship
+list_task_relationships, add_task_relationship, remove_task_relationship,
+list_supervision_items
 ```
 
 With attachments enabled, the same connection additionally lists:

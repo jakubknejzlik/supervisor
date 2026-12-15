@@ -3,6 +3,8 @@ import { canonical } from '@supervisor/core/canonical';
 import { DurableObject } from 'cloudflare:workers';
 import { matchesCategory } from '@supervisor/core/category';
 import { validateNextAction } from '@supervisor/core/next-action';
+import { displayTimezone } from '@supervisor/core/i18n';
+import { supervisionItem, encodeSupervisionCursor, decodeSupervisionCursor, SUPERVISION_PAGE_DEFAULT, SUPERVISION_SCAN_MAX, type SupervisionItem } from '@supervisor/core/supervision';
 import { schemas, isWrite, StoreError, taskSummary, type Tool, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
 
 type Row = { id: string; data: string; rev: number; checkedAt: string | null; updatedAt: string };
@@ -81,7 +83,7 @@ const reservationView = (p: PendingRow): UploadReservation => ({ operationId: p.
 const fileView = (f: FileRow): FileMetadata => ({ id: f.id, name: f.name, size: f.size, sha256: f.sha256, contentType: f.content_type, classification: f.classification, state: f.state, creator: { issuer: f.actor_issuer, sub: f.actor_subject }, createdAt: f.created_at });
 
 type Tombstone = { object_key: string; file_id: string; generation: number; status: 'claimed' | 'swept'; state: 'deleting' | 'deleted'; next_sweep_at: number; sweep_delay: number };
-export type StoreEnv = { ATTACHMENTS?: R2Bucket; ATTACHMENTS_ENABLED?: string };
+export type StoreEnv = { ATTACHMENTS?: R2Bucket; ATTACHMENTS_ENABLED?: string; DISPLAY_TIMEZONE?: string };
 export class SupervisorStore extends DurableObject<StoreEnv> {
   constructor(ctx: DurableObjectState, env: StoreEnv) {
     super(ctx, env);
@@ -728,6 +730,21 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
         return matches;
       }
       return sql.exec<Row>('SELECT * FROM records WHERE instr(id, ?) = 1 ORDER BY id LIMIT ?', prefix, limit).toArray().map(decode);
+    }
+    if (tool === 'list_supervision_items') {
+      const { limit = SUPERVISION_PAGE_DEFAULT, cursor } = args as { limit?: number; cursor?: string };
+      const position = cursor === undefined ? { after: '', asOf: Date.now() } : decodeSupervisionCursor(cursor);
+      if (!position) throw new StoreError('invalid_arguments');
+      // Read-only keyset scan in binary ID order: no write, audit, version or broadcast.
+      const rows = sql.exec<Row>('SELECT * FROM records WHERE id > ? ORDER BY id LIMIT ?', position.after, SUPERVISION_SCAN_MAX + 1).toArray();
+      const timezone = displayTimezone(this.env.DISPLAY_TIMEZONE), items: SupervisionItem[] = [];
+      let scanned = 0;
+      while (scanned < Math.min(rows.length, SUPERVISION_SCAN_MAX) && items.length < limit) {
+        const item = supervisionItem(decode(rows[scanned++]), position.asOf, timezone, identity);
+        if (item) items.push(item);
+      }
+      const nextCursor = scanned < rows.length ? encodeSupervisionCursor(rows[scanned - 1].id, position.asOf) : null;
+      return { asOf: new Date(position.asOf).toISOString(), items, nextCursor };
     }
     if (tool === 'get_record') {
       const row = this.row((args as { id: string }).id);

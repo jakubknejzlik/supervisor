@@ -1,8 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dashboardData } from '../src/dashboard.ts';
 import { SupervisorLive, compareRecords } from '../../dashboard/src/app.js';
 import { followUpStatus } from '@supervisor/core/next-action';
+import { supervisionItem } from '@supervisor/core/supervision';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class { constructor(ctx) { this.ctx = ctx; } } }));
 import { SupervisorStore } from '../src/store.ts';
@@ -194,4 +195,126 @@ it('never reads older stored acceptance backed only by the handoff message, or d
   }
   expect(raw()).toEqual(before);
   expect(db.prepare('SELECT count(*) AS n FROM audit').get().n).toBe(0);
+});
+
+describe('list_supervision_items', () => {
+  const NOW = Date.parse('2026-03-10T12:00:00Z');
+  const reader = { ...identity, issuer: 'https://synthetic.example', sub: 'reader', clientId: null };
+  const handoff = { sentAt: '2026-03-09T09:00:00Z', evidence: [{ label: 'Message', url: 'https://example.com/message' }] };
+  const acceptance = { confirmedAt: '2026-03-09T10:00:00Z', evidence: [{ label: 'Reply', url: 'https://example.com/reply' }] };
+  const label = fields => ({ label: 'Review results', responsible: 'Sample reviewer', ...fields });
+  const rows = {
+    'a:check-due': { owner: 'Sample operator', nextAction: label({ nextCheckAt: '2026-03-10T12:00:00Z' }) },
+    'b:future-wait': { nextAction: label({ nextCheckAt: '2026-03-10T12:00:00.001Z' }) },
+    'c:retry-scheduled': { nextAction: label({ handoff, lastReminderAt: '2026-03-10T09:00:00Z', nextCheckAt: '2026-03-11T09:00:00Z' }) },
+    'd:handoff-due': { nextAction: label({ handoff, lastReminderAt: '2026-03-10T09:00:00Z', nextCheckAt: '2026-03-10T11:59:59Z' }) },
+    'e:done': { state: 'done', dueDate: '2026-03-01', nextAction: label({ handoff, nextCheckAt: '2026-03-01T00:00:00Z' }) },
+    'f:legacy-next-step': { name: 'Legacy', nextStep: 'Inspect live updates' },
+    'g:legacy-missing': { name: 'Legacy', status: 'Older record without a next step' },
+    'h:commitment': { dueDate: '2026-03-09', nextAction: label() },
+    'i:decision': { dueDate: '2026-03-01', requestedFrom: [{ issuer: reader.issuer, sub: reader.sub }], nextAction: label() },
+    'j:accepted': { nextAction: label({ handoff, acceptance, nextCheckAt: '2026-03-11T00:00:00Z' }) },
+    'k:legacy-text': { nextAction: { text: 'Inspect the plan', who: 'Operator', isViewer: true, nextCheckAt: '2026-03-10T00:00:00Z' } },
+    'l:due-today': { dueDate: '2026-03-10', nextAction: label() },
+    'z:future-late': { nextAction: label({ nextCheckAt: '2026-03-10T13:00:00Z' }) },
+  };
+  const expected = [
+    ['a:check-due', ['check_overdue'], 'owner_follow_up'],
+    ['d:handoff-due', ['check_overdue', 'handoff_unacknowledged'], 'owner_follow_up'],
+    ['g:legacy-missing', ['next_step_missing'], 'owner_follow_up'],
+    ['h:commitment', ['commitment_missed'], 'owner_follow_up'],
+    ['i:decision', ['commitment_missed'], 'user_decision'],
+    ['k:legacy-text', ['check_overdue'], 'owner_follow_up'],
+  ];
+  const summary = items => items.map(item => [item.id, item.reasons.map(reason => reason.code), item.kind]);
+  let store, exec, db;
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    ({ store, exec, db } = fixture(rows, []));
+    store.env = {};
+  });
+  afterEach(() => vi.useRealTimers());
+  const call = async (args, who = reader) => JSON.parse(await store.call('list_supervision_items', args, who));
+  async function pages(limit) {
+    const all = [];
+    let cursor, page;
+    do {
+      page = (await call({ limit, ...(cursor ? { cursor } : {}) })).value;
+      expect(page.items.length).toBeLessThanOrEqual(limit);
+      all.push(page);
+      cursor = page.nextCursor;
+    } while (cursor);
+    return all;
+  }
+  const dump = () => ({
+    records: db.prepare('SELECT * FROM records ORDER BY id').all(),
+    audit: db.prepare('SELECT count(*) AS n FROM audit').get().n,
+    version: db.prepare('SELECT version FROM store_state').get().version,
+  });
+
+  it('pages across boundaries to exactly the full fixture selection at a fixed clock, without side effects', async () => {
+    const before = dump();
+    const full = (await call({})).value;
+    expect(full).toMatchObject({ asOf: '2026-03-10T12:00:00.000Z', nextCursor: null });
+    expect(summary(full.items)).toEqual(expected);
+    const reference = Object.entries(rows).map(([id, data]) => supervisionItem({ id, data, rev: 1, checkedAt: null, updatedAt: '2026-11-28T00:00:00Z' }, NOW, 'UTC', reader)).filter(Boolean);
+    expect(full.items).toEqual(reference);
+    expect(full.items[0]).toEqual({ id: 'a:check-due', rev: 1, updatedAt: '2026-11-28T00:00:00Z', checkedAt: null, owner: 'Sample operator', responsible: 'Sample reviewer', kind: 'owner_follow_up', waitingOnYou: false, reasons: [{ code: 'check_overdue', nextCheckAt: '2026-03-10T12:00:00Z', lastReminderAt: null }] });
+    expect(full.items.find(item => item.id === 'i:decision')).toMatchObject({ kind: 'user_decision', waitingOnYou: true });
+    for (const limit of [1, 2, 4, 6]) {
+      const all = await pages(limit);
+      expect(all.flatMap(page => page.items)).toEqual(full.items);
+      expect(new Set(all.map(page => page.asOf))).toEqual(new Set([full.asOf]));
+    }
+    // Repeated reads are identical and never write, audit, bump the version or broadcast.
+    expect((await call({})).value).toEqual(full);
+    expect(exec.mock.calls.every(([query]) => /^\s*SELECT\b/i.test(query))).toBe(true);
+    expect(dump()).toEqual(before);
+  });
+
+  it('evaluates every later page at the first page clock, and a fresh read at the new clock', async () => {
+    const first = (await call({ limit: 1 })).value;
+    expect(summary(first.items)).toEqual([expected[0]]);
+    vi.setSystemTime(NOW + 2 * 60 * 60 * 1000);
+    const rest = [];
+    for (let cursor = first.nextCursor; cursor;) {
+      const page = (await call({ limit: 2, cursor })).value;
+      expect(page.asOf).toBe(first.asOf);
+      rest.push(...page.items); cursor = page.nextCursor;
+    }
+    expect(summary([...first.items, ...rest])).toEqual(expected);
+    const later = (await call({})).value;
+    expect(later.asOf).toBe('2026-03-10T14:00:00.000Z');
+    expect(summary(later.items).map(([id]) => id)).toEqual(['a:check-due', 'b:future-wait', 'd:handoff-due', 'g:legacy-missing', 'h:commitment', 'i:decision', 'k:legacy-text', 'z:future-late']);
+  });
+
+  it('uses the deployment display timezone for missed commitments', async () => {
+    vi.setSystemTime(Date.parse('2026-03-09T23:30:00Z'));
+    const ids = async () => (await call({})).value.items.filter(item => item.reasons.some(reason => reason.code === 'commitment_missed')).map(item => item.id);
+    expect(await ids()).toEqual(['i:decision']);
+    store.env = { DISPLAY_TIMEZONE: 'Europe/Prague' };
+    expect(await ids()).toEqual(['h:commitment', 'i:decision']);
+  });
+
+  it('bounds the records examined per call and still covers every record', async () => {
+    const many = {};
+    for (let index = 0; index < 1200; index++) many[`fill:${String(index).padStart(4, '0')}`] = { nextStep: 'Recorded' };
+    for (const id of ['fill:0000', 'fill:0500', 'fill:1199']) many[id] = { nextStep: '' };
+    ({ store, exec } = fixture(many, []));
+    store.env = {};
+    const all = await pages(100);
+    expect(all.map(page => page.items.map(item => item.id))).toEqual([['fill:0000'], ['fill:0500'], ['fill:1199']]);
+    const scans = exec.mock.calls.filter(([query]) => /FROM records WHERE id > \?/.test(query));
+    expect(scans.map(([, after, limit]) => [after, limit])).toEqual([['', 501], ['fill:0499', 501], ['fill:0999', 501]]);
+  });
+
+  it('requires read scope and rejects invalid pagination arguments without reading records', async () => {
+    const writeOnly = { ...reader, capabilities: ['supervisor:write'] };
+    expect(await call({}, writeOnly)).toEqual({ error: { error: 'insufficient_scope' } });
+    for (const args of [{ limit: 0 }, { limit: 101 }, { limit: 1.5 }, { cursor: '' }, { cursor: 'not a cursor' }, { cursor: 'eyJ4IjoxfQ' }, { prefix: 'a' }, { cursor: 'a'.repeat(2049) }]) {
+      expect(await call(args)).toEqual({ error: { error: 'invalid_arguments' } });
+    }
+    expect(exec.mock.calls.filter(([query]) => /FROM records/.test(query))).toEqual([]);
+  });
 });

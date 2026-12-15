@@ -8,7 +8,7 @@ JWKS or accepts local synthetic assertions.
 
 The streamable HTTP endpoint is `/mcp`. Tools are `list_records`, `get_record`,
 `upsert_record`, `delete_record`, `check_record`, `get_audit`, `list_task_relationships`,
-`add_task_relationship` and `remove_task_relationship`. Writes
+`add_task_relationship`, `remove_task_relationship` and `list_supervision_items`. Writes
 require `supervisor:write`; reads require `supervisor:read`.
 
 The MCP `initialize` response reports the connected instance's application build
@@ -299,6 +299,55 @@ recorded, do not send it again.
   }
 }
 ```
+
+## Records needing supervisory action
+
+This is a change on main, not yet in a stable release.
+
+`list_supervision_items {limit?, cursor?}` requires `supervisor:read` and is
+read-only. It never writes a record, audit row or store version, sends no
+WebSocket event and never sends, schedules or records a reminder. Repeated reads
+at the same instant return the same result. `limit` is 1–100 (default 50).
+
+Records are examined in binary ID order, at most 500 per call. The response is
+`{asOf, items, nextCursor}`. A page can therefore contain fewer than `limit`
+items, or none, while `nextCursor` is not null; keep reading until `nextCursor`
+is `null`. The opaque cursor stores the position and the first page's `asOf`, so
+every following page is evaluated at that same instant. A malformed cursor
+returns `invalid_arguments`. Records written during paging are included only if
+their ID sorts after the cursor position.
+
+Records with `state: "done"` are never selected. Every other record is selected
+when at least one reason applies at `asOf`. Follow-up values are read with the
+`followUpStatus` rules above, so unreadable legacy values count as not recorded:
+
+| Reason `code` | Applies when | Times returned |
+| --- | --- | --- |
+| `check_overdue` | `nextAction.nextCheckAt` is at or before `asOf` | `nextCheckAt`, `lastReminderAt` |
+| `handoff_unacknowledged` | A handoff was sent, acceptance is not confirmed, and `nextCheckAt` is missing or at or before `asOf` | `sentAt`, `nextCheckAt`, `lastReminderAt` |
+| `commitment_missed` | The deadline is Overdue: the calendar day after `dueDate` has started in the deployment display timezone | `dueDate` |
+| `next_step_missing` | There is no nonblank action: no `nextAction.label` or legacy `text`, string `nextAction` or `nextStep` | none |
+
+Instants are compared, so offsets are honored, and equality counts as due. A
+`nextCheckAt` after `asOf` is a scheduled wait, for example a retry scheduled
+after a reminder. That record is not selected for these timing reasons until
+that time.
+
+Each item is compact. Fetch details on demand with `get_record`:
+
+```json
+{"id":"sample:review","rev":4,"updatedAt":"2026-03-10T09:00:00.000Z","checkedAt":null,
+ "owner":"Sample operator","responsible":"Sample reviewer","kind":"owner_follow_up","waitingOnYou":false,
+ "reasons":[{"code":"handoff_unacknowledged","sentAt":"2026-03-09T09:00:00Z","nextCheckAt":null,"lastReminderAt":null}]}
+```
+
+`kind` is `user_decision` when a valid, non-empty `requestedFrom` currently
+requests a decision from verified principals. Requests are inactive in `paused`,
+`deferred` and `backlog`. In every other case `kind` is `owner_follow_up`.
+`waitingOnYou` uses the same rule as the dashboard for the authenticated caller.
+Free text such as `waitingOn` and legacy keys such as `isViewer` are never used.
+`owner` and `responsible` are usable labels or `null`. Times are returned as
+stored.
 
 ## Typed task relationships
 

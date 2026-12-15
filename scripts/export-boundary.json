@@ -250,6 +250,10 @@
       "to": "packages/core/src/next-action.ts"
     },
     {
+      "from": "packages/core/src/supervision.ts",
+      "to": "packages/core/src/supervision.ts"
+    },
+    {
       "from": "packages/core/src/locales/cs.ts",
       "to": "packages/core/src/locales/cs.ts"
     },
@@ -284,6 +288,10 @@
     {
       "from": "packages/core/test/next-action.test.mjs",
       "to": "packages/core/test/next-action.test.mjs"
+    },
+    {
+      "from": "packages/core/test/supervision.test.mjs",
+      "to": "packages/core/test/supervision.test.mjs"
     },
     {
       "from": "playwright.config.mjs",

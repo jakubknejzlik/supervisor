@@ -22,6 +22,11 @@ discover the connected server's tool schemas before calling them.
   `evidence`. Only this tool sets `checkedAt` and `lastCheck`; report claims as
   claims rather than independent verification.
 - `get_audit`: inspect change history, optionally for a `recordId`.
+- `list_supervision_items`: read-only, paginated list of open records that need
+  supervisory action. Each item has its ID, revision, owner, reasons and times.
+  Follow `nextCursor` until it is `null` and use `get_record` for details. It
+  never sends reminders; keep user decisions (`kind: "user_decision"`) separate
+  from owner follow-ups.
 
 Reads require `supervisor:read`; mutations require `supervisor:write`. There is
 no delete tool. Follow the user's authorized task scope. After a mutation, read

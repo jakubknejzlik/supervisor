@@ -13,7 +13,8 @@
     "./release": "./src/release.ts",
     "./release-shared": "./src/release-shared.ts",
     "./links": "./src/links.ts",
-    "./next-action": "./src/next-action.ts"
+    "./next-action": "./src/next-action.ts",
+    "./supervision": "./src/supervision.ts"
   },
   "dependencies": {
     "zod": "3.25.76"

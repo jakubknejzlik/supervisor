@@ -411,9 +411,9 @@ describe('SQLite DO via real MCP SDK', () => {
       expect(await audit('synthetic:reader')).toEqual([]);
     } finally { await reader.close(); }
   });
-  it('discovers strict JSON Schemas and annotations for all nine tools including destructive delete', async () => {
+  it('discovers strict JSON Schemas and annotations for all ten tools including destructive delete', async () => {
     const { tools } = await client.listTools();
-    expect(tools.map(t => t.name).sort()).toEqual(['add_task_relationship', 'check_record', 'delete_record', 'get_audit', 'get_record', 'list_records', 'list_task_relationships', 'remove_task_relationship', 'upsert_record']);
+    expect(tools.map(t => t.name).sort()).toEqual(['add_task_relationship', 'check_record', 'delete_record', 'get_audit', 'get_record', 'list_records', 'list_supervision_items', 'list_task_relationships', 'remove_task_relationship', 'upsert_record']);
     for (const t of tools) {
       const relationshipWrite = ['add_task_relationship', 'remove_task_relationship'].includes(t.name);
       const recordWrite = ['upsert_record', 'check_record', 'delete_record'].includes(t.name);
@@ -449,6 +449,76 @@ describe('SQLite DO via real MCP SDK', () => {
       expect((await tool('list_task_relationships', { taskId: args.fromTaskId }, c)).value.error).toBe('insufficient_scope');
       expect((await tool('remove_task_relationship', args, c)).value).toEqual({ removed: true });
     } finally { await c.close(); await instance.dispose(); }
+  });
+  it('lists records needing supervisory action through MCP, paginated, scoped and without side effects', async () => {
+    const instance = await runtime(keys.jwks);
+    const origin = await instance.ready;
+    const open = async assertion => {
+      const c = new Client({ name: 'supervision', version: '1' });
+      await c.connect(new StreamableHTTPClientTransport(new URL('/mcp', origin), { requestInit: { headers: { 'Cf-Access-Jwt-Assertion': assertion } } }));
+      return c;
+    };
+    const c = await open(token);
+    const reader = await open(await keys.token({ email: 'reader@example.invalid' }));
+    const writeOnly = await runtime(keys.jwks, { permissions: ['supervisor:write'] });
+    let w;
+    try {
+      const listed = (await c.listTools()).tools.find(t => t.name === 'list_supervision_items');
+      expect(listed.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+      expect(Object.keys(listed.inputSchema.properties).sort()).toEqual(['cursor', 'limit']);
+      expect(listed.description).toContain('supervisor:read');
+      const handoff = { sentAt: '2000-01-01T00:00:00Z', evidence: [{ label: 'Message', url: 'https://example.com/message' }] };
+      const label = fields => ({ label: 'Review results', responsible: 'Sample reviewer', ...fields });
+      const seed = {
+        'synthetic:sv-1-check': { owner: 'Sample operator', nextAction: label({ nextCheckAt: '2000-01-02T00:00:00Z' }) },
+        'synthetic:sv-2-future': { nextAction: label({ handoff, lastReminderAt: '2000-01-03T00:00:00Z', nextCheckAt: '2999-01-01T00:00:00Z' }) },
+        'synthetic:sv-3-done': { state: 'done', dueDate: '2000-01-01', nextAction: label({ handoff }) },
+        'synthetic:sv-4-handoff': { nextAction: label({ handoff }) },
+        'synthetic:sv-5-legacy': { name: 'Legacy', nextStep: 'Inspect live updates' },
+        'synthetic:sv-6-missing': { name: 'No next step' },
+        'synthetic:sv-7-decision': { dueDate: '2000-01-01', requestedFrom: [{ email: actor }], nextAction: label() },
+      };
+      for (const [id, patch] of Object.entries(seed)) expect((await tool('upsert_record', { id, expectedRev: 0, patch }, c)).failed).toBe(false);
+      const snapshot = () => instance.dispatchFetch(new URL('/api/data.json', origin), { headers: { 'Cf-Access-Jwt-Assertion': token } }).then(r => r.json());
+      const before = await snapshot();
+      const audits = (await tool('get_audit', {}, c)).value;
+      const read = async (client, limit) => {
+        const items = [];
+        let cursor;
+        do {
+          const page = await tool('list_supervision_items', { limit, ...(cursor ? { cursor } : {}) }, client);
+          expect(page.failed).toBe(false);
+          expect(page.value.items.length).toBeLessThanOrEqual(limit);
+          items.push(...page.value.items); cursor = page.value.nextCursor;
+        } while (cursor);
+        return items;
+      };
+      const expected = [
+        ['synthetic:sv-1-check', ['check_overdue'], 'owner_follow_up'],
+        ['synthetic:sv-4-handoff', ['handoff_unacknowledged'], 'owner_follow_up'],
+        ['synthetic:sv-6-missing', ['next_step_missing'], 'owner_follow_up'],
+        ['synthetic:sv-7-decision', ['commitment_missed'], 'user_decision'],
+      ];
+      const first = await read(c, 2);
+      expect(first.map(item => [item.id, item.reasons.map(reason => reason.code), item.kind])).toEqual(expected);
+      expect(first[0]).toEqual({ id: 'synthetic:sv-1-check', rev: 1, updatedAt: before.records[0].updatedAt, checkedAt: null, owner: 'Sample operator', responsible: 'Sample reviewer', kind: 'owner_follow_up', waitingOnYou: false, reasons: [{ code: 'check_overdue', nextCheckAt: '2000-01-02T00:00:00Z', lastReminderAt: null }] });
+      expect(first[3]).toMatchObject({ waitingOnYou: true });
+      expect(first.every(item => !('data' in item) && !('name' in item))).toBe(true);
+      expect(await read(c, 1)).toEqual(first);
+      expect(await read(reader, 100)).toEqual(first.map(item => ({ ...item, waitingOnYou: false })));
+      expect(await tool('list_supervision_items', { cursor: 'bad cursor' }, c)).toEqual({ failed: true, value: { error: 'invalid_arguments' } });
+      // Repeated reads change no record, audit row or store version.
+      const after = await snapshot();
+      expect(after.version).toBe(before.version);
+      expect(after.records.map(r => [r.id, r.rev, r.updatedAt])).toEqual(before.records.map(r => [r.id, r.rev, r.updatedAt]));
+      expect((await tool('get_audit', {}, c)).value).toEqual(audits);
+      w = new Client({ name: 'writer', version: '1' });
+      await w.connect(new StreamableHTTPClientTransport(new URL('/mcp', await writeOnly.ready), { requestInit: { headers: { 'Cf-Access-Jwt-Assertion': token } } }));
+      expect(await tool('list_supervision_items', {}, w)).toEqual({ failed: true, value: { error: 'insufficient_scope' } });
+      const stranger = await fetch(new URL('/mcp', origin), { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': await keys.token({ email: 'stranger@example.invalid' }), 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_supervision_items', arguments: {} } }) });
+      expect(stranger.status).toBe(403);
+      expect(await stranger.json()).toEqual({ error: 'forbidden' });
+    } finally { await w?.close(); await c.close(); await reader.close(); await writeOnly.dispose(); await instance.dispose(); }
   });
   it('literal prefix + limit filtering and dashboard data show synthetic rows live', async () => {
     await create('synthetic:percent%'); await create('synthetic:percent-other');

@@ -38,6 +38,7 @@ export const schemas = {
     evidence: z.array(z.string().max(2000)).max(50).optional(),
   }).strict(),
   get_audit: z.object({ recordId: id.optional(), limit }).strict(),
+  list_supervision_items: z.object({ limit: z.number().int().min(1).max(100).optional(), cursor: z.string().min(1).max(2048).optional() }).strict(),
 };
 export type Tool = keyof typeof schemas;
 export type Capability = 'supervisor:read' | 'supervisor:write';
