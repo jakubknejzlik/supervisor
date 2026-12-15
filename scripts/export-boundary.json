@@ -546,6 +546,14 @@
       "to": "skills/supervisor/SKILL.md"
     },
     {
+      "from": "skills/supervisor/side-chat.md",
+      "to": "skills/supervisor/side-chat.md"
+    },
+    {
+      "from": "apps/worker/test/side-chat-skill.test.mjs",
+      "to": "apps/worker/test/side-chat-skill.test.mjs"
+    },
+    {
       "from": "apps/worker/test/store.test.mjs",
       "to": "apps/worker/test/store.test.mjs"
     },

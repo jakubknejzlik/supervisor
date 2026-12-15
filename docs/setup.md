@@ -1262,6 +1262,16 @@ them only against an explicitly authorized separate sample account, never as par
 of offline tests. Do not print or commit tokens. No remote probe is required for
 local development or the clean-export proof.
 
+### Agent skill
+
+The [Supervisor skill](../skills/supervisor/SKILL.md) ships in the release
+package and the clean export as the `skills/supervisor` directory. Install the
+whole directory, not only `SKILL.md`, into the agent's skills directory, for
+example `$CODEX_HOME/skills/supervisor` for Codex. The skill links its
+[side-chat workflow](../skills/supervisor/side-chat.md) by a relative path, so
+side chats that handle a single dashboard record find it in a clean profile.
+Invoke the skill explicitly in a side chat to allow it to rename that side chat.
+
 ## Release source
 
 To enable update notices, merge `{"updateCheck":{"repository":"example-owner/supervisor"}}`
