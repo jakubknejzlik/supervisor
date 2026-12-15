@@ -71,7 +71,10 @@ instances for tasks, read and follow the [source coverage workflow](sources.md).
 It covers reading the central source list with `list_sources`, skipping
 disabled sources, and recording one `record_source_check` result per source:
 `success`, or `incomplete`/`failed` with a safe reason category, without
-moving the last complete success or checkpoint on a partial scan.
+moving the last complete success or checkpoint on a partial scan. Before
+creating a task from a scanned email, Slack message or meeting note, look up
+the request with `find_handled_request` as that workflow describes, and record
+the task's `origin` so completed requests do not reappear.
 
 ## What's New workflow
 

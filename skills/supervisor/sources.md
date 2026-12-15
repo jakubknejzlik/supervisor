@@ -25,6 +25,48 @@ Each source has an `id`, `type`, `name`, its last attempt,
 of the last complete scan, for example a message timestamp or cursor; scan from
 it when it is set.
 
+## Before creating a task from a scanned request
+
+For each request found in an email, Slack message or meeting note, look it up
+by its verified reference before creating a task. `account` is the workspace or
+mailbox that scopes the IDs; `item` is the message, email or meeting note ID;
+`action` names the specific action when one thread or note holds several.
+
+```json
+{"tool": "find_handled_request", "arguments": {"type": "slack", "account": "example:workspace", "item": "example:message-1", "thread": "example:thread-1"}}
+```
+
+The lookup covers open **and** completed tasks.
+
+- **A match**: the request is already tracked. Do not create a task. A match
+  on a completed task means it was handled; a repeat scan or a reminder keeps
+  it closed. To stop a reminder from coming back as a candidate, add its
+  reference to the matched task's `handledRequests` with `upsert_record`.
+- **An explicit reopening** of the original work (the requester says it is not
+  done, or asks to reopen it): reopen the matched or candidate task with
+  `upsert_record` and its current `expectedRev`, set its state back to open
+  work, and add the reopening message to `handledRequests`. Never create a
+  duplicate task for it.
+- **Only candidates**: they share context (`same_thread`, or `same_item`
+  without the same action) and are not matches. Read each candidate. If the
+  request is the same work, record its reference in that task's
+  `handledRequests`. If it is a genuinely new request in the same thread, create
+  a new task for it. If you cannot tell, ask instead of guessing.
+- **Nothing found**: create the task with its origin.
+
+Record the origin when creating the task. Set `url` only to a direct link to
+the exact item. A meeting-note action without its own ID stays unresolved: omit
+`item` and `action`, keep the whole note in `links` and the available text in
+`context`; the dashboard shows “Add source” until a verified reference is added.
+
+```json
+{"tool": "upsert_record", "arguments": {"id": "example:task-1", "expectedRev": 0, "patch": {"name": "Send the summary", "state": "running", "origin": {"type": "slack", "name": "Example workspace", "account": "example:workspace", "item": "example:message-1", "thread": "example:thread-1", "url": "https://chat.example.invalid/archives/example/p1"}}}}
+```
+
+`request_already_handled` means another task already holds that reference:
+run the lookup again and follow its result instead of retrying. Supervisor
+never closes or changes the linked item in the external system.
+
 ## Record one result per source
 
 Inside the existing check, after scanning a source, record exactly one result

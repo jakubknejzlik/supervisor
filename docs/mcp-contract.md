@@ -9,7 +9,7 @@ JWKS or accepts local synthetic assertions.
 The streamable HTTP endpoint is `/mcp`. Tools are `list_records`, `get_record`,
 `upsert_record`, `delete_record`, `check_record`, `get_audit`, `list_task_relationships`,
 `add_task_relationship`, `remove_task_relationship`, `list_supervision_items`,
-`list_sources` and `record_source_check`. Writes
+`list_sources`, `record_source_check` and `find_handled_request`. Writes
 require `supervisor:write`; reads require `supervisor:read`.
 
 The MCP `initialize` response reports the connected instance's application build
@@ -549,6 +549,73 @@ to a deleted source is accepted. The stored `sourceId` is never rewritten.
 `/api/data.json` projects `sourceLink: {id, type, name, state}` with `state`
 `enabled`, `disabled` or `deleted`; a deleted source keeps its last known name.
 Records without a resolvable link omit `sourceLink`.
+
+## Task origins and handled requests
+
+A task's origin is the request that created it. Agents supply references
+through MCP; Supervisor never reads mailboxes, Slack or meeting notes and never
+writes to external systems. Both fields below are ordinary task fields written
+with `upsert_record`, so they are revision-checked, shallow-merged and audited
+(`data.origin`, `data.handledRequests`) like every other field; `null` clears
+either one. They are validated by the store; the advertised `upsert_record`
+schema is unchanged. Invalid values return `invalid_arguments` without
+mutation. Existing records without these fields need no migration.
+
+`patch.origin` is one strict object:
+
+| Field | Rule |
+| --- | --- |
+| `type` | Required source type, as in the registry (`slack`, `email`, `jira`, ...). `meeting` marks meeting notes. |
+| `name` | Required display name of the source, 1–120 characters, no control characters. |
+| `account` | Workspace or account that scopes every ID. Required with `item`. |
+| `item` | Verified ID of the exact item (message, email or meeting note) within `account`. |
+| `action` | The specific action when several come from one thread or meeting note. Requires `item`. |
+| `thread` | Thread or meeting ID shared by several requests. |
+| `url` | Direct HTTPS link to the exact item, without credentials. Requires `item`. |
+| `context` | Available context, up to 2000 characters, shown in the task detail. |
+| `links` | Up to 20 supporting `{label, url}` HTTPS links, for example the whole meeting note. |
+
+IDs (`account`, `item`, `action`, `thread`) are 1–500 printable ASCII
+characters without spaces. An origin is **verified** when it has `account` and
+`item`, and for `type: "meeting"` also `action`. Anything less, or no origin,
+is unresolved: the dashboard shows “Add source” (CS “Zdroj k doplnění”) in the
+task list, which opens the task's source section with the available context and
+links. `/api/data.json` projects a valid origin as `origin` with an added
+`status` of `verified` or `unresolved`, and valid handled references as
+`handledRequests`; both are omitted when absent or malformed.
+
+```json
+{"tool":"upsert_record","arguments":{"id":"sample:reply","expectedRev":0,"patch":{"name":"Send the summary","state":"running","origin":{"type":"slack","name":"Sample workspace","account":"example:workspace","item":"example:message-1","thread":"example:thread-1","url":"https://chat.example.invalid/archives/example/p1"}}}}
+```
+
+`patch.handledRequests` lists up to 100 further verified references handled by
+the task, for example a reminder or an explicit reopening in the same thread:
+strict `{type, account, item, action?, thread?}` objects; a `meeting` reference
+requires `action`. The verified origin counts as a handled request too.
+
+A verified reference belongs to one task. A write that adds a reference already
+held by another task, open or completed, returns `request_already_handled`
+without mutation. References the task already held are not rechecked.
+
+`find_handled_request` (`supervisor:read`, read-only) is the lookup before
+creating a task from a scanned request. Strict input: `type`, `account`, and
+`item` and/or `thread`, with optional `action` (requires `item`). It searches
+open and completed tasks and returns, ordered by task ID with at most 50 each:
+
+```json
+{"matches":[{"id":"sample:reply","rev":3,"name":"Send the summary","state":"done","completed":true,"via":"origin"}],"candidates":[{"id":"sample:other","rev":1,"name":"Review the draft","state":"running","completed":false,"reason":"same_thread"}]}
+```
+
+| Result | Meaning |
+| --- | --- |
+| `matches` | The same `type`, `account`, `item` and `action` (both absent, or equal) on a verified origin (`via: "origin"`) or in `handledRequests` (`via: "handledRequests"`). A meeting query without `action` never matches. |
+| `candidates` | Context only, for review: the same `item` with a different or missing action (`same_item`), or the same `thread` (`same_thread`), including unresolved origins. Never treat a candidate as a match. |
+
+A match on a completed task means the request was already handled; a repeat
+scan or reminder keeps it closed. A genuinely new request in the same thread
+gets its own task with its own reference. An explicit request to reopen the
+original work reopens the matched task (`upsert_record` with its current
+revision) and records the reopening message in `handledRequests`.
 
 ## Dedicated OAuth uploader
 

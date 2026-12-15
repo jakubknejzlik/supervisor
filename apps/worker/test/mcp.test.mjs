@@ -411,9 +411,9 @@ describe('SQLite DO via real MCP SDK', () => {
       expect(await audit('synthetic:reader')).toEqual([]);
     } finally { await reader.close(); }
   });
-  it('discovers strict JSON Schemas and annotations for all twelve tools including destructive delete', async () => {
+  it('discovers strict JSON Schemas and annotations for all thirteen tools including destructive delete', async () => {
     const { tools } = await client.listTools();
-    expect(tools.map(t => t.name).sort()).toEqual(['add_task_relationship', 'check_record', 'delete_record', 'get_audit', 'get_record', 'list_records', 'list_sources', 'list_supervision_items', 'list_task_relationships', 'record_source_check', 'remove_task_relationship', 'upsert_record']);
+    expect(tools.map(t => t.name).sort()).toEqual(['add_task_relationship', 'check_record', 'delete_record', 'find_handled_request', 'get_audit', 'get_record', 'list_records', 'list_sources', 'list_supervision_items', 'list_task_relationships', 'record_source_check', 'remove_task_relationship', 'upsert_record']);
     for (const t of tools) {
       const relationshipWrite = ['add_task_relationship', 'remove_task_relationship'].includes(t.name);
       const recordWrite = ['upsert_record', 'check_record', 'delete_record'].includes(t.name);
