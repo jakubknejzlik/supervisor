@@ -1,6 +1,6 @@
 ---
 name: supervisor
-description: Read and maintain tasks through the Supervisor MCP, handle a selected dashboard record in a focused side chat, and introduce stable releases according to the connected instance's deployed version.
+description: Read and maintain tasks through the Supervisor MCP, handle a selected dashboard record in a focused side chat, follow up on expired plans and unconfirmed handoffs, and introduce stable releases according to the connected instance's deployed version.
 ---
 
 # Supervisor
@@ -47,6 +47,15 @@ to handle one record in a focused conversation, read and follow the
 resolving the record, relaying authorized decisions, revision-checked updates
 with readback, and the side-chat title with its `☑` marker. It never renames the
 parent conversation.
+
+## Follow-up workflow
+
+When you check records that need supervisory action, or a plan has expired or a
+handoff is unconfirmed, read and follow the [follow-up workflow](follow-up.md)
+before contacting anyone. It covers evidence and authorization checks, one
+follow-up per commitment across linked records and overlapping checks, pause and
+no-contact instructions, acknowledgements, replacement plans, the fallback for
+instances without `list_supervision_items`, and dry runs.
 
 ## What's New workflow
 

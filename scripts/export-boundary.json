@@ -558,6 +558,14 @@
       "to": "apps/worker/test/side-chat-skill.test.mjs"
     },
     {
+      "from": "skills/supervisor/follow-up.md",
+      "to": "skills/supervisor/follow-up.md"
+    },
+    {
+      "from": "apps/worker/test/follow-up-skill.test.mjs",
+      "to": "apps/worker/test/follow-up-skill.test.mjs"
+    },
+    {
       "from": "apps/worker/test/store.test.mjs",
       "to": "apps/worker/test/store.test.mjs"
     },

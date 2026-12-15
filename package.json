@@ -176,6 +176,8 @@
     "skills/supervisor/SKILL.md",
     "skills/supervisor/side-chat.md",
     "apps/worker/test/side-chat-skill.test.mjs",
+    "skills/supervisor/follow-up.md",
+    "apps/worker/test/follow-up-skill.test.mjs",
     "sst.config.ts",
     "tsconfig.dashboard.json",
     "tsconfig.infra.json",

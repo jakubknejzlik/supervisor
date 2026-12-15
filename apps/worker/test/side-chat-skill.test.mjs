@@ -33,7 +33,7 @@ const links = text => [...text.matchAll(/\]\(([^)\s]+)\)/g)].map(match => match[
 const blocks = text => [...text.matchAll(/```json\n([\s\S]*?)\n\s*```/g)].map(match => JSON.parse(match[1]));
 
 it('ships the side-chat workflow with the Supervisor skill in every distribution list', () => {
-  expect(skillFiles).toEqual([`${SKILL}/SKILL.md`, `${SKILL}/side-chat.md`]);
+  expect(skillFiles).toEqual([`${SKILL}/SKILL.md`, `${SKILL}/side-chat.md`, `${SKILL}/follow-up.md`]);
   for (const path of skillFiles) expect(packaged).toContain(path);
   expect(boundary.files).toContainEqual({ from: `${SKILL}/side-chat.md`, to: `${SKILL}/side-chat.md` });
 });
