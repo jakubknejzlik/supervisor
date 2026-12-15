@@ -227,7 +227,10 @@ export function escalationStep(input: { id: string; data: Record<string, unknown
   // Acknowledged or blocked: non-response reminders stop; a missed agreed checkpoint still counts.
   if (!checkpoint || after(evidence.progress, respondedAt)) return { type: 'wait', until: null, reason: 'responded' };
   if (time(checkpoint.dueAt) > asOf) return { type: 'wait', until: checkpoint.dueAt, reason: 'checkpoint' };
-  const followUps = reminders.filter(item => item.kind === 'checkpoint' && time(item.sentAt) >= time(checkpoint.dueAt));
+  // Checkpoint follow-ups and fresh-plan requests (once the plan expired) sent
+  // after the response and the missed checkpoint both count toward the limit.
+  const since = Math.max(time(checkpoint.dueAt), time(respondedAt));
+  const followUps = reminders.filter(item => item.kind !== 'reminder' && time(item.sentAt) >= since);
   const last = followUps.at(-1)?.sentAt;
   const reached = limit(checkpoint.dueAt, followUps.length, last ? minutesAfter(last, policy.responseMinutes) : time(checkpoint.dueAt));
   if (reached === 'window' && last) return { type: 'wait', until: responseCheckAt(policy, last, limitAt(checkpoint.dueAt)), reason: 'response_window' };

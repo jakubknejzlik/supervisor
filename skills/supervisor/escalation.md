@@ -99,7 +99,7 @@ Per commitment, at the pass time `asOf`:
 | No response, and the reminder or time limit is reached | [Escalate](#escalate-once). |
 | No response, and the response window has ended | Send a reminder. If `planExpiresAt` has passed, ask for a fresh plan instead. |
 | Acknowledged or blocked, checkpoint met | Nothing. |
-| Acknowledged or blocked, checkpoint missed | Send a checkpoint follow-up, or escalate when the limit is reached. |
+| Acknowledged or blocked, checkpoint missed | Send a checkpoint follow-up (a fresh-plan request if `planExpiresAt` has passed), or escalate when the limit is reached. Both kinds sent after the missed checkpoint count toward the reminder limit. |
 
 The **key** of an action is its `commitment` (or record ID), `label`,
 `responsible` and `planExpiresAt`. A replaced action, responsible party or

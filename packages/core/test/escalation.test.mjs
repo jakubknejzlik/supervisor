@@ -118,6 +118,20 @@ it('distinguishes no response, acknowledged work with a missed checkpoint, and r
   const missed = step(record({ policy: human, checkpoint, reminders: followed }, { acceptance }), 2000 + 2880);
   expect(missed).toMatchObject({ type: 'escalate', why: 'reminder_limit' });
   expect(missed.decision).toMatch(/result checkpoint at .* was missed; 2 follow-up\(s\) sent/);
+  // Expired plan after a missed checkpoint: fresh-plan requests count toward the reminder limit.
+  const expired = { policy: human, checkpoint, planExpiresAt: iso(1000) };
+  expect(step(record(expired, { acceptance }), 2000)).toMatchObject({ type: 'send', kind: 'replan', limitAt: null });
+  const replans = n => Array.from({ length: n }, (_, i) => ({ kind: 'replan', sentAt: iso(2000 + i * 1440), evidence: link('Replan', i + 20) }));
+  expect(step(record({ ...expired, reminders: replans(1) }, { acceptance }), 3439)).toEqual({ type: 'wait', until: iso(3440), reason: 'response_window' });
+  expect(step(record({ ...expired, reminders: replans(1) }, { acceptance }), 3440)).toMatchObject({ type: 'send', kind: 'replan' });
+  expect(step(record({ ...expired, reminders: replans(2) }, { acceptance }), 4879)).toEqual({ type: 'wait', until: iso(4880), reason: 'response_window' });
+  const replanLimited = step(record({ ...expired, reminders: replans(2) }, { acceptance }), 4880);
+  expect(replanLimited).toMatchObject({ type: 'escalate', why: 'reminder_limit', responsible: 'Sample reviewer' });
+  expect(replanLimited.tried.map(item => item.kind)).toEqual(['handoff', 'replan', 'replan']);
+  expect(replanLimited.decision).toMatch(/result checkpoint at .* was missed; 2 follow-up\(s\) sent/);
+  // A fresh-plan request sent before the acknowledgement does not count toward the checkpoint limit.
+  const early = [{ kind: 'replan', sentAt: iso(10), evidence: link('Replan', 30) }, ...replans(1)];
+  expect(step(record({ ...expired, reminders: early }, { acceptance }), 3440)).toMatchObject({ type: 'send', kind: 'replan' });
   // Progress reported after acknowledgement meets the checkpoint.
   expect(step(record({ policy: human, checkpoint }, { acceptance }), 3000, { readable: true, progress: { at: iso(1900), url: 'https://example.com/thread/result' } })).toEqual({ type: 'wait', until: null, reason: 'responded' });
 
