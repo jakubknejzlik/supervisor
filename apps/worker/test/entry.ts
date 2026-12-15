@@ -40,6 +40,9 @@ export class SupervisorStore extends ProductionStore {
   }
   async broadcastTestResync(ids: string[]) { return this['broadcast']((await this.dashboard()).version, ids); }
   setAttachmentNow(now: number) { this.testNow = now; }
+  private testSourceNow?: number;
+  setSourceNow(now: number) { this.testSourceNow = now; }
+  protected override sourceNow(): number { return this.testSourceNow ?? super.sourceNow(); }
   protected override attachmentNow(): number { return this.testNow ?? (Number((this.env as { TEST_ATTACHMENT_NOW?: string }).TEST_ATTACHMENT_NOW || 0) || super.attachmentNow()); }
 }
 export default {

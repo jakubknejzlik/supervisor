@@ -58,6 +58,8 @@ export function createWorker(testKey?: JWTVerifyGetKey, attachmentIO?: (io: Atta
         if (request.method !== 'GET') return new Response(null, { status: 405, headers });
         return Response.json(dashboardData(await store.dashboard(), identity, locale, displayTimezone(env.DISPLAY_TIMEZONE), attachments), { headers });
       }
+      const sourceRoute = /^\/api\/sources(?:\/([^/]+))?$/.exec(url.pathname);
+      if (sourceRoute) return manageSource(request, url, sourceRoute[1], identity, store);
       const io = () => {
         const bindings = { store, bucket: env.ATTACHMENTS! };
         return attachmentIO ? attachmentIO(bindings) : bindings;
@@ -85,7 +87,7 @@ export function createWorker(testKey?: JWTVerifyGetKey, attachmentIO?: (io: Atta
         const server = new McpServer({ name: 'supervisor-live', version: build.version });
         for (const name of Object.keys(schemas) as Tool[]) {
           server.registerTool(name, {
-            description: `${name}: requires ${isWrite(name) ? 'supervisor:write' : 'supervisor:read'} application capability.${name === 'delete_record' ? ' Permanently removes the record; remove all task relationships and unlink attachments first; live upload reservations block deletion.' : ''}${name === 'upsert_record' ? ' Optional patch.dueDate: real calendar date YYYY-MM-DD; null clears it; omission preserves it.' : ''}${name === 'list_supervision_items' ? ' Read-only, paginated list of open records needing supervisory action with IDs, revisions, owners, reasons and times; fetch details with get_record. Never sends reminders.' : ''}`,
+            description: `${name}: requires ${isWrite(name) ? 'supervisor:write' : 'supervisor:read'} application capability.${name === 'delete_record' ? ' Permanently removes the record; remove all task relationships and unlink attachments first; live upload reservations block deletion.' : ''}${name === 'upsert_record' ? ' Optional patch.dueDate: real calendar date YYYY-MM-DD; null clears it; omission preserves it.' : ''}${name === 'list_supervision_items' ? ' Read-only, paginated list of open records needing supervisory action with IDs, revisions, owners, reasons and times; fetch details with get_record. Never sends reminders.' : ''}${name === 'list_sources' ? ' Read-only central source registry: one row per Slack workspace, email account, Jira instance or other inbox. Lists enabled sources only unless includeDisabled; a check skips disabled sources.' : ''}${name === 'record_source_check' ? ' Records one check attempt for a registry source: success, or incomplete/failed with a safe reason category and optional short note (no logs, error bodies, secrets, addresses or message content). Only success moves lastCompleteSuccessAt and the checkpoint. A deleted source is rejected and never recreated.' : ''}`,
             inputSchema: attachments && name === 'upsert_record'
               ? schemas.upsert_record.extend({ patch: schemas.upsert_record.shape.patch.extend({ attachmentCount: z.never().optional() }) })
               : schemas[name],
@@ -178,5 +180,23 @@ export function createWorker(testKey?: JWTVerifyGetKey, attachmentIO?: (io: Atta
       return new Response(request.method === 'HEAD' ? null : body, { headers: { ...headers, 'Content-Type': asset.type, ...(attachments && asset.type.startsWith('text/html') ? { 'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" } : {}) } });
     },
   };
+}
+// Dashboard source settings. JSON bodies and same-origin checks keep
+// cross-site form posts out; writes require supervisor:write.
+async function manageSource(request: Request, url: URL, rawId: string | undefined, identity: Awaited<ReturnType<typeof authenticate>>, store: DurableObjectStub<SupervisorStore>) {
+  const action = rawId === undefined ? (request.method === 'POST' ? 'create' : null)
+    : request.method === 'PATCH' ? 'update' : request.method === 'DELETE' ? 'delete' : null;
+  if (!action) return new Response(null, { status: 405, headers });
+  if (!identity.capabilities.includes('supervisor:write')) return Response.json({ error: 'insufficient_scope' }, { status: 403, headers });
+  const site = request.headers.get('Sec-Fetch-Site'), origin = request.headers.get('Origin');
+  if ((site !== null && site !== 'same-origin') || (origin !== null && origin !== url.origin)) return Response.json({ error: 'forbidden' }, { status: 403, headers });
+  if (!isJsonContentType(request.headers.get('content-type'))) return Response.json({ error: 'invalid_arguments' }, { status: 415, headers });
+  let body: unknown, id: string | null = null;
+  try { body = await request.json(); if (rawId !== undefined) id = decodeURIComponent(rawId); }
+  catch { return Response.json({ error: 'invalid_arguments' }, { status: 400, headers }); }
+  const result = JSON.parse(await store.manageSource(action, id, body, identity)) as { value?: unknown; error?: { error: string } };
+  if (!result.error) return Response.json(result.value, { status: action === 'create' ? 201 : 200, headers });
+  const status = { invalid_arguments: 400, insufficient_scope: 403, source_not_found: 404, source_deleted: 410 }[result.error.error] ?? 500;
+  return Response.json(result.error, { status, headers });
 }
 export default createWorker();

@@ -582,6 +582,26 @@
       "to": "packages/core/test/escalation.test.mjs"
     },
     {
+      "from": "skills/supervisor/sources.md",
+      "to": "skills/supervisor/sources.md"
+    },
+    {
+      "from": "packages/core/src/sources.ts",
+      "to": "packages/core/src/sources.ts"
+    },
+    {
+      "from": "apps/worker/test/sources.test.mjs",
+      "to": "apps/worker/test/sources.test.mjs"
+    },
+    {
+      "from": "apps/worker/test/sources-routes.test.mjs",
+      "to": "apps/worker/test/sources-routes.test.mjs"
+    },
+    {
+      "from": "apps/dashboard/test/e2e/sources.spec.mjs",
+      "to": "apps/dashboard/test/e2e/sources.spec.mjs"
+    },
+    {
       "from": "apps/worker/test/store.test.mjs",
       "to": "apps/worker/test/store.test.mjs"
     },

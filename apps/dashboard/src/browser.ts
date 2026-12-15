@@ -11,6 +11,12 @@ declare global {
     'waiting-you': HTMLInputElement;
     published: HTMLTimeElement;
     'record-dialog': HTMLDialogElement;
+    'show-disabled-sources': HTMLInputElement;
+    'source-form': HTMLFormElement;
+    'source-type': HTMLInputElement;
+    'source-name': HTMLInputElement;
+    'source-delete-dialog': HTMLDialogElement;
+    'source-delete-confirm': HTMLButtonElement;
   }
   type SupervisorElement<T extends string> = T extends keyof SupervisorElementMap
     ? SupervisorElementMap[T] : HTMLElement;

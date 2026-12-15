@@ -86,6 +86,19 @@ export function followUpView(record, now = Date.now()) {
   };
 }
 
+// Default overview hides disabled sources; they stay findable with their history.
+export function visibleSources(sources, showDisabled = false) {
+  return (Array.isArray(sources) ? sources : []).filter(source => source && typeof source === 'object'
+    && typeof source.id === 'string' && (showDisabled || source.enabled !== false));
+}
+// A deleted source keeps its last known name instead of an empty or broken link.
+export function sourceLinkLabel(link, locale) {
+  if (!link || typeof link !== 'object' || typeof link.name !== 'string' || !link.name) return null;
+  if (link.state === 'deleted') return translate(locale, 'deletedSource', { name: link.name });
+  if (link.state === 'disabled') return translate(locale, 'disabledSource', { name: link.name });
+  return link.name;
+}
+
 // Pure policy functions shared with the Node unit tests.
 export const SupervisorLive = Object.freeze({
   needsRefresh(event, current) {
@@ -348,8 +361,10 @@ if (typeof document !== 'undefined') {
     section(t('lastResult'), record.status);
     const context = section(t('context'), record.goal);
     const metadata = el('dl', undefined, 'record-metadata');
+    const sourceLabel = sourceLinkLabel(record.sourceLink, locale);
     [[t('owner'), record.owner || t('missing')], [t('checked'), [formatDate(record.checkedAt), ...recordCheckDetails(record, locale)].join(' · ')],
-      [t('dueDate'), formatDate(parseDueDate(record.dueDate))], [t('evidenceDate'), formatDate(record.sourceAt)], [t('updated'), formatDate(record.updatedAt)]].forEach(([label, value]) => {
+      [t('dueDate'), formatDate(parseDueDate(record.dueDate))], [t('evidenceDate'), formatDate(record.sourceAt)], [t('updated'), formatDate(record.updatedAt)],
+      ...(sourceLabel ? [[t('taskSource'), sourceLabel]] : [])].forEach(([label, value]) => {
       const item = el('div'); item.append(el('dt', label), el('dd', value)); metadata.append(item);
     });
     context.append(metadata);
@@ -711,6 +726,120 @@ if (typeof document !== 'undefined') {
     updateStates();
   }
   function setStatus(node, key) { node.dataset.i18n = key; node.textContent = t(key); }
+  // Source settings: manual add, enable/disable and confirmed delete. Writes go
+  // through the authenticated JSON API; the live snapshot then re-renders.
+  const sourceList = $('source-list'), showDisabledSources = $('show-disabled-sources');
+  const sourceForm = $('source-form'), sourceStatus = $('source-status');
+  const sourceWrites = Boolean(configuredDataUrl) && location.protocol !== 'file:';
+  sourceForm.hidden = !sourceWrites;
+  const expandedSources = new Set();
+  const resultLabels = { success: 'sourceResult_success', incomplete: 'sourceResult_incomplete', failed: 'sourceResult_failed' };
+  const reasonLabels = { auth: 'sourceReason_auth', permission: 'sourceReason_permission', rate_limit: 'sourceReason_rate_limit', network: 'sourceReason_network', no_access: 'sourceReason_no_access', timeout: 'sourceReason_timeout', other: 'sourceReason_other' };
+  const SOURCE_ATTEMPTS_SHOWN = 15;
+  async function sourceRequest(method, id, body, done) {
+    try {
+      const response = await fetch(new URL('api/sources' + (id ? '/' + encodeURIComponent(id) : ''), baseUrl), {
+        method, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      if (!response.ok) throw new Error('Source write failed');
+      setStatus(sourceStatus, done);
+      await checkForUpdate();
+      return true;
+    } catch { setStatus(sourceStatus, 'sourceError'); return false; }
+  }
+  function attemptNodes(attempt) {
+    if (!attempt || typeof attempt !== 'object') return [el('span', t('sourceNever'), 'missing')];
+    const nodes = [timeNode(attempt.at), ' ', el('span', Object.hasOwn(resultLabels, attempt.result) ? t(resultLabels[attempt.result]) : String(attempt.result), 'badge source-result result-' + attempt.result)];
+    if (attempt.reason) nodes.push(' ', el('span', Object.hasOwn(reasonLabels, attempt.reason) ? t(reasonLabels[attempt.reason]) : String(attempt.reason), 'source-reason'));
+    if (attempt.note) nodes.push(' ', el('span', attempt.note, 'source-note'));
+    return nodes;
+  }
+  function sourceDetail(source, id) {
+    const box = el('div', undefined, 'source-detail'); box.id = id;
+    box.setAttribute('role', 'region'); box.setAttribute('aria-label', t('sourceDetailFor', { name: source.name }));
+    box.append(el('h3', t('sourceAttempts')));
+    const attempts = Array.isArray(source.attempts) ? source.attempts.slice(0, SOURCE_ATTEMPTS_SHOWN) : [];
+    if (attempts.length) {
+      const list = el('ol', undefined, 'source-attempts');
+      for (const attempt of attempts) { const item = el('li'); item.append(...attemptNodes(attempt)); list.append(item); }
+      box.append(list, el('p', t('sourceAttemptsLimit', { count: SOURCE_ATTEMPTS_SHOWN }), 'source-hint'));
+    } else box.append(el('p', t('sourceNoAttempts'), 'source-hint'));
+    // Stored on the row, so it stays visible when older than the listed attempts.
+    const last = el('p', t('sourceLastSuccess') + ': ', 'source-last-success');
+    last.append(source.lastCompleteSuccessAt ? timeNode(source.lastCompleteSuccessAt) : el('span', t('sourceNever'), 'missing'));
+    box.append(last);
+    return box;
+  }
+  function sourceItem(source) {
+    const disabled = source.enabled === false, expanded = expandedSources.has(source.id);
+    const item = el('li', undefined, 'source-item' + (disabled ? ' disabled' : '')); item.dataset.sourceId = source.id;
+    const main = el('div', undefined, 'source-main');
+    const detailId = 'source-detail-' + source.id;
+    const toggle = el('button', source.name, 'source-name'); toggle.type = 'button'; toggle.dataset.sourceFocus = source.id + ':detail';
+    toggle.setAttribute('aria-expanded', String(expanded)); toggle.setAttribute('aria-controls', detailId);
+    toggle.addEventListener('click', () => { if (!expandedSources.delete(source.id)) expandedSources.add(source.id); renderSources(); });
+    main.append(toggle, el('span', source.type, 'badge source-type'));
+    if (disabled) main.append(el('span', t('sourceDisabled'), 'badge source-disabled'));
+    const coverage = el('dl', undefined, 'source-coverage');
+    const entry = (label, cls, ...values) => { const row = el('div', undefined, cls), value = el('dd'); value.append(...values); row.append(el('dt', label), value); coverage.append(row); };
+    entry(t('sourceLastAttempt'), 'source-last-attempt', ...attemptNodes(source.lastAttempt));
+    entry(t('sourceLastSuccess'), 'source-last-success', source.lastCompleteSuccessAt ? timeNode(source.lastCompleteSuccessAt) : el('span', t('sourceNever'), 'missing'));
+    item.append(main, coverage);
+    if (sourceWrites) {
+      const actions = el('div', undefined, 'source-actions');
+      const enable = el('button', t(disabled ? 'enableSource' : 'disableSource'), 'source-button'); enable.type = 'button';
+      enable.setAttribute('aria-label', t(disabled ? 'enableSource' : 'disableSource') + ': ' + source.name); enable.dataset.sourceFocus = source.id + ':enabled';
+      enable.addEventListener('click', () => sourceRequest('PATCH', source.id, { enabled: disabled }, disabled ? 'sourceEnabled' : 'sourceDisabledStatus'));
+      const remove = el('button', t('deleteSource'), 'source-button danger'); remove.type = 'button';
+      remove.setAttribute('aria-label', t('deleteSource') + ': ' + source.name); remove.dataset.sourceFocus = source.id + ':delete';
+      remove.addEventListener('click', () => confirmSourceDelete(source, remove));
+      actions.append(enable, remove); item.append(actions);
+    }
+    if (expanded) item.append(sourceDetail(source, detailId));
+    return item;
+  }
+  function renderSources() {
+    const all = visibleSources(data.sourceCoverage, true), shown = visibleSources(all, showDisabledSources.checked);
+    // Snapshot refreshes replace the nodes; keep keyboard focus on the same control.
+    const focus = sourceList.contains(document.activeElement) ? document.activeElement.getAttribute('data-source-focus') : null;
+    sourceList.replaceChildren(...shown.map(sourceItem));
+    const empty = $('sources-empty');
+    empty.hidden = shown.length > 0;
+    empty.textContent = all.length ? t('sourcesAllDisabled') : t('sourcesEmpty');
+    if (focus) /** @type {HTMLElement[]} */ ([...sourceList.querySelectorAll('[data-source-focus]')]).find(node => node.dataset.sourceFocus === focus)?.focus({ preventScroll: true });
+  }
+  const deleteDialog = $('source-delete-dialog');
+  let pendingDelete = null, deleteTrigger = null;
+  function confirmSourceDelete(source, trigger) {
+    pendingDelete = source; deleteTrigger = trigger;
+    $('source-delete-message').textContent = t('deleteSourceMessage', { name: source.name });
+    deleteDialog.showModal(); $('source-delete-cancel').focus();
+  }
+  function closeSourceDelete() {
+    if (deleteDialog.open) deleteDialog.close();
+    const trigger = deleteTrigger?.isConnected ? deleteTrigger : $('sources-heading');
+    pendingDelete = null; deleteTrigger = null;
+    trigger.focus({ preventScroll: true });
+  }
+  $('sources-heading').tabIndex = -1;
+  $('source-delete-cancel').addEventListener('click', closeSourceDelete);
+  deleteDialog.addEventListener('cancel', event => { event.preventDefault(); closeSourceDelete(); });
+  $('source-delete-confirm').addEventListener('click', async () => {
+    const source = pendingDelete;
+    if (!source) return;
+    const confirm = $('source-delete-confirm'); confirm.disabled = true;
+    try {
+      if (await sourceRequest('DELETE', source.id, { confirm: true }, 'sourceDeleted')) expandedSources.delete(source.id);
+    } finally { confirm.disabled = false; closeSourceDelete(); }
+  });
+  showDisabledSources.addEventListener('change', renderSources);
+  sourceForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!sourceForm.reportValidity()) return;
+    const type = $('source-type'), name = $('source-name');
+    if (await sourceRequest('POST', null, { type: type.value.trim(), name: name.value.trim() }, 'sourceAdded')) name.value = '';
+  });
   let refreshing = false, refreshAgain = false;
   let currentVersion = Number.isSafeInteger(data.version) ? data.version : 0;
   async function checkForUpdate() {
@@ -728,7 +857,7 @@ if (typeof document !== 'undefined') {
         data = next; records = SupervisorLive.normalizeRecords(next.records);
         categoriesByRecord = groupCategories(records);
         if (Number.isSafeInteger(next.version)) currentVersion = next.version;
-        updateSummary(); render(); renderRecordModal();
+        updateSummary(); render(); renderSources(); renderRecordModal();
         window.scrollTo({ left: scrollX, top: scrollY, behavior: 'instant' });
         setStatus($('refresh-status'), 'refreshNew');
       } else setStatus($('refresh-status'), 'refreshIdle');
@@ -741,11 +870,12 @@ if (typeof document !== 'undefined') {
   setInterval(checkForUpdate, 60000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); });
   localeChanged = () => {
-    updateSummary(); renderRelease(); render(); renderRecordModal(true);
+    updateSummary(); renderRelease(); render(); renderSources(); renderRecordModal(true);
     $('link-status').textContent = ''; $('modal-link-status').textContent = '';
   };
   updateSummary();
   render();
+  renderSources();
   renderRecordModal();
   if (configuredDataUrl && location.protocol !== 'file:') {
     // Independent of snapshot rendering and refresh; errors leave the notice hidden.

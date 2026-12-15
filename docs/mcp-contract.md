@@ -8,7 +8,8 @@ JWKS or accepts local synthetic assertions.
 
 The streamable HTTP endpoint is `/mcp`. Tools are `list_records`, `get_record`,
 `upsert_record`, `delete_record`, `check_record`, `get_audit`, `list_task_relationships`,
-`add_task_relationship`, `remove_task_relationship` and `list_supervision_items`. Writes
+`add_task_relationship`, `remove_task_relationship`, `list_supervision_items`,
+`list_sources` and `record_source_check`. Writes
 require `supervisor:write`; reads require `supervisor:read`.
 
 The MCP `initialize` response reports the connected instance's application build
@@ -473,6 +474,81 @@ It appends one existing-table audit row per endpoint with the tool name,
 `note: "<type>:<other task id>"`. No relationship operation changes task data,
 revision, updatedAt, checkedAt or check fields. An unrelated `upsert_record` with
 that task's `expectedRev` therefore remains valid.
+
+## Source registry
+
+The store keeps one central list of the sources a check scans. A source row is
+generic: a `type` (lowercase, for example `slack`, `email` or `jira`; 1–32
+characters matching `[a-z][a-z0-9_-]*`) and a display `name` (1–120
+characters, no control characters). Each Slack workspace, email account and
+Jira instance is its own row with a server-generated UUID `id`. Rows carry no
+integration-specific fields, tokens or credentials.
+
+`list_sources` (`supervisor:read`, read-only) accepts optional
+`includeDisabled` and returns `{"sources": [...]}` ordered by type, name and
+ID. Without `includeDisabled` it lists enabled sources only, so a check that
+reads the default list skips disabled sources. Each source is:
+
+```json
+{"id":"00000000-0000-4000-8000-000000000001","type":"slack","name":"Sample workspace","enabled":true,"createdAt":"2026-12-01T08:00:00.000Z","updatedAt":"2026-12-01T08:00:00.000Z","lastAttempt":{"at":"2026-12-01T08:20:00.000Z","result":"incomplete","reason":"rate_limit","note":"Stopped after 3 of 5 channels"},"lastCompleteSuccessAt":"2026-12-01T08:10:00.000Z","checkpoint":"1764576000.000100"}
+```
+
+`record_source_check` (`supervisor:write`) records one attempt of the existing
+check with strict input `sourceId`, `result` (`success`, `incomplete` or
+`failed`), optional `reason`, `note` and `checkpoint`. The server sets the
+attempt time. Rules:
+
+| Input | Rule |
+| --- | --- |
+| `result: "success"` | No `reason` or `note`. Sets `lastCompleteSuccessAt` to the attempt time; a supplied `checkpoint` (1–200 printable ASCII characters without spaces) replaces the stored one. |
+| `result: "incomplete"` or `"failed"` | `reason` is required: `auth`, `permission`, `rate_limit`, `network`, `no_access`, `timeout` or `other`. `checkpoint` is rejected. `lastCompleteSuccessAt` and the checkpoint stay unchanged. |
+| `note` | Optional, at most 200 characters after trimming, without control characters, `@` or `://`. Never raw logs, API error bodies, secrets, addresses or message content. |
+| Disabled source | The attempt is still recorded. |
+| Deleted source | `{"error":"source_deleted"}`; nothing is written and the source is not recreated. An unknown ID returns `{"error":"source_not_found"}`. |
+
+Invalid combinations return `invalid_arguments` without mutation. The response
+is `{"source": {...}, "attempt": {"at", "result", "reason", "note"}}`. The last
+attempt and `lastCompleteSuccessAt` are stored on the source row, not derived
+from attempt history. The store keeps the latest 15 attempts per source for the
+dashboard source detail; older attempts are not shown. An attempt never changes
+tasks or the source configuration (`enabled`, `updatedAt`).
+
+Every source change and attempt appends an audit row with `recordId`
+`source:<id>` and tool `create_source`, `enable_source`, `disable_source`,
+`delete_source` or `record_source_check`; the note holds `type:name` or the
+result and reason. Each committed change bumps the store version and broadcasts
+`{type: "changed", version, ids: []}`.
+
+### Dashboard source settings
+
+Sources are added, disabled, re-enabled and deleted in the dashboard, not
+through MCP. These authenticated JSON routes require `supervisor:write`, a JSON
+`Content-Type`, and reject a cross-site `Sec-Fetch-Site` or foreign `Origin`:
+
+| Route | Body | Success |
+| --- | --- | --- |
+| `POST /api/sources` | `{"type":"slack","name":"Sample workspace"}` | `201 {"source": {...}}` |
+| `PATCH /api/sources/{id}` | `{"enabled":false}` | `200 {"source": {...}}`; history, `lastCompleteSuccessAt` and checkpoint stay intact |
+| `DELETE /api/sources/{id}` | `{"confirm":true}` | `200 {"deleted":true,"id":"..."}` |
+
+Errors are `400 invalid_arguments`, `403 insufficient_scope`, `404
+source_not_found`, `410 source_deleted`, `405` for other methods and `415` for a
+non-JSON body. Delete removes the source row and its dashboard check history.
+The audit trail, existing tasks and their links remain.
+
+`/api/data.json` lists every source, including disabled ones, in
+`sourceCoverage` with its latest attempts (`attempts`, newest first, at most
+15). The dashboard hides disabled sources by default and shows them on request.
+
+### Task links
+
+A task links to a source with `upsert_record.patch.sourceId`, a registry UUID;
+`null` clears it. A new or changed link must name an existing source
+(`source_not_found` or `source_deleted` otherwise); resending an unchanged link
+to a deleted source is accepted. The stored `sourceId` is never rewritten.
+`/api/data.json` projects `sourceLink: {id, type, name, state}` with `state`
+`enabled`, `disabled` or `deleted`; a deleted source keeps its last known name.
+Records without a resolvable link omit `sourceLink`.
 
 ## Dedicated OAuth uploader
 

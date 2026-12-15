@@ -2,18 +2,32 @@ import { translate, stateKey, lifecycleLabel, type Locale } from '@supervisor/co
 import { waitingOnYou } from '@supervisor/core/identity';
 import { followUpStatus } from '@supervisor/core/next-action';
 import { taskSummary, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
+import type { SourceAttempt, SourceLink, SourceView } from '@supervisor/core/sources';
 
 import { build } from './build';
 
 import { normalizeLinks } from '@supervisor/core/links';
 export { normalizeLinks } from '@supervisor/core/links';
 
-export function dashboardData(snapshot: { version: number; records: (RecordValue & { relationships?: RelationshipView[]; attachmentCount?: number })[] }, viewer?: Identity, locale: Locale = 'en', timezone = 'UTC', attachments = false) {
+type Snapshot = {
+  version: number; records: (RecordValue & { relationships?: RelationshipView[]; attachmentCount?: number })[];
+  sources?: (SourceView & { attempts: SourceAttempt[] })[]; deletedSources?: Omit<SourceLink, 'state'>[];
+};
+// Resolve a task's registry link at read time. Unknown IDs project nothing.
+function sourceLinks(snapshot: Snapshot) {
+  const links = new Map<string, SourceLink>();
+  for (const { id, type, name } of snapshot.deletedSources ?? []) links.set(id, { id, type, name, state: 'deleted' });
+  for (const { id, type, name, enabled } of snapshot.sources ?? []) links.set(id, { id, type, name, state: enabled ? 'enabled' : 'disabled' });
+  return links;
+}
+export function dashboardData(snapshot: Snapshot, viewer?: Identity, locale: Locale = 'en', timezone = 'UTC', attachments = false) {
   const { records, version } = snapshot;
+  const links = sourceLinks(snapshot);
   return {
     schemaVersion: 1, version, build, ...(attachments ? { attachmentsEnabled: true } : {}), title: translate(locale, 'appTitle'), locale, timezone,
     generatedAt: new Date().toISOString(), sourceRevision: `do:${version}`,
-    repository: null, sourceCoverage: [],
+    // Every registry row, including disabled ones; the client hides disabled rows by default.
+    repository: null, sourceCoverage: snapshot.sources ?? [],
     records: records.map(r => {
       // Read-time follow-up interpretation; a stored `followUp` key never reaches the UI.
       const { followUp: _stored, ...data } = r.data;
@@ -23,6 +37,7 @@ export function dashboardData(snapshot: { version: number; records: (RecordValue
       const summary = taskSummary(r);
       const state = stateKey(summary.state);
       const kind = typeof r.data.kind === 'string' && r.data.kind ? null : 'task';
+      const sourceLink = typeof r.data.sourceId === 'string' ? links.get(r.data.sourceId) : undefined;
       return {
         recordId: r.id, project: '', agent: '', kind: translate(locale, 'task'),
         goal: '', owner: '', status: '', nextStep: '', waitingOn: '',
@@ -40,6 +55,8 @@ export function dashboardData(snapshot: { version: number; records: (RecordValue
         // Omitted when absent so records without follow-up keep their existing shape.
         ...(followUp ? { followUp } : {}),
         ...(attachments ? { attachmentCount: r.attachmentCount ?? 0 } : {}),
+        // Omitted without a registry link so other records keep their shape.
+        ...(sourceLink ? { sourceLink } : {}),
       };
     }),
   };

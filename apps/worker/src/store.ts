@@ -6,10 +6,20 @@ import { validateNextAction } from '@supervisor/core/next-action';
 import { displayTimezone } from '@supervisor/core/i18n';
 import { supervisionItem, encodeSupervisionCursor, decodeSupervisionCursor, SUPERVISION_PAGE_DEFAULT, SUPERVISION_SCAN_MAX, type SupervisionItem } from '@supervisor/core/supervision';
 import { schemas, isWrite, StoreError, taskSummary, type Tool, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
+import { SOURCE_ATTEMPTS_SHOWN, sourceCheckProblem, createSourceArguments, updateSourceArguments, deleteSourceArguments, sourceId, type RecordSourceCheck, type SourceAttempt, type SourceView } from '@supervisor/core/sources';
 
 type Row = { id: string; data: string; rev: number; checkedAt: string | null; updatedAt: string };
 type Audit = { seq: number; at: string; actor: string; clientId: string | null; source: string | null; tool: string; recordId: string; fromRev: number; toRev: number; changedFields: string; note: string | null };
 const decode = ({ id, data, rev, checkedAt, updatedAt }: Row): RecordValue => ({ id, data: JSON.parse(data), rev, checkedAt, updatedAt });
+type SourceRow = { id: string; type: string; name: string; enabled: number; created_at: string; updated_at: string; last_attempt_at: string | null; last_attempt_result: SourceAttempt['result'] | null; last_attempt_reason: SourceAttempt['reason']; last_attempt_note: string | null; last_complete_success_at: string | null; checkpoint: string | null };
+type AttemptRow = { source_id: string; at: string; result: SourceAttempt['result']; reason: SourceAttempt['reason']; note: string | null };
+const sourceView = (row: SourceRow): SourceView => ({
+  id: row.id, type: row.type, name: row.name, enabled: row.enabled === 1, createdAt: row.created_at, updatedAt: row.updated_at,
+  lastAttempt: row.last_attempt_at && row.last_attempt_result ? { at: row.last_attempt_at, result: row.last_attempt_result, reason: row.last_attempt_reason, note: row.last_attempt_note } : null,
+  lastCompleteSuccessAt: row.last_complete_success_at, checkpoint: row.checkpoint,
+});
+const attemptView = (row: AttemptRow): SourceAttempt => ({ at: row.at, result: row.result, reason: row.reason, note: row.note });
+export type SourceAction = 'create' | 'update' | 'delete';
 type Edge = { kind: RelationshipView['type']; from_id: string; to_id: string };
 const relationshipView = (edge: Pick<Edge, 'kind' | 'from_id'>, taskId: string, other: Pick<RecordValue, 'id' | 'data'>): RelationshipView => ({
   type: edge.kind,
@@ -104,6 +114,23 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       CHECK(kind <> 'relates_to' OR from_id COLLATE BINARY < to_id COLLATE BINARY));
       CREATE INDEX IF NOT EXISTS task_relationships_from ON task_relationships(from_id);
       CREATE INDEX IF NOT EXISTS task_relationships_to ON task_relationships(to_id);`);
+    // Source registry. The last attempt and the last complete success are stored
+    // on the row; attempts keep only the latest dashboard history per source.
+    // Deleted sources leave a name-only tombstone so linked tasks keep a label.
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS sources (
+      id TEXT PRIMARY KEY, type TEXT NOT NULL, name TEXT NOT NULL,
+      enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      last_attempt_at TEXT, last_attempt_result TEXT CHECK(last_attempt_result IN ('success','incomplete','failed')),
+      last_attempt_reason TEXT, last_attempt_note TEXT,
+      last_complete_success_at TEXT, checkpoint TEXT);
+      CREATE TABLE IF NOT EXISTS source_attempts (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT, source_id TEXT NOT NULL, at TEXT NOT NULL,
+      result TEXT NOT NULL CHECK(result IN ('success','incomplete','failed')),
+      reason TEXT, note TEXT, CHECK((result = 'success') = (reason IS NULL)));
+      CREATE INDEX IF NOT EXISTS source_attempts_source ON source_attempts(source_id, seq);
+      CREATE TABLE IF NOT EXISTS deleted_sources (
+      id TEXT PRIMARY KEY, type TEXT NOT NULL, name TEXT NOT NULL, deleted_at TEXT NOT NULL);`);
     // Old read-only unit fixtures omit storage transactions; real DO storage always supplies them.
     if (ctx.storage.transactionSync) ctx.blockConcurrencyWhile(async () => {
       const existing = await ctx.storage.getAlarm();
@@ -669,12 +696,87 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       .map(row => relationshipView(row, taskId, { id: row.id, data: JSON.parse(row.data) }));
   }
   async call(tool: Tool, raw: unknown, identity: Identity): Promise<string> {
-    try { return JSON.stringify({ value: await this.execute(tool, raw, identity) }); }
+    return this.serialized(() => this.execute(tool, raw, identity));
+  }
+  // RPC errors do not preserve custom properties: serialize inside the DO boundary.
+  private async serialized(run: () => Promise<unknown>): Promise<string> {
+    try { return JSON.stringify({ value: await run() }); }
     catch (error) {
       if (error instanceof StoreError) return JSON.stringify({ error: { error: error.code, ...(error.currentRev !== undefined ? { currentRev: error.currentRev } : {}) } });
       if (error instanceof Error && error.name === 'ZodError') return JSON.stringify({ error: { error: 'invalid_arguments' } });
       throw error;
     }
+  }
+  protected sourceNow(): number { return Date.now(); }
+  private sourceRow(id: string) {
+    return this.ctx.storage.sql.exec<SourceRow>('SELECT * FROM sources WHERE id = ?', id).toArray()[0];
+  }
+  private sourceRows(includeDisabled: boolean) {
+    return this.ctx.storage.sql.exec<SourceRow>('SELECT * FROM sources WHERE ? OR enabled = 1 ORDER BY type, name, id', includeDisabled ? 1 : 0).toArray();
+  }
+  // A missing row is never recreated; a deleted one is reported as such.
+  private missingSource(id: string): never {
+    const deleted = this.ctx.storage.sql.exec('SELECT 1 FROM deleted_sources WHERE id = ?', id).toArray().length > 0;
+    throw new StoreError(deleted ? 'source_deleted' : 'source_not_found');
+  }
+  private sourceAudit(tool: string, id: string, identity: Identity, at: string, changedFields: string[], note: string | null) {
+    this.ctx.storage.sql.exec('INSERT INTO audit (at, actor, clientId, source, tool, recordId, fromRev, toRev, changedFields, note) VALUES (?, ?, ?, NULL, ?, ?, 0, 0, ?, ?)', at, identity.email, identity.clientId, tool, `source:${id}`, JSON.stringify(changedFields), note);
+  }
+  // Records one attempt of the existing check. A result for a disabled source is
+  // still recorded. Only a complete success moves the last complete success and
+  // the checkpoint; no attempt changes tasks or the source configuration.
+  private recordSourceCheck(check: RecordSourceCheck, identity: Identity) {
+    const sql = this.ctx.storage.sql;
+    const row = this.sourceRow(check.sourceId) ?? this.missingSource(check.sourceId);
+    const at = new Date(this.sourceNow()).toISOString();
+    const success = check.result === 'success';
+    const reason = check.reason ?? null, note = check.note ?? null;
+    sql.exec('INSERT INTO source_attempts (source_id, at, result, reason, note) VALUES (?, ?, ?, ?, ?)', row.id, at, check.result, reason, note);
+    sql.exec('DELETE FROM source_attempts WHERE source_id = ? AND seq NOT IN (SELECT seq FROM source_attempts WHERE source_id = ? ORDER BY seq DESC LIMIT ?)', row.id, row.id, SOURCE_ATTEMPTS_SHOWN);
+    const lastCompleteSuccessAt = success ? at : row.last_complete_success_at;
+    const checkpoint = success && check.checkpoint !== undefined ? check.checkpoint : row.checkpoint;
+    sql.exec('UPDATE sources SET last_attempt_at = ?, last_attempt_result = ?, last_attempt_reason = ?, last_attempt_note = ?, last_complete_success_at = ?, checkpoint = ? WHERE id = ?', at, check.result, reason, note, lastCompleteSuccessAt, checkpoint, row.id);
+    const changed = ['lastAttempt', ...(success ? ['lastCompleteSuccessAt'] : []), ...(checkpoint !== row.checkpoint ? ['checkpoint'] : [])];
+    this.sourceAudit('record_source_check', row.id, identity, at, changed, reason ? `${check.result}:${reason}` : check.result);
+    return { value: { source: sourceView(this.sourceRow(row.id)!), attempt: { at, result: check.result, reason, note } }, version: this.bump() };
+  }
+  // Dashboard settings: manual add, enable/disable and confirmed delete.
+  async manageSource(action: SourceAction, id: string | null, raw: unknown, identity: Identity): Promise<string> {
+    return this.serialized(async () => {
+      if (!identity.capabilities.includes('supervisor:write')) throw new StoreError('insufficient_scope');
+      const sql = this.ctx.storage.sql;
+      const result = this.ctx.storage.transactionSync(() => {
+        const at = new Date(this.sourceNow()).toISOString();
+        if (action === 'create') {
+          const { type, name } = createSourceArguments.parse(raw);
+          const created = crypto.randomUUID();
+          sql.exec('INSERT INTO sources (id, type, name, enabled, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)', created, type, name, at, at);
+          this.sourceAudit('create_source', created, identity, at, ['type', 'name', 'enabled'], `${type}:${name}`);
+          return { value: { source: sourceView(this.sourceRow(created)!) }, version: this.bump() };
+        }
+        const key = sourceId.parse(id);
+        if (action === 'update') {
+          const { enabled } = updateSourceArguments.parse(raw);
+          const row = this.sourceRow(key) ?? this.missingSource(key);
+          if ((row.enabled === 1) === enabled) return { value: { source: sourceView(row) } };
+          // History, last complete success and checkpoint stay on the row.
+          sql.exec('UPDATE sources SET enabled = ?, updated_at = ? WHERE id = ?', enabled ? 1 : 0, at, key);
+          this.sourceAudit(enabled ? 'enable_source' : 'disable_source', key, identity, at, ['enabled'], `${row.type}:${row.name}`);
+          return { value: { source: sourceView(this.sourceRow(key)!) }, version: this.bump() };
+        }
+        deleteSourceArguments.parse(raw);
+        const row = this.sourceRow(key) ?? this.missingSource(key);
+        // Removes the row and its dashboard check history only. Audit rows, tasks
+        // and their stored links remain; the tombstone keeps the last known name.
+        sql.exec('DELETE FROM source_attempts WHERE source_id = ?', key);
+        sql.exec('DELETE FROM sources WHERE id = ?', key);
+        sql.exec('INSERT OR REPLACE INTO deleted_sources (id, type, name, deleted_at) VALUES (?, ?, ?, ?)', key, row.type, row.name, at);
+        this.sourceAudit('delete_source', key, identity, at, ['deleted'], `${row.type}:${row.name}`);
+        return { value: { deleted: true, id: key }, version: this.bump() };
+      });
+      if (result.version !== undefined) await this.broadcast(result.version, []);
+      return result.value;
+    });
   }
   // Only the authenticated Worker can invoke RPC or forward a WS upgrade.
   async execute(tool: Tool, raw: unknown, identity: Identity) {
@@ -746,6 +848,17 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       const nextCursor = scanned < rows.length ? encodeSupervisionCursor(rows[scanned - 1].id, position.asOf) : null;
       return { asOf: new Date(position.asOf).toISOString(), items, nextCursor };
     }
+    if (tool === 'list_sources') {
+      const { includeDisabled = false } = args as { includeDisabled?: boolean };
+      return { sources: this.sourceRows(includeDisabled).map(sourceView) };
+    }
+    if (tool === 'record_source_check') {
+      const check = args as RecordSourceCheck;
+      if (sourceCheckProblem(check)) throw new StoreError('invalid_arguments');
+      const result = this.ctx.storage.transactionSync(() => this.recordSourceCheck(check, identity));
+      await this.broadcast(result.version, []);
+      return result.value;
+    }
     if (tool === 'get_record') {
       const row = this.row((args as { id: string }).id);
       if (!row) throw new StoreError('record_not_found');
@@ -762,6 +875,9 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       if (Object.hasOwn(patch, 'checkedAt') || Object.hasOwn(patch, 'lastCheck')) throw new StoreError('checkedAt_requires_check_tool');
       // Enforced here rather than in recordPatch so the advertised tool schema stays unchanged.
       validateNextAction((patch as { nextAction?: unknown }).nextAction);
+      // A task links to the source registry by ID; null clears the link.
+      const link = (patch as { sourceId?: unknown }).sourceId;
+      if (link !== undefined && link !== null && !sourceId.safeParse(link).success) throw new StoreError('invalid_arguments');
     }
     // Synchronous SQLite transaction: revision test, record and audit commit together.
     const result = this.ctx.storage.transactionSync(() => {
@@ -782,6 +898,10 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
         return { value: { deleted: true, id, fromRev: currentRev }, version: this.bump() };
       }
       const data = old ? JSON.parse(old.data) : {};
+      // New links must name an existing source; an unchanged link to a deleted
+      // source stays valid so the task keeps rendering it as deleted.
+      const link = tool === 'upsert_record' ? (args as { patch: { sourceId?: unknown } }).patch.sourceId : undefined;
+      if (typeof link === 'string' && link !== data.sourceId && !this.sourceRow(link)) this.missingSource(link);
       const check = args as import('zod').z.infer<typeof schemas.check_record>;
       const patch = tool === 'upsert_record' ? (args as { patch: Record<string, unknown> }).patch : {
         lastCheck: {
@@ -820,6 +940,17 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
         to.relationships.push(relationshipView(edge, to.id, from));
       }
     }
-    return { version, records };
+    const sources = this.ctx.storage.sql.exec<SourceRow>('SELECT * FROM sources ORDER BY type, name, id').toArray()
+      .map(row => ({ ...sourceView(row), attempts: [] as SourceAttempt[] }));
+    const sourcesById = new Map(sources.map(source => [source.id, source]));
+    for (const row of this.ctx.storage.sql.exec<AttemptRow>('SELECT source_id, at, result, reason, note FROM source_attempts ORDER BY seq DESC')) {
+      const source = sourcesById.get(row.source_id);
+      if (source && source.attempts.length < SOURCE_ATTEMPTS_SHOWN) source.attempts.push(attemptView(row));
+    }
+    // Only tombstones still referenced by a task are needed for its label.
+    const linked = new Set(records.map(record => record.data.sourceId).filter(value => typeof value === 'string'));
+    const deletedSources = this.ctx.storage.sql.exec<{ id: string; type: string; name: string }>('SELECT id, type, name FROM deleted_sources ORDER BY id').toArray()
+      .filter(row => linked.has(row.id));
+    return { version, records, sources, deletedSources };
   }
 }

@@ -1,6 +1,6 @@
 ---
 name: supervisor
-description: Read and maintain tasks through the Supervisor MCP, handle a selected dashboard record in a focused side chat, follow up on expired plans and unconfirmed handoffs, escalate overdue next actions to their configured owner, and introduce stable releases according to the connected instance's deployed version.
+description: Read and maintain tasks through the Supervisor MCP, handle a selected dashboard record in a focused side chat, follow up on expired plans and unconfirmed handoffs, escalate overdue next actions to their configured owner, record per-source coverage of inbox checks, and introduce stable releases according to the connected instance's deployed version.
 ---
 
 # Supervisor
@@ -63,6 +63,15 @@ When a next action has an escalation policy, also read and follow the
 reminder and time limits, sending and recording handoffs and reminders, failed
 and unconfirmed sends, acknowledgements, checkpoints, blockers, reconciling
 expired plans with evidence and raising one escalation to the configured owner.
+
+## Source coverage workflow
+
+When a check scans inboxes such as Slack workspaces, email accounts or Jira
+instances for tasks, read and follow the [source coverage workflow](sources.md).
+It covers reading the central source list with `list_sources`, skipping
+disabled sources, and recording one `record_source_check` result per source:
+`success`, or `incomplete`/`failed` with a safe reason category, without
+moving the last complete success or checkpoint on a partial scan.
 
 ## What's New workflow
 

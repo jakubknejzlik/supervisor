@@ -1,0 +1,57 @@
+import { z } from 'zod';
+
+// Central source registry: one row per inbox (each Slack workspace, email
+// account, Jira instance, ...). Rows are generic; no integration-specific schema.
+export const SOURCE_ATTEMPTS_SHOWN = 15;
+export const SOURCE_RESULTS = ['success', 'incomplete', 'failed'] as const;
+export const SOURCE_REASONS = ['auth', 'permission', 'rate_limit', 'network', 'no_access', 'timeout', 'other'] as const;
+export const SOURCE_NAME_MAX = 120;
+export const SOURCE_NOTE_MAX = 200;
+export const SOURCE_CHECKPOINT_MAX = 200;
+export type SourceResult = typeof SOURCE_RESULTS[number];
+export type SourceReason = typeof SOURCE_REASONS[number];
+
+const noControls = /^[^\x00-\x1f\x7f]*$/;
+export const sourceId = z.string().uuid();
+export const sourceType = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/, 'Expected a lowercase type such as slack, email or jira');
+export const sourceName = z.string().regex(noControls).trim().min(1).max(SOURCE_NAME_MAX);
+// A short safe note only: no line breaks, links or addresses. Raw logs, API error
+// bodies, secrets and message content do not belong in the registry.
+export const sourceNote = z.string().regex(noControls).trim().min(1).max(SOURCE_NOTE_MAX)
+  .refine(value => !/@|:\/\//.test(value), 'Expected a short note without addresses or links');
+// Opaque resume position of a complete scan (for example a timestamp or cursor).
+export const sourceCheckpoint = z.string().regex(/^[\x21-\x7e]+$/).max(SOURCE_CHECKPOINT_MAX);
+
+export const listSourcesArguments = z.object({ includeDisabled: z.boolean().optional() }).strict();
+export const recordSourceCheckArguments = z.object({
+  sourceId,
+  result: z.enum(SOURCE_RESULTS),
+  reason: z.enum(SOURCE_REASONS).optional(),
+  note: sourceNote.optional(),
+  checkpoint: sourceCheckpoint.optional(),
+}).strict();
+export type RecordSourceCheck = z.infer<typeof recordSourceCheckArguments>;
+export const createSourceArguments = z.object({ type: sourceType, name: sourceName }).strict();
+export const updateSourceArguments = z.object({ enabled: z.boolean() }).strict();
+export const deleteSourceArguments = z.object({ confirm: z.literal(true) }).strict();
+
+/**
+ * Cross-field rule for a check result. A success carries no reason; incomplete
+ * and failed attempts require a reason category. Only a complete success may
+ * move the checkpoint, so a partial scan never skips unprocessed data.
+ */
+export function sourceCheckProblem(check: RecordSourceCheck): string | null {
+  if (check.result === 'success') return check.reason !== undefined || check.note !== undefined ? 'success_has_reason' : null;
+  if (check.reason === undefined) return 'reason_required';
+  if (check.checkpoint !== undefined) return 'checkpoint_requires_success';
+  return null;
+}
+
+export type SourceAttempt = { at: string; result: SourceResult; reason: SourceReason | null; note: string | null };
+export type SourceView = {
+  id: string; type: string; name: string; enabled: boolean; createdAt: string; updatedAt: string;
+  lastAttempt: SourceAttempt | null; lastCompleteSuccessAt: string | null; checkpoint: string | null;
+};
+// A task's link to the registry, resolved at read time. A deleted source keeps
+// its last known name; the task and its stored `sourceId` are never rewritten.
+export type SourceLink = { id: string; type: string; name: string; state: 'enabled' | 'disabled' | 'deleted' };

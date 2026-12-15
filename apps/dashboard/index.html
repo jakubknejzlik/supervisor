@@ -66,10 +66,30 @@
         <div id="empty" class="empty" hidden><h2 data-i18n="emptyTitle"></h2><p id="empty-help" data-i18n="emptyHelp"></p><button type="button" class="text-button" id="show-completed" hidden data-i18n="includeDone"></button></div>
       </div>
     </section>
+    <section class="sources" id="sources" aria-labelledby="sources-heading">
+      <div class="sources-header">
+        <div><h2 id="sources-heading" data-i18n="sourcesHeading"></h2><p class="sources-intro" data-i18n="sourcesIntro"></p></div>
+        <label class="checkbox-label"><input id="show-disabled-sources" type="checkbox"><span data-i18n="showDisabledSources"></span></label>
+      </div>
+      <ul id="source-list" class="source-list"></ul>
+      <p id="sources-empty" class="sources-empty" hidden></p>
+      <form id="source-form" class="source-form">
+        <label><span data-i18n="sourceType"></span><input id="source-type" list="source-types" required pattern="[a-z][a-z0-9_\-]{0,31}" maxlength="32" autocomplete="off" spellcheck="false"></label>
+        <datalist id="source-types"><option value="slack"></option><option value="email"></option><option value="jira"></option><option value="github"></option></datalist>
+        <label><span data-i18n="sourceName"></span><input id="source-name" required maxlength="120" autocomplete="off"></label>
+        <button type="submit" class="source-button" data-i18n="addSource"></button>
+      </form>
+      <p id="source-status" class="source-status" role="status" aria-live="polite"></p>
+    </section>
     <footer><p data-i18n="footerChecked"></p><p data-i18n="footerEvidence"></p><span id="build-version"></span><p id="release-notice" hidden></p><p><a href="/cdn-cgi/access/logout" data-i18n="signOut"></a></p></footer>
     <noscript><p class="empty" data-i18n="noscript"></p></noscript>
   </main>
   <p id="link-status" class="link-status" role="status" aria-live="polite"></p>
+  <dialog id="source-delete-dialog" class="confirm-dialog" aria-labelledby="source-delete-title" aria-describedby="source-delete-message">
+    <h2 id="source-delete-title" data-i18n="deleteSourceTitle"></h2>
+    <p id="source-delete-message"></p>
+    <div class="confirm-actions"><button type="button" id="source-delete-cancel" class="source-button" data-i18n="cancel"></button><button type="button" id="source-delete-confirm" class="source-button danger" data-i18n="deleteSourceConfirm"></button></div>
+  </dialog>
   <dialog id="record-dialog" class="record-dialog" aria-labelledby="record-modal-title">
     <div class="record-modal-shell">
       <header class="record-modal-header">

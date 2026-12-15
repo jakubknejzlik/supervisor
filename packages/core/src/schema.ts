@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { parseDueDate } from './due-date';
 import { usableLink } from './links';
 import { CATEGORY_CHARACTERS, CATEGORY_MAX_LENGTH } from './category';
+import { listSourcesArguments, recordSourceCheckArguments } from './sources';
 
 const id = z.string().min(1).max(200);
 const expectedRev = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER - 1);
@@ -39,15 +40,18 @@ export const schemas = {
   }).strict(),
   get_audit: z.object({ recordId: id.optional(), limit }).strict(),
   list_supervision_items: z.object({ limit: z.number().int().min(1).max(100).optional(), cursor: z.string().min(1).max(2048).optional() }).strict(),
+  list_sources: listSourcesArguments,
+  record_source_check: recordSourceCheckArguments,
 };
 export type Tool = keyof typeof schemas;
 export type Capability = 'supervisor:read' | 'supervisor:write';
 export type Identity = { issuer: string; sub: string; email: string; clientId: string | null; capabilities: Capability[] };
-export const isWrite = (tool: Tool) => tool === 'upsert_record' || tool === 'delete_record' || tool === 'check_record' || tool === 'add_task_relationship' || tool === 'remove_task_relationship';
+export const isWrite = (tool: Tool) => tool === 'upsert_record' || tool === 'delete_record' || tool === 'check_record' || tool === 'add_task_relationship' || tool === 'remove_task_relationship' || tool === 'record_source_check';
 export type StoreErrorCode = 'unknown_tool' | 'insufficient_scope' | 'invalid_arguments'
   | 'record_not_found' | 'rev_conflict' | 'checkedAt_requires_check_tool'
   | 'self_relationship' | 'record_has_relationships'
-  | 'record_has_attachments' | 'record_has_pending_uploads';
+  | 'record_has_attachments' | 'record_has_pending_uploads'
+  | 'source_not_found' | 'source_deleted';
 export class StoreError extends Error {
   constructor(public code: StoreErrorCode, public currentRev?: number) { super(code); }
 }
