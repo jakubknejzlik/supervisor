@@ -243,8 +243,13 @@ Timestamps are ISO 8601 date-times with `Z` or an offset. Evidence items use the
 `{label, url}` link-item rules above: HTTPS only, no credentials, and extra item
 fields are preserved. `handoff` and `acceptance` reject unknown keys, so a
 handoff cannot carry an acceptance flag. `null` or a missing key means not
-recorded. Invalid values return `invalid_arguments` before any record, audit,
-version or WebSocket change. To keep the published tool input schema unchanged,
+recorded. When a `handoff` is recorded, `acceptance` must also include at least
+one evidence URL that is not among the handoff evidence URLs (compared after URL
+normalization, labels ignored), so the sent message alone never proves
+acceptance. `confirmedAt` must not be an earlier instant than `sentAt`;
+instants are compared, not strings, so offsets are honored. Invalid values
+return `invalid_arguments` before any record, audit, version or WebSocket
+change. To keep the published tool input schema unchanged,
 the store write boundary checks these keys instead of `upsert_record.patch`.
 Non-object `nextAction` values and objects without these keys keep their
 previous behavior.
@@ -252,7 +257,13 @@ previous behavior.
 These values are separate from the task `dueDate` and from `checkedAt` and
 `lastCheck`, which only `check_record` writes. Follow-up writes never change them.
 Missing evidence means unknown. Only an `acceptance` with evidence confirms
-acceptance; a sent handoff never implies it. `followUpStatus(data)` in
+acceptance; a sent handoff never implies it. Stored records that predate these
+checks are read with the same rules: acceptance evidence that only repeats the
+handoff URL, a `confirmedAt` before `sentAt`, or a present but unreadable
+`handoff` leaves acceptance `unknown`. When `label` or `responsible` is absent or
+unusable, the legacy `text` or `who` text is reported as the action or the
+responsible party. Other legacy keys such as `isViewer` are never used to infer
+identity, authorization or acceptance. `followUpStatus(data)` in
 `@supervisor/core/next-action` returns this read-time interpretation without
 rewriting stored data. Each value is reported as either `sent` or `confirmed`,
 or as `unknown`. It returns `null` when there is no object `nextAction` or when

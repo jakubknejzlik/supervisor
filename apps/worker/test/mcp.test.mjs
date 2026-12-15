@@ -193,6 +193,52 @@ describe('SQLite DO via real MCP SDK', () => {
     expect(tools.find(t => t.name === 'upsert_record').inputSchema.properties.patch.properties).not.toHaveProperty('nextAction');
   });
 
+  it('never confirms acceptance from the handoff message alone or before the handoff, through MCP', async () => {
+    const id = 'synthetic:acceptance-proof';
+    const message = [{ label: 'Handoff message', url: 'https://example.com/message' }];
+    const handoff = { sentAt: '2026-03-10T09:00:00+01:00', evidence: message }; // 08:00Z
+    const sent = { label: 'Review results', responsible: 'Sample reviewer', handoff };
+    const original = await create(id, { name: 'Task', dueDate: '2026-03-20', nextAction: sent });
+    for (const acceptance of [
+      { confirmedAt: '2026-03-10T10:00:00Z', evidence: [{ label: 'Accepted in thread', url: 'https://example.com/message' }] },
+      { confirmedAt: '2026-03-10T10:00:00Z', evidence: [{ label: 'Reply', url: 'https://EXAMPLE.com/message' }] },
+      { confirmedAt: '2026-03-10T07:30:00Z', evidence: [{ label: 'Reply', url: 'https://example.com/reply' }] },
+      { confirmedAt: '2026-03-10T09:30:00+02:00', evidence: [{ label: 'Reply', url: 'https://example.com/reply' }] },
+    ]) {
+      expect(await tool('upsert_record', { id, expectedRev: 1, patch: { nextAction: { ...sent, acceptance } } })).toEqual({ failed: true, value: { error: 'invalid_arguments' } });
+    }
+    expect((await tool('get_record', { id })).value).toEqual(original);
+    expect(await audit(id)).toHaveLength(1);
+    expect(followUpStatus(original.data).acceptance).toEqual({ status: 'unknown' });
+
+    // A separate reply that is lexically earlier but a later instant than the handoff is valid.
+    const acceptance = { confirmedAt: '2026-03-10T08:30:00Z', evidence: [{ label: 'Reply', url: 'https://example.com/reply' }] };
+    const accepted = await tool('upsert_record', { id, expectedRev: 1, patch: { nextAction: { ...sent, acceptance } } });
+    expect(accepted.failed).toBe(false);
+    expect((await tool('get_record', { id })).value).toEqual(accepted.value);
+    expect(accepted.value.data).toEqual({ name: 'Task', dueDate: '2026-03-20', nextAction: { ...sent, acceptance } });
+    expect(followUpStatus(accepted.value.data)).toMatchObject({ handoff: { status: 'sent', evidence: message }, acceptance: { status: 'confirmed', ...acceptance } });
+    // A stale retry conflicts; an invalid write on the current revision changes nothing.
+    expect(await tool('upsert_record', { id, expectedRev: 1, patch: { nextAction: { ...sent, acceptance } } })).toEqual({ failed: true, value: { error: 'rev_conflict', currentRev: 2 } });
+    expect(await tool('upsert_record', { id, expectedRev: 2, patch: { nextAction: { ...sent, acceptance: { ...acceptance, evidence: message } } } })).toEqual({ failed: true, value: { error: 'invalid_arguments' } });
+    expect((await tool('get_record', { id })).value).toEqual(accepted.value);
+    expect(await audit(id)).toHaveLength(2);
+  });
+
+  it('reads legacy text and who as the action and responsible party without implying acceptance', async () => {
+    const id = 'synthetic:legacy-text-who';
+    const legacy = { text: 'Inspect the plan', who: 'Operator', isViewer: false };
+    const original = await create(id, { name: 'Legacy', nextAction: legacy });
+    expect(original.data.nextAction).toEqual(legacy);
+    const read = (await tool('get_record', { id })).value;
+    expect(read).toEqual(original);
+    expect(followUpStatus(read.data)).toEqual({ action: 'Inspect the plan', responsible: 'Operator', handoff: { status: 'unknown' }, acceptance: { status: 'unknown' }, lastReminderAt: null, nextCheckAt: null });
+    expect(await tool('upsert_record', { id, expectedRev: 0, patch: { status: 'Updated' } })).toEqual({ failed: true, value: { error: 'rev_conflict', currentRev: 1 } });
+    const updated = await tool('upsert_record', { id, expectedRev: 1, patch: { status: 'Updated' } });
+    expect(updated.value.data.nextAction).toEqual(legacy);
+    expect(followUpStatus(updated.value.data)).toEqual(followUpStatus(read.data));
+  });
+
   it('collects the first category match after earlier nonmatching IDs with limit 1', async () => {
     const prefix = 'synthetic:category-limit:';
     await create(prefix + '0', { category: 'Other', agent: 'Operations' });

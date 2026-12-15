@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
 import { dashboardData } from '../src/dashboard.ts';
 import { SupervisorLive, compareRecords } from '../../dashboard/src/app.js';
+import { followUpStatus } from '@supervisor/core/next-action';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class { constructor(ctx) { this.ctx = ctx; } } }));
 import { SupervisorStore } from '../src/store.ts';
@@ -163,4 +164,34 @@ it('stores follow-up timing on nextAction with revision checks, preserving old r
     }
     expect(raw()).toEqual(stored);
   }
+});
+
+it('never reads older stored acceptance backed only by the handoff message, or dated before it, as confirmed', async () => {
+  const message = [{ label: 'Message', url: 'https://example.com/message' }];
+  const handoff = { sentAt: '2026-03-10T09:00:00+01:00', evidence: message };
+  const rows = {
+    sameUrl: { name: 'Same URL', nextAction: { label: 'Review', handoff, acceptance: { confirmedAt: '2026-03-10T10:00:00Z', evidence: [{ label: 'Accepted', url: 'https://example.com/message' }] } } },
+    early: { name: 'Early', nextAction: { label: 'Review', handoff, acceptance: { confirmedAt: '2026-03-10T09:30:00+02:00', evidence: [{ label: 'Reply', url: 'https://example.com/reply' }] } } },
+    legacy: { name: 'Legacy', nextAction: { text: 'Inspect the plan', who: 'Operator', isViewer: false } },
+  };
+  const { store, db } = fixture(rows, []);
+  Object.assign(store.ctx, { getWebSockets: () => [] });
+  store.env = {};
+  Object.assign(store.ctx.storage, { transactionSync: fn => fn(), sync: async () => {} });
+  const writer = { ...identity, clientId: null, capabilities: ['supervisor:read', 'supervisor:write'] };
+  const call = async (tool, args) => JSON.parse(await store.call(tool, args, writer));
+  const raw = () => db.prepare('SELECT id, data, rev FROM records ORDER BY id').all();
+  const before = raw();
+  for (const [id, data] of Object.entries(rows)) {
+    const read = (await call('get_record', { id })).value;
+    expect(read.data).toEqual(data);
+    expect(followUpStatus(read.data).acceptance).toEqual({ status: 'unknown' });
+  }
+  expect(followUpStatus(rows.legacy)).toMatchObject({ action: 'Inspect the plan', responsible: 'Operator' });
+  // Rewriting an insufficient acceptance is rejected; the stored rows stay untouched.
+  for (const id of ['sameUrl', 'early']) {
+    expect(await call('upsert_record', { id, expectedRev: 1, patch: { nextAction: rows[id].nextAction } })).toEqual({ error: { error: 'invalid_arguments' } });
+  }
+  expect(raw()).toEqual(before);
+  expect(db.prepare('SELECT count(*) AS n FROM audit').get().n).toBe(0);
 });
