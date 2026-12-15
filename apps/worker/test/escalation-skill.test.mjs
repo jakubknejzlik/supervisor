@@ -5,7 +5,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { schemas } from '@supervisor/core/schema';
 import { validateNextAction } from '@supervisor/core/next-action';
-import { commitmentGroups, commitmentOf, escalationKey, escalationOf, escalationRequest, escalationStep, responseCheckAt, retireEscalation } from '@supervisor/core/escalation';
+import { commitmentGroups, commitmentOf, decisionOf, escalationKey, escalationOf, escalationRequest, escalationStep, responseCheckAt, retireEscalation } from '@supervisor/core/escalation';
 import { waitingOnYou } from '@supervisor/core/identity';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } }));
@@ -147,15 +147,17 @@ function evidenceFor(env, record) {
   if (!source?.readable) return { readable: false };
   const latest = kind => source.messages.filter(message => message.kind === kind).at(-1);
   const evidence = { readable: true };
-  for (const kind of ['completed', 'acknowledgement', 'blocker', 'progress', 'delivered']) if (latest(kind)) evidence[kind] = latest(kind);
+  for (const kind of ['completed', 'acknowledgement', 'blocker', 'progress', 'delivered', 'plan']) if (latest(kind)) evidence[kind] = latest(kind);
   return evidence;
 }
 const without = (object, key) => { const { [key]: _, ...rest } = object; return rest; };
+const linkUrls = record => Object.values(record.data.links ?? {}).flat().map(item => item.url);
+const USER = { label: 'User', principal: { email: 'user@example.com' } };
 
 /** One check of the documented escalation workflow. */
 async function check(env, { asOf, gate = async () => {} }) {
   const { call, mandate } = env;
-  const report = { selected: [], sent: [], failed: [], unconfirmed: [], escalations: [], missingPolicy: [], reconciled: [], blocked: [], held: [], covered: [], recommendations: [], writes: [] };
+  const report = { selected: [], sent: [], failed: [], unconfirmed: [], escalations: [], decisions: [], awaiting: [], missingPolicy: [], reconciled: [], blocked: [], held: [], covered: [], recommendations: [], writes: [] };
   const get = async id => (await call('get_record', { id })).value;
   let gated = false;
   const write = async (record, patch) => {
@@ -198,7 +200,29 @@ async function check(env, { asOf, gate = async () => {} }) {
       const action = data.nextAction, state = escalationOf(data) ?? {};
       const responsible = action?.responsible;
       const contact = { authorized: mandate.authorized.has(responsible), available: !mandate.unavailable.has(state.policy?.channel), quietUntil: mandate.noContact[responsible] ?? null };
-      const step = escalationStep({ id: record.id, data, asOf, evidence: evidenceFor(env, record), contact });
+      const evidence = evidenceFor(env, record);
+      // A replacement plan sent after the handoff, unless the intended result is already in place.
+      const plan = evidence.readable && !evidence.completed && action?.handoff && evidence.plan && ms(evidence.plan.at) >= ms(action.handoff.sentAt) ? evidence.plan : null;
+      if (plan) {
+        // Recorded once per commitment, on the anchor only: a record of the commitment that links it already has it.
+        const known = await Promise.all([...records.keys()].map(get));
+        if (known.some(item => linkUrls(item).includes(plan.url))) break;
+        // The user decision keeps every other request; the old escalation's own request is retired.
+        const retired = retireEscalation(data);
+        const ask = escalationRequest({ ...data, requestedFrom: retired.requestedFrom, waitingOn: retired.outstanding ? retired.waitingOn : null }, USER, plan.decision);
+        const ok = await write(record, {
+          status: `${responsible} sent a replacement plan at ${plan.at}; waiting on the user's choice.`,
+          requestedFrom: ask.requestedFrom, waitingOn: ask.waitingOn,
+          links: { ...data.links, plan: [...(data.links?.plan ?? []), { label: 'Replacement plan', url: plan.url }] },
+          nextAction: { label: plan.label, responsible: USER.label, request: ask.escalated, ...(state.commitment ? { escalation: { commitment: state.commitment } } : {}) },
+        });
+        if (!ok) continue;
+        report.decisions.push({ id: record.id, question: plan.label, evidence: [plan.url], requestedFrom: [USER.principal] });
+        break;
+      }
+      // The anchor holds the replacement plan's user decision: nothing until the user decides or the result is in place.
+      if (decisionOf(data) && !evidence.completed) { report.awaiting.push(record.id); break; }
+      const step = escalationStep({ id: record.id, data, asOf, evidence, contact });
       const nextAction = patch => ({ nextAction: { ...without(action, 'escalation'), ...patch.top, escalation: { ...without(state, 'attempt'), ...patch.escalation } } });
       let done = true;
       // `none`, `wait` and a paused `hold` need no write.
@@ -683,4 +707,62 @@ it.each([
   expect(await check(env, { asOf: at('2026-03-11T13:00:00Z') })).toMatchObject({ sent: [], escalations: [], writes: [] });
   expect(env.sender.calls.map(item => item.kind)).toEqual(['handoff', 'reminder', 'replan']);
   await untouched(env, id, 'Sample agent');
+});
+
+it('six linked records of one expired commitment: one follow-up, one user decision for the replacement plan on the anchor, none after completion', async () => {
+  const env = environment({ base: 'https://example.com/hooks/plan' });
+  const source = env.source('sample-plan');
+  const ids = [1, 2, 3, 4, 5, 6].map(n => `sample:plan-${n}`), [anchor, ...siblings] = ids;
+  const budget = { requestedFrom: [REVIEWER], waitingOn: 'Sample reviewer: confirm the sample budget' };
+  for (const id of ids) await seed(env, id, { ...expiring('sample-plan'), ...(id === anchor ? budget : {}) });
+  for (const id of siblings) expect((await env.call('add_task_relationship', { type: 'relates_to', fromTaskId: anchor, toTaskId: id })).error).toBeUndefined();
+  const askedOf = async principal => {
+    const asked = [];
+    for (const id of ids) if (((await recordOf(env, id)).data.requestedFrom ?? []).some(item => item.email === principal.email)) asked.push(id);
+    return asked;
+  };
+
+  // Overlapping checks of the expired plan: one fresh-plan request for all six records.
+  let gate = barrier(2), asOf = at('2026-03-10T11:00:00Z');
+  await Promise.all([check(env, { asOf, gate }), check(env, { asOf, gate })]);
+  expect(env.sender.calls).toEqual([expect.objectContaining({ kind: 'replan', to: 'Sample agent', records: ids })]);
+
+  // The responsible party answers with a replacement plan that needs the user's choice.
+  const reply = { kind: 'plan', at: '2026-03-10T11:30:00Z', url: 'https://example.com/hooks/plan/reply', label: 'Choose the sample apply window: 2026-03-11 or 2026-03-12', decision: 'choose the sample apply window' };
+  source.messages.push(reply);
+  gate = barrier(2); asOf = at('2026-03-10T12:00:00Z');
+  const replaced = await Promise.all([check(env, { asOf, gate }), check(env, { asOf, gate })]);
+  // One write, on the anchor only, keeping `escalation.commitment` and the unrelated request.
+  expect(replaced.flatMap(report => report.writes)).toEqual([example(3)]);
+  expect(replaced.flatMap(report => report.decisions)).toEqual([{ id: anchor, question: reply.label, evidence: [reply.url], requestedFrom: [USER.principal] }]);
+  expect(replaced.flatMap(report => [...report.sent, ...report.escalations])).toEqual([]);
+  const back = await recordOf(env, anchor);
+  expect(commitmentOf(anchor, back.data)).toBe('sample-plan');
+  expect(back.data.requestedFrom).toEqual([REVIEWER, USER.principal]);
+  // The five other records still hold the original plan and were never written.
+  for (const id of siblings) expect((await recordOf(env, id))).toMatchObject({ rev: 1, data: { nextAction: expiring('sample-plan').nextAction } });
+  expect(await askedOf(USER.principal)).toEqual([anchor]);
+
+  // Later passes: the other records are still due, but covered by the anchor's decision.
+  for (const time of ['2026-03-10T12:05:00Z', '2026-03-10T13:00:00Z', '2026-03-11T09:00:00Z']) {
+    gate = barrier(2); asOf = at(time);
+    for (const report of await Promise.all([check(env, { asOf, gate }), check(env, { asOf, gate })])) {
+      expect(report).toMatchObject({ selected: siblings, sent: [], decisions: [], escalations: [], writes: [], awaiting: [anchor], covered: siblings.map(id => ({ id, anchor })) });
+    }
+  }
+
+  // Completion: the chosen window was applied. The decision is retired; the unrelated request stays.
+  source.messages.push({ kind: 'completed', at: '2026-03-11T10:00:00Z', url: 'https://example.com/state/plan/applied' });
+  const after = [];
+  for (const hour of [11, 12, 13, 14, 15, 16, 17]) after.push(await check(env, { asOf: at(`2026-03-11T${hour}:00:00Z`) }));
+  expect(after.flatMap(report => [...report.sent, ...report.decisions, ...report.escalations])).toEqual([]);
+  // The other records are reconciled from the same evidence, never contacted or asked.
+  expect(after.flatMap(report => report.reconciled)).toEqual(ids);
+  expect(after.at(-1).writes).toEqual([]);
+  expect((await recordOf(env, anchor)).data).toMatchObject({ state: 'waiting', nextAction: null, ...budget });
+  for (const id of siblings) expect((await recordOf(env, id)).data.state).toBe('done');
+  expect(await askedOf(USER.principal)).toEqual([]);
+  expect(await askedOf(REVIEWER)).toEqual([anchor]);
+  expect(env.sender.calls).toHaveLength(1);
+  for (const id of ids) await untouched(env, id, 'Sample agent');
 });

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { escalationState, nextActionFollowUp, validateNextAction } from '@supervisor/core/next-action';
-import { commitmentGroups, escalationKey, escalationRequest, escalationStep, retireEscalation } from '@supervisor/core/escalation';
+import { commitmentGroups, decisionOf, escalationKey, escalationRequest, escalationStep, retireEscalation } from '@supervisor/core/escalation';
 
 const MIN = 60 * 1000;
 const T0 = '2026-03-10T09:00:00Z';
@@ -173,6 +173,12 @@ it('picks the same anchor from all records of a commitment, whichever of them ar
   expect([...commitmentGroups([linked('sample:plan-2'), other, alone]).entries()]).toEqual([['sample-plan', ['sample:plan-2']], ['sample-other', ['sample:other']], ['sample:alone', ['sample:alone']]]);
   // Binary (UTF-8) order, as in the store.
   expect(commitmentGroups([linked('sample:\u{1F600}'), linked('sample:\uFF61')]).get('sample-plan')).toEqual(['sample:\uFF61', 'sample:\u{1F600}']);
+  // A replacement plan on the anchor that keeps `commitment` keeps the anchor while the others hold the original plan.
+  const replaced = { id: 'sample:plan-1', data: { state: 'waiting', requestedFrom: [owner.principal], nextAction: { label: 'Choose the sample window', responsible: 'User', escalation: { commitment: 'sample-plan' } } } };
+  expect(commitmentGroups([replaced, ...ids.slice(0, 2).map(linked)]).get('sample-plan')).toEqual(['sample:plan-1', 'sample:plan-2', 'sample:plan-6']);
+  // Dropping it would split the commitment and promote a record that still holds the expired plan.
+  const dropped = { ...replaced, data: { ...replaced.data, nextAction: { label: 'Choose the sample window', responsible: 'User' } } };
+  expect(commitmentGroups([dropped, ...ids.slice(0, 2).map(linked)]).get('sample-plan')).toEqual(['sample:plan-2', 'sample:plan-6']);
 });
 
 it('retires only the request its escalation added, keeping other outstanding requests', () => {
@@ -202,4 +208,22 @@ it('retires only the request its escalation added, keeping other outstanding req
   expect(retireEscalation({ ...plain, requestedFrom: [subject, owner.principal] }).requestedFrom).toEqual([subject]);
   // Without an escalation nothing is retired.
   expect(retireEscalation({ ...record({ policy: human }), requestedFrom: [reviewer], waitingOn: 'q' })).toEqual({ requestedFrom: [reviewer], waitingOn: 'q', outstanding: true });
+});
+
+it('retires the replacement plan’s user decision recorded on the anchor, keeping unrelated requests', () => {
+  const user = { label: 'User', principal: { email: 'user@example.com' } };
+  const reviewer = { email: 'reviewer@example.com' };
+  const base = { state: 'waiting', requestedFrom: [reviewer], waitingOn: 'Sample reviewer: confirm the sample budget' };
+  const request = escalationRequest(base, user, 'choose the sample window');
+  const decided = { ...base, requestedFrom: request.requestedFrom, waitingOn: request.waitingOn, nextAction: { label: 'Choose the sample window', responsible: 'User', request: request.escalated, escalation: { commitment: 'sample-plan' } } };
+  expect(() => validateNextAction(decided.nextAction)).not.toThrow();
+  expect(decisionOf(decided)).toEqual({ requested: user.principal, waitingOn: 'Sample reviewer: confirm the sample budget; User: choose the sample window', priorWaitingOn: 'Sample reviewer: confirm the sample budget' });
+  expect(retireEscalation(decided)).toEqual({ requestedFrom: [reviewer], waitingOn: 'Sample reviewer: confirm the sample budget', outstanding: true });
+  // The user was already asked something else: that request stays after the decision is retired.
+  const asked = { ...base, requestedFrom: [reviewer, user.principal] };
+  const again = escalationRequest(asked, user, 'choose the sample window');
+  expect(retireEscalation({ ...asked, waitingOn: again.waitingOn, nextAction: { label: 'x', request: again.escalated } }).requestedFrom).toEqual([reviewer, user.principal]);
+  // Nothing recorded, or an invalid record, retires nothing.
+  expect(decisionOf({ ...decided, nextAction: { ...decided.nextAction, request: { requested: null } } })).toBeNull();
+  expect(retireEscalation({ ...decided, nextAction: { label: 'x' } })).toEqual({ requestedFrom: decided.requestedFrom, waitingOn: decided.waitingOn, outstanding: true });
 });

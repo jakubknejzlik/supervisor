@@ -5,6 +5,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { schemas, requestedFrom } from '@supervisor/core/schema';
 import { followUpStatus, validateNextAction } from '@supervisor/core/next-action';
+import { escalationRequest, retireEscalation } from '@supervisor/core/escalation';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } }));
 vi.stubGlobal('WebSocketRequestResponsePair', class {});
@@ -242,18 +243,23 @@ async function pass(env, { asOf, dryRun = true, beforeClaim = async () => {} }) 
       const fromResponsible = (kind, since) => thread.messages.filter(message => message.kind === kind && message.from === responsible && ms(message.at) > since);
       const replacement = fromResponsible('plan', sentAt).at(-1);
       if (replacement) {
-        for (const record of plans) {
-          const { decision } = replacement;
-          const patch = {
-            ...(decision ? { state: 'approval' } : {}),
-            status: `${responsible} sent a replacement plan at ${replacement.at}.`,
-            ...(decision ? { nextStep: decision.nextStep, waitingOn: decision.waitingOn, requestedFrom: [mandate.user] } : {}),
-            links: { ...record.data.links, plan: [...(record.data.links?.plan ?? []), { label: 'Replacement plan', url: replacement.url }] },
-            nextAction: { label: replacement.label, responsible: decision ? 'User' : responsible, ...(decision ? {} : { nextCheckAt: replacement.checkAt }) },
-          };
-          if (!(await write(record, patch))) break;
-          if (decision) report.decisions.push({ id: record.id, question: replacement.label, evidence: [replacement.url], requestedFrom: [mandate.user] });
-        }
+        // Recorded once per commitment, on the anchor only; a record of the commitment or linked to it may already link it.
+        if ([...members, ...records.values()].some(record => linkUrls(record).includes(replacement.url))) break;
+        const { decision } = replacement, data = anchor.data;
+        // The user decision keeps every other request and records what it added.
+        const retired = retireEscalation(data);
+        const ask = decision && escalationRequest({ ...data, requestedFrom: retired.requestedFrom, waitingOn: retired.outstanding ? retired.waitingOn : null }, { label: 'User', principal: mandate.user }, decision.question);
+        const commitment = data.nextAction.escalation?.commitment;
+        const patch = {
+          ...(decision ? { state: 'approval' } : {}),
+          status: `${responsible} sent a replacement plan at ${replacement.at}.`,
+          ...(ask ? { nextStep: decision.nextStep, waitingOn: ask.waitingOn, requestedFrom: ask.requestedFrom } : {}),
+          links: { ...data.links, plan: [...(data.links?.plan ?? []), { label: 'Replacement plan', url: replacement.url }] },
+          nextAction: { label: replacement.label, responsible: ask ? 'User' : responsible, ...(ask ? { request: ask.escalated } : { nextCheckAt: replacement.checkAt }), ...(commitment ? { escalation: { commitment } } : {}) },
+        };
+        await beforeClaim();
+        if (!(await write(anchor, patch))) continue;
+        if (ask) report.decisions.push({ id: anchor.id, question: replacement.label, evidence: [replacement.url], requestedFrom: [mandate.user] });
         break;
       }
       const acknowledgement = fromResponsible('ack', sentAt)[0];
@@ -373,7 +379,7 @@ it('clean-install dry run: one intended follow-up across overlapping passes, zer
   expect((await dashboardRow(call, id)).waitingOnYou).toBe(false);
 
   // Replacement plan: exactly one concrete decision with current evidence.
-  const proposal = { kind: 'plan', from: 'Sample builder', at: '2026-03-13T12:00:00Z', url: `${thread}/3`, label: 'Choose the sample deploy window: 2026-03-16 or 2026-03-18', decision: { nextStep: 'User chooses the sample deploy window.', waitingOn: 'User: choose the sample deploy window' } };
+  const proposal = { kind: 'plan', from: 'Sample builder', at: '2026-03-13T12:00:00Z', url: `${thread}/3`, label: 'Choose the sample deploy window: 2026-03-16 or 2026-03-18', decision: { nextStep: 'User chooses the sample deploy window.', question: 'choose the sample deploy window' } };
   env.threads.get(thread).messages.push(proposal);
   asOf = at('2026-03-14T09:00:00Z');
   const ready = await pass(env, { asOf });
@@ -565,4 +571,59 @@ it.each([
   }
   expect(follow(back).acceptance.status).toBe('unknown');
   expect(back.data.requestedFrom).toBeUndefined();
+});
+
+it('six linked records of one expired commitment: one follow-up, one decision on the anchor for the replacement plan, none after completion', async () => {
+  const T = 'https://example.com/threads/six';
+  const env = environment([T]);
+  const { call } = env;
+  const ids = [1, 2, 3, 4, 5, 6].map(n => `sample:six-${n}`), [anchor, ...siblings] = ids;
+  const REVIEWER = { email: 'reviewer@example.com' };
+  const budget = { requestedFrom: [REVIEWER], waitingOn: 'Sample reviewer: confirm the sample budget' };
+  const original = plan('Deploy the sample build', 'Sample builder', T, '2026-03-11T09:00:00Z');
+  for (const id of ids) expect((await call('upsert_record', { id, expectedRev: 0, patch: { name: id, owner: 'Sample operator', state: 'waiting', nextAction: original, ...(id === anchor ? budget : {}) } })).value.rev).toBe(1);
+  for (const id of siblings) expect((await call('add_task_relationship', { type: 'relates_to', fromTaskId: anchor, toTaskId: id })).value.created).toBe(true);
+  const askedOf = async principal => {
+    const asked = [];
+    for (const id of ids) if (((await call('get_record', { id })).value.data.requestedFrom ?? []).some(item => item.email === principal.email)) asked.push(id);
+    return asked;
+  };
+  const overlapping = async asOf => { const gate = barrier(2); return Promise.all([pass(env, { asOf, dryRun: false, beforeClaim: gate }), pass(env, { asOf, dryRun: false, beforeClaim: gate })]); };
+
+  const first = await overlapping(at('2026-03-12T09:00:00Z'));
+  expect(first.flatMap(report => report.intended).map(({ to, thread, records }) => ({ to, thread, records }))).toEqual([{ to: 'Sample builder', thread: T, records: ids }]);
+
+  // The replacement plan needs the user's choice: recorded once, on the anchor, with one decision.
+  const proposal = { kind: 'plan', from: 'Sample builder', at: '2026-03-12T15:00:00Z', url: `${T}/plan`, label: 'Choose the sample deploy window: 2026-03-16 or 2026-03-18', decision: { nextStep: 'User chooses the sample deploy window.', question: 'choose the sample deploy window' } };
+  env.threads.get(T).messages.push(proposal);
+  const replaced = await overlapping(at('2026-03-13T09:00:00Z'));
+  expect(replaced.flatMap(report => report.intended)).toEqual([]);
+  expect(replaced.flatMap(report => report.writes).map(entry => entry.id)).toEqual([anchor]);
+  expect(replaced.flatMap(report => report.decisions)).toEqual([{ id: anchor, question: proposal.label, evidence: [proposal.url], requestedFrom: [USER] }]);
+  let back = (await call('get_record', { id: anchor })).value;
+  expect(back.data).toMatchObject({ requestedFrom: [REVIEWER, USER], waitingOn: 'Sample reviewer: confirm the sample budget; User: choose the sample deploy window', nextAction: { label: proposal.label, responsible: 'User' } });
+  // The other records keep the original plan; only the anchor asks the user.
+  for (const id of siblings) expect((await call('get_record', { id })).value.data.nextAction).toMatchObject({ label: original.label, handoff: original.handoff });
+  expect(await askedOf(USER)).toEqual([anchor]);
+
+  // A later pass with the other records due: covered, nothing sent or asked.
+  for (const time of ['2026-03-13T10:00:00Z', '2026-03-14T09:00:00Z']) {
+    for (const report of await overlapping(at(time))) {
+      expect(report.selected.map(item => item.id)).toEqual(siblings);
+      expect(report).toMatchObject({ intended: [], decisions: [], writes: [] });
+    }
+  }
+
+  // Completion: the user chose and the deploy is done. Only the decision's request is retired.
+  back = (await call('get_record', { id: anchor })).value;
+  const { requestedFrom, waitingOn, outstanding } = retireEscalation(back.data);
+  expect(outstanding).toBe(true);
+  await call('upsert_record', { id: anchor, expectedRev: back.rev, patch: { status: 'Deployed in the chosen window.', nextStep: 'Sample reviewer confirms the sample budget.', state: 'waiting', requestedFrom, waitingOn, nextAction: null } });
+  for (const time of ['2026-03-15T09:00:00Z', '2026-03-16T09:00:00Z']) {
+    for (const report of await overlapping(at(time))) expect(report).toMatchObject({ intended: [], decisions: [], writes: [] });
+  }
+  expect(await askedOf(USER)).toEqual([]);
+  expect(await askedOf(REVIEWER)).toEqual([anchor]);
+  expect((await call('get_record', { id: anchor })).value.data.waitingOn).toBe('Sample reviewer: confirm the sample budget');
+  expect(env.messenger.log.attempted).toHaveLength(1);
 });

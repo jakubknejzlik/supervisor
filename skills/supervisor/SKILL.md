@@ -54,7 +54,8 @@ When you check records that need supervisory action, or a plan has expired or a
 handoff is unconfirmed, read and follow the [follow-up workflow](follow-up.md)
 before contacting anyone. It covers evidence and authorization checks, one
 follow-up per commitment across linked records and overlapping checks, pause and
-no-contact instructions, acknowledgements, replacement plans, the fallback for
+no-contact instructions, acknowledgements, replacement plans recorded with at
+most one user decision on the commitment's anchor only, the fallback for
 instances without `list_supervision_items`, and dry runs.
 
 When a next action has an escalation policy, also read and follow the

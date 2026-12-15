@@ -340,10 +340,14 @@ replaced action or renewed plan therefore has a new key, and earlier escalations
 never match it.
 `commitmentGroups` groups records by `commitment`; its anchor is the binary-first
 open record of all records passed in, so passes that also read unselected
-records of the commitment agree on it. `escalationRequest` returns the
-`requestedFrom`, `waitingOn` and `escalated` fields for an escalation, keeping
-other requests, and `retireEscalation` removes only those again once the action
-is completed or replaced.
+records of the commitment agree on it. A replacement plan, and its user decision
+if any, is written on the anchor only and keeps `commitment`, so the anchor stays
+in its group while other records still hold the original plan.
+`escalationRequest` returns the `requestedFrom`, `waitingOn` and `escalated`
+fields for an escalation or such a decision, keeping other requests; the
+decision's fields are stored in `nextAction.request` and read with `decisionOf`.
+`retireEscalation` removes only those again once the action is completed or
+replaced.
 
 ## Records needing supervisory action
 

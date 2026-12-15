@@ -1,5 +1,6 @@
 import { escalationState, followUpStatus, type EscalationPolicy, type EscalationState } from './next-action';
-import { requestedFrom, type RequestedPrincipal } from './schema';
+import { z } from 'zod';
+import { requestedFrom, requestedPrincipal, type RequestedPrincipal } from './schema';
 
 /** One item found in the authoritative source of the commitment, reread in this check. */
 export type Found = { at: string; url: string };
@@ -77,6 +78,9 @@ export function binaryOrder(a: string, b: string): number {
  * selected records, their linked records and every record with the same
  * explicit commitment. The anchor is then the same for every overlapping pass,
  * even when it is not due itself. `done` and `paused` records are left out.
+ * A replacement plan is written on the anchor only and keeps
+ * `escalation.commitment`, so the anchor stays in its group while the other
+ * records still hold the original plan.
  */
 export function commitmentGroups(records: { id: string; data: Record<string, unknown> }[]): Map<string, string[]> {
   const groups = new Map<string, string[]>();
@@ -115,23 +119,38 @@ export function escalationRequest(data: Record<string, unknown>, owner: { label:
   return { requestedFrom: requested ? [...current, requested] : current, waitingOn, escalated: { requested, waitingOn, priorWaitingOn } };
 }
 
+const addedRequest = z.object({ requested: requestedPrincipal.nullable(), waitingOn: z.string().min(1).max(4000), priorWaitingOn: z.string().min(1).max(4000).nullable() }).strict();
 /**
- * Record fields after the escalated action is completed or replaced: the
- * escalation's own request is retired from `requestedFrom` and `waitingOn`;
- * unrelated requests and questions stay. `outstanding` is true while any
- * request remains, so the record must stay open and visible to its recipients.
+ * The user decision a replacement plan asked, as recorded in `nextAction.request`
+ * on the commitment's anchor (the fields {@link escalationRequest} returns as
+ * `escalated`). Invalid stored values count as not recorded.
+ */
+export function decisionOf(data: Record<string, unknown>): z.infer<typeof addedRequest> | null {
+  const action = data.nextAction;
+  if (!action || typeof action !== 'object' || Array.isArray(action)) return null;
+  const parsed = addedRequest.safeParse((action as Record<string, unknown>).request);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Record fields after the escalated action, or the replacement plan's user
+ * decision, is completed or replaced: the request the escalation or the
+ * decision added is retired from `requestedFrom` and `waitingOn`; unrelated
+ * requests and questions stay. `outstanding` is true while any request remains,
+ * so the record must stay open and visible to its recipients.
  */
 export function retireEscalation(data: Record<string, unknown>): { requestedFrom: RequestedPrincipal[]; waitingOn: string | null; outstanding: boolean } {
-  const escalated = escalationOf(data)?.escalated;
   let requests = requestsOf(data);
   let waitingOn = nonblank(data.waitingOn) ? data.waitingOn : null;
-  if (escalated?.requested) {
-    const added = escalated.requested;
-    const index = requests.findIndex(principal => samePrincipal(principal, added));
+  // The latest request first, so that each restores the text written before it.
+  for (const added of [decisionOf(data), escalationOf(data)?.escalated]) {
+    if (!added) continue;
+    const principal = added.requested;
+    const index = principal ? requests.findIndex(item => samePrincipal(item, principal)) : -1;
     if (index >= 0) requests = requests.filter((_, i) => i !== index);
+    // A `waitingOn` changed after the request is someone else's; leave it.
+    if (waitingOn === added.waitingOn) waitingOn = added.priorWaitingOn;
   }
-  // A `waitingOn` changed after the escalation is someone else's; leave it.
-  if (escalated && waitingOn === escalated.waitingOn) waitingOn = escalated.priorWaitingOn;
   return { requestedFrom: requests, waitingOn, outstanding: requests.length > 0 };
 }
 

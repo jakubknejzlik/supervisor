@@ -115,7 +115,7 @@ Re-read every record of the commitment, then apply the first matching row:
 
 | Current evidence | Action |
 | --- | --- |
-| The responsible party sent a replacement plan after the handoff | Record it (see [Acknowledgement and replacement plan](#acknowledgement-and-replacement-plan)). Send nothing. |
+| The responsible party sent a replacement plan after the handoff | Record it on the anchor, unless a record of the commitment or linked to it already links it (see [Acknowledgement and replacement plan](#acknowledgement-and-replacement-plan)). Send nothing. |
 | The responsible party acknowledged the handoff after it was sent | Record the acceptance. Send nothing. |
 | The anchor has a `reminder` and a `nextCheckAt` after `asOf` | This follow-up is already claimed. Copy the anchor's schedule to due records of the commitment. Send nothing. |
 | The anchor's `reminder.outcome` is `pending` | [Reconcile the earlier attempt](#ambiguous-outcomes) before anything else. |
@@ -134,7 +134,10 @@ A record is due when `nextCheckAt` is at or before `asOf`, or when it has no
 ## Claim before sending
 
 The anchor's revision is the lock that prevents duplicate follow-ups across
-overlapping checks, retries and concurrent passes:
+overlapping checks, retries and concurrent passes. Claim and send only for the
+anchor's plan. Once a replacement plan is recorded for the commitment, the
+original plan that other records may still hold is covered: never claim, send
+or copy a schedule for it.
 
 1. Write the claim to the anchor with its current `expectedRev`, before sending.
    Resend the whole `nextAction` (nested objects are replaced), keep `label`,
@@ -155,9 +158,9 @@ overlapping checks, retries and concurrent passes:
    its own revision check. Never change legacy records that have no structured
    `nextAction`; the follow-up already names them.
 
-`reminder` is an additional `nextAction` key used by this workflow; the server
-stores it unchanged. Follow-up writes never change `checkedAt`; use
-`check_record` only after a real source check.
+`reminder` and `request` are additional `nextAction` keys used by this
+workflow; the server stores them unchanged. Follow-up writes never change
+`checkedAt`; use `check_record` only after a real source check.
 
 ### Ambiguous outcomes
 
@@ -199,10 +202,16 @@ reminder message is never acceptance evidence.
   exception in the [side-chat workflow](side-chat.md#relay-authorized-decisions)
   applies. When takeover is confirmed, clear the user from `requestedFrom` in the
   same revision-checked write.
-- When the responsible party sends a replacement plan, write it as a new
+- When the responsible party sends a replacement plan, record it once per
+  commitment, on the anchor only, with its `expectedRev`. Write it as a new
   `nextAction` with its own `label` and `responsible`, without the old `handoff`,
-  `acceptance`, `lastReminderAt` or `reminder`, and add the plan message to the
-  record's `links`.
+  `acceptance`, `lastReminderAt` or `reminder`, keep `escalation.commitment` when
+  the old action has one, and add the plan message to the anchor's `links`.
+- Never write the plan on the other records of the commitment. They may keep
+  the original plan; it is covered by the recorded replacement. If any record of
+  the commitment or linked to it, including a completed one, already links the
+  plan message, it is recorded: write nothing, send nothing and ask nothing. On
+  `rev_conflict`, reread; normally the other pass has recorded it.
 
 ## Surface user decisions
 
@@ -213,8 +222,18 @@ current evidence:
   that plan needs a specific user choice.
 - The question is concrete, such as "Choose the sample deploy window: 2026-03-16
   or 2026-03-18", and links the evidence you read in this pass.
-- Write the decision once: `requestedFrom` holds the user's verified principal,
-  `nextAction.label` holds the question, and `waitingOn` names it.
+- Write the decision once, on the anchor only, in the same write as the
+  replacement plan: `nextAction.label` holds the question. Add the user's
+  verified principal to `requestedFrom` unless it is already there. Write the
+  question in `waitingOn`, after the text of any other outstanding request, or
+  instead of the old text when no other request is outstanding. Record what you
+  added in `nextAction.request`: `requested` (the principal, or `null` if it was
+  already asked), `waitingOn` (the text you wrote) and `priorWaitingOn` (the
+  text before, or `null`). Keep every other request.
+- When the user has decided or the plan is complete, retire only that request:
+  remove `request.requested` from `requestedFrom`, and if `waitingOn` is still
+  `request.waitingOn`, set it back to `request.priorWaitingOn`. Other requests
+  stay. No other record of the commitment is asked, then or later.
 
 Do not ask the user while a follow-up is pending, while the responsible party has
 not answered, or because a plan expired. A `user_decision` item whose request
@@ -275,7 +294,7 @@ and the user is `user@example.com`. On a fresh install, seed an expired plan:
    passes do not ask again.
 
    ```json
-   {"tool": "upsert_record", "arguments": {"id": "sample:deploy-plan", "expectedRev": 3, "patch": {"state": "approval", "status": "Sample builder sent a replacement plan at 2026-03-13T12:00:00Z.", "nextStep": "User chooses the sample deploy window.", "waitingOn": "User: choose the sample deploy window", "requestedFrom": [{"email": "user@example.com"}], "links": {"plan": [{"label": "Plan thread", "url": "https://example.com/threads/deploy"}, {"label": "Replacement plan", "url": "https://example.com/threads/deploy/3"}]}, "nextAction": {"label": "Choose the sample deploy window: 2026-03-16 or 2026-03-18", "responsible": "User"}}}}
+   {"tool": "upsert_record", "arguments": {"id": "sample:deploy-plan", "expectedRev": 3, "patch": {"state": "approval", "status": "Sample builder sent a replacement plan at 2026-03-13T12:00:00Z.", "nextStep": "User chooses the sample deploy window.", "waitingOn": "User: choose the sample deploy window", "requestedFrom": [{"email": "user@example.com"}], "links": {"plan": [{"label": "Plan thread", "url": "https://example.com/threads/deploy"}, {"label": "Replacement plan", "url": "https://example.com/threads/deploy/3"}]}, "nextAction": {"label": "Choose the sample deploy window: 2026-03-16 or 2026-03-18", "responsible": "User", "request": {"requested": {"email": "user@example.com"}, "waitingOn": "User: choose the sample deploy window", "priorWaitingOn": null}}}}}
    ```
 
 Compare the dry run's intended actions between two overlapping passes: they

@@ -71,6 +71,10 @@ decision needs is in the stored records, so a restarted process decides the same
 A different `commitment` is decided on its own, even for the same responsible
 party.
 
+A replacement plan does not move the anchor. It is
+[recorded on the anchor only](#replacement-plan) and keeps `commitment`; the
+other records may still hold the original plan and stay covered by the anchor.
+
 ## Decide
 
 Per commitment, at the pass time `asOf`:
@@ -88,6 +92,8 @@ Per commitment, at the pass time `asOf`:
 | `state` is `done` | Nothing. Completed actions raise no alerts. |
 | `state` is `paused` | Nothing: no contact, no escalation. |
 | The intended change or result is already in place | [Reconcile](#reconcile-with-evidence). Send nothing. |
+| The responsible party sent a replacement plan after the handoff | [Record it on the anchor](#replacement-plan), unless a record of the commitment already links it. Send nothing. |
+| The anchor holds the replacement plan's user decision (`nextAction.request`) | Nothing until the user decides. Report it as waiting on the user. |
 | No policy | Report "no escalation policy". Send and write nothing. |
 | The responsible party reported a new blocker | [Record it](#blockers); escalate if only the owner can decide. |
 | A new acknowledgement | Record `acceptance` with its link. Drop `attempt`. Set `nextCheckAt` to the checkpoint, or clear it. |
@@ -166,6 +172,42 @@ non-response stop. If resolving it needs a decision only the owner can
 make, write that question as `blocker.decision` and
 [escalate](#escalate-once) with it, in the same write.
 
+## Replacement plan
+
+When the responsible party sends a replacement plan after the handoff, record
+it once per commitment, on the anchor only, with its `expectedRev`. If any
+record of the commitment or linked to it, including a completed one, already
+links the plan message, it is recorded: write nothing and ask nothing.
+
+- Write the plan as a new `nextAction` with its own `label` and `responsible`.
+  Keep `escalation.commitment` and drop the rest of the old escalation state; a
+  supervised plan gets its own `policy` and `planExpiresAt`. Retire the old
+  escalation's request in the same write, as under
+  [Reconcile with evidence](#reconcile-with-evidence). Add the plan message to
+  `links`.
+- When the plan needs a user choice, ask it once, in this write. Add the user's
+  verified principal to `requestedFrom` unless it is already there, and write
+  the question in `waitingOn`, after the text of any other outstanding request.
+  Record what you added in `nextAction.request`: `requested` (the principal, or
+  `null` if it was already asked), `waitingOn` (the text you wrote) and
+  `priorWaitingOn` (the text before, or `null`). Keep every other request.
+- Never write the plan or the question on the other records. They keep the
+  original plan and are covered by the anchor: no reminder, fresh-plan request,
+  question or escalation for it.
+
+On `rev_conflict`, reread. If the anchor now links the plan, the other pass
+recorded it; do nothing. `request` is an additional `nextAction` key; the server
+stores it unchanged.
+
+```json
+{"tool": "upsert_record", "arguments": {"id": "sample:plan-1", "expectedRev": 3, "patch": {"status": "Sample agent sent a replacement plan at 2026-03-10T11:30:00Z; waiting on the user's choice.", "requestedFrom": [{"email": "reviewer@example.com"}, {"email": "user@example.com"}], "waitingOn": "Sample reviewer: confirm the sample budget; User: choose the sample apply window", "links": {"plan": [{"label": "Replacement plan", "url": "https://example.com/hooks/plan/reply"}]}, "nextAction": {"label": "Choose the sample apply window: 2026-03-11 or 2026-03-12", "responsible": "User", "request": {"requested": {"email": "user@example.com"}, "waitingOn": "Sample reviewer: confirm the sample budget; User: choose the sample apply window", "priorWaitingOn": "Sample reviewer: confirm the sample budget"}, "escalation": {"commitment": "sample-plan"}}}}}
+```
+
+When the result is in place, [reconcile](#reconcile-with-evidence) the anchor:
+the decision's request is retired and unrelated requests stay. A record of the
+commitment that still holds the original plan is reconciled from the same
+evidence once it becomes the anchor; it is never contacted or asked.
+
 ## Escalate once
 
 When the limit is reached and the work is still unresolved, raise exactly one
@@ -200,9 +242,10 @@ intended change already happened. If it did, record the evidence and complete
 the action: `nextAction: null`, the evidence link in `links` and a short
 `status`. Send nothing and raise no escalation.
 
-If the action was escalated, **retire the escalation's request** in the same
-write: remove `escalated.requested` from `requestedFrom`, and if `waitingOn` is
-still `escalated.waitingOn`, set it back to `escalated.priorWaitingOn`. Keep every
+If the action was escalated or asked a user decision, **retire that request**
+in the same write: remove `escalated.requested` (or `nextAction.request.requested`)
+from `requestedFrom`, and if `waitingOn` is still the `waitingOn` it wrote, set it
+back to its `priorWaitingOn`. Keep every
 other request and question. Set `state: "done"` only when no request remains in
 `requestedFrom`; otherwise keep the state, so the remaining question stays
 visible to whoever it was asked of, and name it in `status`. The audit trail
@@ -211,15 +254,16 @@ keeps the earlier revisions; never delete them.
 **Never reuse an expired approval and never apply an expired plan.** If the
 change did not happen, follow up with the current responsible party for a fresh
 plan, if contact is authorized. The fresh plan is a new next action with its own
-`label`, `planExpiresAt` and policy. Write it without the old `escalation`
-state. If the old action was escalated, retire its request in the same write,
+`label`, `planExpiresAt` and policy. Write it on the anchor only, without the old
+`escalation` state except `commitment` (see [Replacement plan](#replacement-plan)). If the old action was escalated, retire its request in the same write,
 as above, unless the owner still has to decide something.
 
 ## Report
 
 Add these to the follow-up report: sends with their message links, failed or
 unconfirmed sends with their recovery steps, records without an escalation
-policy, blockers, escalations raised (one per key, naming the owner, the
+policy, blockers, replacement plans recorded (with the one user decision each
+asked), escalations raised (one per key, naming the owner, the
 responsible party, what was tried and the decision) and reconciled records.
 
 ## Dry run
