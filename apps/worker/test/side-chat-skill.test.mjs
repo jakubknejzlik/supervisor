@@ -8,6 +8,7 @@ import { schemas } from '@supervisor/core/schema';
 vi.mock('cloudflare:workers', () => ({ DurableObject: class { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } }));
 vi.stubGlobal('WebSocketRequestResponsePair', class {});
 const { SupervisorStore } = await import('../src/store.ts');
+const { dashboardData } = await import('../src/dashboard.ts');
 
 const SKILL = 'skills/supervisor';
 const boundary = JSON.parse(readFileSync('scripts/export-boundary.json', 'utf8'));
@@ -27,6 +28,7 @@ const frontmatter = text => Object.fromEntries(text.match(/^---\n([\s\S]*?)\n---
   const at = line.indexOf(':'); return [line.slice(0, at).trim(), line.slice(at + 1).trim()];
 }));
 const slug = heading => heading.trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, '').replace(/\s/g, '-');
+const headings = text => new Set([...text.matchAll(/^#{1,6} (.+)$/gm)].map(match => slug(match[1])));
 const links = text => [...text.matchAll(/\]\(([^)\s]+)\)/g)].map(match => match[1]);
 const blocks = text => [...text.matchAll(/```json\n([\s\S]*?)\n\s*```/g)].map(match => JSON.parse(match[1]));
 
@@ -42,17 +44,28 @@ it('discovers the side-chat workflow from the installed Supervisor skill in a cl
   expect(meta.name).toBe('supervisor');
   expect(meta.description).toMatch(/side chat/);
   expect(links(skill)).toContain('side-chat.md');
-  // Every link inside the workflow resolves within the installed skill directory.
-  const workflow = read('side-chat.md');
-  const headings = new Set([...workflow.matchAll(/^#{1,6} (.+)$/gm)].map(match => slug(match[1])));
-  for (const link of links(workflow)) {
-    const [file, anchor] = link.split('#');
-    if (file) {
-      const target = resolve(installed, file);
-      expect(target.startsWith(`${installed}/`), link).toBe(true);
-      expect(existsSync(target), link).toBe(true);
+  // Every relative link in the installed skill resolves within its directory.
+  for (const name of ['SKILL.md', 'side-chat.md']) {
+    for (const link of links(read(name))) {
+      if (/^https:\/\//.test(link)) continue;
+      const [file, anchor] = link.split('#');
+      const target = resolve(installed, file || name);
+      expect(target.startsWith(`${installed}/`), `${name}: ${link}`).toBe(true);
+      expect(existsSync(target), `${name}: ${link}`).toBe(true);
+      if (anchor) expect(headings(readFileSync(target, 'utf8')).has(anchor), `${name}: ${link}`).toBe(true);
     }
-    if (anchor && !file) expect(headings.has(anchor), link).toBe(true);
+  }
+});
+
+it('points the installed skill at repository docs through release-tag URLs that exist in the release source', () => {
+  const skill = read('SKILL.md');
+  expect(skill).not.toMatch(/\]\(\.\.\//);
+  const references = [...skill.matchAll(/https:\/\/github\.com\/\{repository\}\/blob\/v\{[A-Za-z]+\}\/([^\s`#]+)(?:#([^\s`]+))?/g)];
+  expect(references.map(([, path]) => path).sort()).toEqual(['docs/mcp-contract.md', 'docs/releases.md', 'docs/releases.md']);
+  for (const [url, path, anchor] of references) {
+    expect(boundary.files, url).toContainEqual({ from: path, to: path });
+    expect(packaged, url).toContain(path);
+    if (anchor) expect(headings(readFileSync(path, 'utf8')).has(anchor), url).toBe(true);
   }
 });
 
@@ -134,6 +147,12 @@ const example = tool => workflowCalls().filter(call => call.tool === tool);
 const seed = () => example('upsert_record').find(call => call.arguments.expectedRev === 0).arguments;
 const handoff = () => example('upsert_record').find(call => call.arguments.expectedRev === 1).arguments;
 const confirmation = () => example('check_record')[0].arguments;
+const takeover = () => example('upsert_record').find(call => call.arguments.expectedRev === 3 && 'nextAction' in call.arguments.patch).arguments;
+const partial = () => example('upsert_record').find(call => call.arguments.expectedRev === 3 && !('nextAction' in call.arguments.patch)).arguments;
+const viewer = { issuer: 'https://access.example.com', sub: 'sample-user', email: 'user@example.com', clientId: null, capabilities: ['supervisor:read'] };
+const dashboardRow = async (call, id) => dashboardData({ version: 1, records: [(await call('get_record', { id })).value] }, viewer).records[0];
+// The dashboard shows the structured action label ahead of the free-text wait.
+const shownWait = row => row.nextAction?.label || row.waitingOn;
 
 it('normal handling relays the approval, revision-checks and reads back, then marks the side chat', async () => {
   const call = await store(), app = host({ staleOnCall: 2 });
@@ -146,16 +165,27 @@ it('normal handling relays the approval, revision-checks and reads back, then ma
   expect(written.value.rev).toBe(2);
   let back = (await call('get_record', { id })).value;
   expect(back.data).toMatchObject(handoff().patch);
-  // Handoff alone keeps the wait on the user and does not change checkedAt.
-  expect(back.data.requestedFrom).toEqual(patch.requestedFrom);
+  // Handoff alone keeps the original request on the user and does not change checkedAt.
+  expect(back.data).toMatchObject({ requestedFrom: patch.requestedFrom, waitingOn: patch.waitingOn, nextAction: patch.nextAction });
   expect(back.checkedAt).toBeNull();
+  let row = await dashboardRow(call, id);
+  expect(row.waitingOnYou).toBe(true);
+  expect(shownWait(row)).toBe(patch.nextAction.label);
   expect((await call('check_record', confirmation())).value.rev).toBe(3);
   back = (await call('get_record', { id })).value;
   expect(back.checkedAt).not.toBeNull();
-  const cleared = await call('upsert_record', { id, expectedRev: back.rev, patch: { requestedFrom: [], waitingOn: '', nextStep: 'Sample agent merges the sample change.' } });
+  expect(takeover().expectedRev).toBe(back.rev);
+  expect(takeover().patch.nextAction).toBeNull();
+  const cleared = await call('upsert_record', takeover());
   expect(cleared.value.rev).toBe(4);
   back = (await call('get_record', { id })).value;
-  expect(back.data.requestedFrom).toEqual([]);
+  expect(back.data).toMatchObject(takeover().patch);
+  expect(back.data.links).toEqual(patch.links);
+  // The resolved request is gone from every place the dashboard reads it.
+  row = await dashboardRow(call, id);
+  expect(row.waitingOnYou).toBe(false);
+  expect(row.nextAction).toBeNull();
+  expect(shownWait(row)).toBe('Sample agent');
   retitle(app, back.data.name, back.data.requestedFrom.length > 0);
   // Saved metadata is verified separately from the visible tab, which lags here.
   expect(app.saved[CHILD]).toBe(MARK + patch.name);
@@ -164,6 +194,29 @@ it('normal handling relays the approval, revision-checks and reads back, then ma
   expect(app.displayed[CHILD]).toBe(MARK + patch.name);
   expect(app.saved[PARENT]).toBe('Parent conversation');
   expect(app.displayed[PARENT]).toBe('Parent conversation');
+});
+
+it('a confirmed takeover clears only the resolved request and keeps an unrelated pending action', async () => {
+  const call = await store(), app = host();
+  const { id, patch } = seed();
+  const releaseDate = { label: 'Choose the sample release date', isViewer: true };
+  await call('upsert_record', { id, expectedRev: 0, patch: { ...patch, nextAction: releaseDate, waitingOn: `${patch.waitingOn}; choose the sample release date` } });
+  retitle(app, patch.name, true);
+  await call('upsert_record', handoff());
+  await call('check_record', confirmation());
+  expect('requestedFrom' in partial().patch).toBe(false);
+  expect((await call('upsert_record', partial())).value.rev).toBe(4);
+  const back = (await call('get_record', { id })).value;
+  expect(back.data).toMatchObject(partial().patch);
+  expect(back.data.nextAction).toEqual(releaseDate);
+  expect(back.data.requestedFrom).toEqual(patch.requestedFrom);
+  expect(back.data.waitingOn).not.toMatch(/approve/i);
+  const row = await dashboardRow(call, id);
+  expect(row.waitingOnYou).toBe(true);
+  expect(shownWait(row)).toBe(releaseDate.label);
+  retitle(app, back.data.name, back.data.requestedFrom.length > 0);
+  expect(app.saved[CHILD]).toBe(patch.name);
+  expect(app.saved[PARENT]).toBe('Parent conversation');
 });
 
 it('a conflicting revision is reread and merged without losing the newer write', async () => {
@@ -191,7 +244,7 @@ it('a failed handoff keeps the user wait and the unmarked title', async () => {
   await call('upsert_record', { id, expectedRev: 1, patch: { status: 'Not handed off: synthetic delivery failure. Approval is not yet with Sample agent.' } });
   const back = (await call('get_record', { id })).value;
   expect(back.data.status).not.toMatch(/^Handed off/i);
-  expect(back.data).toMatchObject({ requestedFrom: patch.requestedFrom, waitingOn: patch.waitingOn });
+  expect(back.data).toMatchObject({ requestedFrom: patch.requestedFrom, waitingOn: patch.waitingOn, nextAction: patch.nextAction });
   retitle(app, back.data.name, back.data.requestedFrom.length > 0);
   expect(app.saved[CHILD]).toBe(patch.name);
   expect(app.saved[PARENT]).toBe('Parent conversation');
@@ -200,15 +253,17 @@ it('a failed handoff keeps the user wait and the unmarked title', async () => {
 it('a reopened user action removes the marker before the revision-checked write', async () => {
   const call = await store(), app = host();
   const { id, patch } = seed();
-  await call('upsert_record', { id, expectedRev: 0, patch: { ...patch, requestedFrom: [], waitingOn: '' } });
+  await call('upsert_record', { id, expectedRev: 0, patch: { ...patch, requestedFrom: [], waitingOn: '', nextAction: null } });
   retitle(app, patch.name, false);
   expect(app.saved[CHILD]).toBe(MARK + patch.name);
   retitle(app, patch.name, true);
   expect(app.saved[CHILD]).toBe(patch.name);
   const current = (await call('get_record', { id })).value;
-  await call('upsert_record', { id, expectedRev: current.rev, patch: { requestedFrom: patch.requestedFrom, waitingOn: 'User: answer the new sample question' } });
+  const question = { label: 'Answer the new sample question', isViewer: true };
+  await call('upsert_record', { id, expectedRev: current.rev, patch: { requestedFrom: patch.requestedFrom, waitingOn: 'User: answer the new sample question', nextAction: question } });
   const back = (await call('get_record', { id })).value;
   expect(back.data.requestedFrom).toEqual(patch.requestedFrom);
+  expect(back.data.nextAction).toEqual(question);
   expect(app.calls.map(entry => entry.threadId)).toEqual([CHILD, CHILD]);
   expect(app.saved[PARENT]).toBe('Parent conversation');
 });

@@ -5,9 +5,13 @@ description: Read and maintain tasks through the Supervisor MCP, handle a select
 
 # Supervisor
 
-Use the connected Supervisor MCP at `/mcp`. Read the
-[MCP contract](../../docs/mcp-contract.md) for field semantics and validation;
-discover the connected server's tool schemas before calling them.
+Use the connected Supervisor MCP at `/mcp` and discover the connected server's
+tool schemas before calling them. For field semantics and validation, read the
+MCP contract of the connected instance's release at
+`https://github.com/{repository}/blob/v{version}/docs/mcp-contract.md`, with the
+repository and deployed version identified in steps 1–2 of the
+[What's New workflow](#whats-new-workflow). If either is unknown, rely on the
+server's tool schemas and say that the contract was not read.
 
 ## Work with records
 
@@ -63,8 +67,10 @@ release or a changed instance version:
    host; do not substitute the repository version or a store revision.
 3. Obtain the latest stable release from GitHub Releases for that repository:
    fetch `https://github.com/{repository}/releases/latest/download/latest.json`.
-   Validate schema 1, strict `X.Y.Z` version and matching `vX.Y.Z` tag as described
-   in [release metadata](../../docs/releases.md). Ignore drafts and prereleases.
+   Validate schema 1 (`{"schema":1,"version":"X.Y.Z","tag":"vX.Y.Z",...}`) with a
+   strict `X.Y.Z` version and the matching `vX.Y.Z` tag. The full asset contract
+   is at `https://github.com/{repository}/blob/v{X}/docs/releases.md#publish`.
+   Ignore drafts and prereleases.
    If metadata is unavailable, report that the latest stable version is unknown;
    do not interpret a missing dashboard update notice as proof of being current.
 4. On first encounter of that stable version, read its exact GitHub Release body

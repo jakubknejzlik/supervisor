@@ -145,12 +145,33 @@ follows the same sequence:
 - A handoff does not move the record to `done`. The state reflects the real phase,
   such as waiting on the owner or verification. Update related alias records only
   when they would otherwise keep asking for the same answer.
+- A handoff write leaves the original request untouched: do not change
+  `nextAction`, `waitingOn` or `requestedFrom` until the owner confirms.
 - Once the handoff is confirmed, remove the resolved action and rewrite
   `waitingOn` and `nextStep` to match the actual next step. Keep only concrete
   open actions. When no user action remains, remove the user from
   `requestedFrom` and drop the stale request from the text. `requestedFrom`
   holds verified principals only; `waitingOnYou` is a dashboard projection, not a
   writable field.
+- Reconcile the structured `nextAction` in the same revision-checked write. The
+  dashboard shows `nextAction.label` ahead of `waitingOn`, so a stale label keeps
+  asking for the resolved action. If `nextAction` describes the resolved action,
+  set it to `null`, or replace it with the whole next concrete action object
+  (nested objects are replaced, not merged). If it describes a different action
+  that is still open, omit `nextAction` from the patch so it stays unchanged, and
+  keep that action in `waitingOn` and the user in `requestedFrom`. Read back and
+  confirm that the resolved label is gone and unrelated actions remain.
+
+  ```json
+  {"tool": "upsert_record", "arguments": {"id": "example:side-chat", "expectedRev": 3, "patch": {"state": "running", "status": "Sample agent confirmed it is merging the sample change.", "nextStep": "Sample agent merges the sample change.", "waitingOn": "Sample agent", "requestedFrom": [], "nextAction": null}}}
+  ```
+
+  When another user action is still open, for example a release date held in
+  `nextAction`, clear only the resolved request from the text:
+
+  ```json
+  {"tool": "upsert_record", "arguments": {"id": "example:side-chat", "expectedRev": 3, "patch": {"status": "Sample agent confirmed it is merging the sample change.", "nextStep": "User chooses the sample release date.", "waitingOn": "User: choose the sample release date"}}}
+  ```
 - A plain write of an approval or handoff does not change `checkedAt`. Use
   `check_record` only after a real source check and state what was verified. An
   agent's message is a claim, not an independent operational test; record it as
@@ -265,25 +286,29 @@ and its parent conversation is `parent-thread-example`; the parent title never
 changes. The mock record starts at revision 1, waiting on the user:
 
 ```json
-{"tool": "upsert_record", "arguments": {"id": "example:side-chat", "expectedRev": 0, "patch": {"name": "Review sample change", "agent": "Sample agent", "state": "approval", "status": "Sample agent asks whether to merge the sample change.", "nextStep": "User approves or rejects the merge.", "waitingOn": "User: approve the sample merge", "requestedFrom": [{"email": "user@example.com"}], "links": {"changes": [{"label": "Sample change", "url": "https://example.com/changes/1"}]}}}}
+{"tool": "upsert_record", "arguments": {"id": "example:side-chat", "expectedRev": 0, "patch": {"name": "Review sample change", "agent": "Sample agent", "state": "approval", "status": "Sample agent asks whether to merge the sample change.", "nextStep": "User approves or rejects the merge.", "waitingOn": "User: approve the sample merge", "requestedFrom": [{"email": "user@example.com"}], "nextAction": {"label": "Please approve the sample merge", "isViewer": true}, "links": {"changes": [{"label": "Sample change", "url": "https://example.com/changes/1"}]}}}}
 ```
 
 1. **Normal handling.** The user invokes the skill with the dashboard link and
    approves the merge. Remove `☑ ` while the approval is still open, relay the
    approval to Sample agent, write the handoff with `expectedRev: 1`, and read it
-   back. After Sample agent confirms, clear the request with the next revision,
-   read back, then add `☑ ` to the saved side-chat title and report the displayed
-   title separately.
+   back; `nextAction`, `waitingOn` and `requestedFrom` still hold the request.
+   After Sample agent confirms, record the check, clear `requestedFrom` and the
+   resolved `nextAction` with `expectedRev: 3`, read back, then add `☑ ` to the
+   saved side-chat title and report the displayed title separately. If
+   `nextAction` instead holds another open user action, such as choosing a
+   release date, keep it and `requestedFrom`, rewrite `waitingOn` to that
+   action, and leave the title without `☑`.
 2. **Conflicting revision.** Another agent adds a link before your write, so
    `upsert_record` with `expectedRev: 1` returns `rev_conflict` with
    `currentRev: 2`. Read the record again, merge only your fields, retry with
    `expectedRev: 2`, and confirm in the readback that the other agent's link is
    still present.
 3. **Failed handoff.** Sending the approval to Sample agent fails. Do not write
-   "handed off". Keep `requestedFrom` and `waitingOn`, record only the verified
-   failure, leave the title without `☑`, and close with "Not handed off;
-   dashboard unchanged: …" or the exact partial result.
+   "handed off". Keep `nextAction`, `requestedFrom` and `waitingOn`, record
+   only the verified failure, leave the title without `☑`, and close with "Not
+   handed off; dashboard unchanged: …" or the exact partial result.
 4. **Reopened user action.** After the record was resolved and the title shows
    `☑ Review sample change`, Sample agent asks the user a new question. Remove
-   the prefix before replying, record the new action and `requestedFrom` with a
-   revision check, and read back.
+   the prefix before replying, record the new action in `nextAction`,
+   `waitingOn` and `requestedFrom` with a revision check, and read back.
