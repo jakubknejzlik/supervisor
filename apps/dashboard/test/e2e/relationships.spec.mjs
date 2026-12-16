@@ -1,5 +1,5 @@
 import { test, expect, newContext, screenshot } from './proof.mjs';
-import { fixture } from '../../../worker/test/fixture.mjs';
+import { fixture, issuer } from '../../../worker/test/fixture.mjs';
 import { runtime } from '../../../worker/test/runtime.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -217,5 +217,129 @@ test('relationship navigation resets reading position and returns focus to the o
       }
       await expect(targetRow).toHaveCount(0);
     }
+  } finally { await context.close(); }
+});
+
+for (const locale of ['en', 'cs']) test(`${locale}: open blockers show in the task list and at the top of task detail without waiting-on-you leakage`, async ({ browser }) => {
+  const tag = `blockers-${locale}`, id = suffix => `blockers:${locale}:${suffix}`;
+  const name = label => `${label} (${tag})`;
+  const labels = locale === 'en'
+    ? { blockedBy: 'Blocked by', more: '+1 more', showAll: '+1 more: show all 2 blocking tasks', list: 'Tasks blocking', attention: 'On you', running: 'Running', review: 'Review', blocked: 'Is blocked by' }
+    : { blockedBy: 'Blokováno úkolem', more: '+1 další', showAll: '+1 další: zobrazit všechny blokující úkoly (2)', list: 'Úkoly blokující úkol', attention: 'Na tobě', running: 'Rozpracováno', review: 'Ke kontrole', blocked: 'Je blokováno' };
+  const tasks = {
+    upgrade: { name: name('Upgrade admin tool'), state: 'running', implementer: 'Sample agent' },
+    migration: { name: name('Database migration'), state: 'running', implementer: 'Sample agent', requestedFrom: [{ issuer, sub: 'test-subject' }], nextAction: { label: 'Decide on the first merge request' } },
+    release: { name: name('Release notes'), state: 'running' },
+    schema: { name: name('Schema review'), state: 'review' },
+    archive: { name: name('Archive cleanup'), state: 'done' },
+    related: { name: name('Related notes'), state: 'running' },
+  };
+  for (const [suffix, patch] of Object.entries(tasks)) await tool('upsert_record', { id: id(suffix), expectedRev: 0, patch });
+  for (const [type, from, to] of [['blocks', 'migration', 'upgrade'], ['blocks', 'archive', 'upgrade'], ['relates_to', 'related', 'upgrade'],
+    ['blocks', 'migration', 'release'], ['blocks', 'schema', 'release'], ['blocks', 'archive', 'release']]) {
+    await tool('add_task_relationship', { type, fromTaskId: id(from), toTaskId: id(to) });
+  }
+  const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
+  const errors = [];
+  try {
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(language => localStorage.setItem('supervisor.locale', language), locale);
+    await page.goto(`${base}?q=${encodeURIComponent(tag)}`);
+    await expect(page.locator('#connection-status')).toHaveText(locale === 'en' ? 'Live' : 'Živě');
+    const href = suffix => `${new URL(base).origin}/?record=${encodeURIComponent(id(suffix))}`;
+    const row = suffix => page.locator('#rows .summary-row').filter({ has: page.getByRole('button', { name: tasks[suffix].name, exact: true }) });
+    const dialog = page.getByRole('dialog'), title = dialog.getByRole('heading', { level: 2 });
+    const close = async () => { await dialog.locator('#record-modal-close').click(); await expect(dialog).not.toBeVisible(); };
+
+    // One open blocker: named and linked; the done blocker and relates_to never count.
+    const upgrade = row('upgrade').locator('.blocked-by');
+    await expect(upgrade).toHaveText(`${labels.blockedBy}: ${tasks.migration.name}`);
+    await expect(upgrade.getByRole('link', { name: tasks.migration.name, exact: true })).toHaveAttribute('href', href('migration'));
+    await expect(upgrade.getByRole('button')).toHaveCount(0);
+    await expect(row('related').locator('.blocked-by')).toHaveCount(0);
+    await expect(row('migration').locator('.blocked-by')).toHaveCount(0);
+    // The owner request stays on the blocker; the blocked task is not waiting on the owner.
+    await expect(row('migration')).toHaveClass(/needs-you/);
+    await expect(row('migration').locator('.attention-tag')).toHaveText(labels.attention);
+    await expect(row('upgrade')).not.toHaveClass(/needs-you/);
+    await expect(row('upgrade').locator('.attention-tag')).toHaveCount(0);
+    await expect(row('upgrade')).not.toContainText('Decide on the first merge request');
+    await expect(row('upgrade')).toContainText('Sample agent');
+
+    // Several open blockers: the first one plus a count; one step expands every blocker in the row.
+    const release = row('release').locator('.blocked-by');
+    const toggle = release.getByRole('button', { name: labels.showAll, exact: true });
+    const list = release.getByRole('list', { name: `${labels.list} ${tasks.release.name}` });
+    await expect(release.locator('.blocked-by-link')).toHaveText(tasks.migration.name);
+    await expect(toggle).toHaveText(labels.more);
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(list).toBeHidden();
+    await toggle.focus(); await page.keyboard.press('Enter');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(list).toBeVisible();
+    await expect(dialog).not.toBeVisible();
+    await expect(list.getByRole('listitem')).toHaveText([`${tasks.migration.name} ${labels.running}`, `${tasks.schema.name} ${labels.review}`]);
+    await expect(list.getByRole('link', { name: tasks.schema.name, exact: true })).toHaveAttribute('href', href('schema'));
+    await expect(list).not.toContainText(tasks.archive.name);
+    // Escape inside the list collapses it and returns focus to its button.
+    await list.getByRole('link').first().focus(); await page.keyboard.press('Escape');
+    await expect(list).toBeHidden();
+    await expect(toggle).toBeFocused();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await toggle.click();
+    await expect(list).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await screenshot(row('release'), { path: test.info().outputPath(`${locale}-${test.info().project.name}-blocked-row.png`) });
+
+    // Each blocker link opens that task; closing returns focus to the link.
+    await list.getByRole('link', { name: tasks.schema.name, exact: true }).click();
+    await expect(title).toHaveText(tasks.schema.name);
+    expect(new URL(page.url()).searchParams.get('record')).toBe(id('schema'));
+    await close();
+    await upgrade.getByRole('link', { name: tasks.migration.name, exact: true }).click();
+    await expect(title).toHaveText(tasks.migration.name);
+    await close();
+    await expect(upgrade.getByRole('link', { name: tasks.migration.name, exact: true })).toBeFocused();
+    // The waiting-on-you filter keeps the blocker and leaves out the blocked task.
+    await page.locator('#waiting-you').check();
+    await expect(row('migration')).toHaveCount(1);
+    await expect(row('upgrade')).toHaveCount(0);
+    await page.locator('#waiting-you').uncheck();
+
+    // Task detail: open blockers lead the detail, above the kept relationships section.
+    await row('release').getByRole('button', { name: tasks.release.name, exact: true }).click();
+    await expect(title).toHaveText(tasks.release.name);
+    const blockers = dialog.locator('.record-blockers');
+    await expect(dialog.locator('.detail-grid > section').first()).toHaveClass('record-blockers');
+    await expect(blockers.getByRole('heading', { level: 3 })).toHaveText(labels.blockedBy);
+    await expect(blockers.getByRole('listitem')).toHaveText([`${tasks.migration.name} ${labels.running}`, `${tasks.schema.name} ${labels.review}`]);
+    await expect(dialog.locator('.record-relationships').getByRole('heading', { level: 4 })).toHaveText([labels.blocked]);
+    await expect(dialog.locator('.record-relationships').getByRole('link')).toHaveCount(3);
+    expect(await dialog.locator('.record-modal-content').evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await screenshot(dialog, { path: test.info().outputPath(`${locale}-${test.info().project.name}-blockers-detail.png`) });
+    // A live update keeps focus on the same task link in the same section.
+    await dialog.locator('.record-relationships').getByRole('link', { name: tasks.schema.name, exact: true }).focus();
+    await tool('upsert_record', { id: id('release'), expectedRev: 1, patch: { status: 'Live blocker update' } });
+    await expect(dialog).toContainText('Live blocker update');
+    expect(await page.evaluate(() => document.activeElement?.closest('section')?.className)).toBe('record-relationships');
+    await blockers.getByRole('link', { name: tasks.schema.name, exact: true }).click();
+    await expect(title).toHaveText(tasks.schema.name);
+    await page.goBack(); await expect(title).toHaveText(tasks.release.name);
+
+    // A blocker marked done or a removed relationship stops blocking on the next load.
+    await tool('upsert_record', { id: id('migration'), expectedRev: 1, patch: { state: 'done' } });
+    await expect(blockers.getByRole('listitem')).toHaveText([`${tasks.schema.name} ${labels.review}`]);
+    await close();
+    await expect(upgrade).toHaveCount(0);
+    await expect(release).toHaveText(`${labels.blockedBy}: ${tasks.schema.name}`);
+    await expect(release.getByRole('button')).toHaveCount(0);
+    await tool('remove_task_relationship', { type: 'blocks', fromTaskId: id('schema'), toTaskId: id('release') });
+    await expect(release).toHaveCount(0);
+    await row('release').getByRole('button', { name: tasks.release.name, exact: true }).click();
+    await expect(dialog.locator('.record-blockers')).toHaveCount(0);
+    await expect(dialog.locator('.record-relationships').getByRole('heading', { level: 4 })).toHaveText([labels.blocked]);
+    await close();
+    expect(errors).toEqual([]);
   } finally { await context.close(); }
 });

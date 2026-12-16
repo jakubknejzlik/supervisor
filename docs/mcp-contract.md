@@ -457,6 +457,14 @@ Snapshot schema version remains 1. `relationships` is a reserved projection:
 `upsert_record.patch` cannot set it, and legacy stored values cannot override it.
 `relatedRecords` keeps its existing meaning and is never rewritten.
 
+The dashboard's "Blocked by" indicator (task list row and the top of task detail)
+is derived in the browser from this same `relationships` array: every
+`is_blocked_by` entry whose `otherTask.state` is not `done`. No field is stored or
+added to the snapshot, and MCP read results are unchanged. A removed relationship
+or a deleted blocker is absent from the next snapshot, so it stops showing on the
+next data load; `relates_to` never blocks. The indicator is independent of
+`waitingOnYou` and never changes the blocked task's assignee or implementer.
+
 Remove using the same input as add:
 
 ```json
