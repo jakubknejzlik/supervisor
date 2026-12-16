@@ -247,6 +247,27 @@ describe('one task per verified request', () => {
     expect(tasks()).toEqual(['example:a1', 'example:a2', 'example:m1', 'example:m2', 'example:n1', 'example:n2']);
   });
 
+  it('matches a verified repeat of another type or account through match_request, like the write guard', async () => {
+    const { call, intake, tasks } = setup();
+    const email = { type: 'email', account: 'support@example.invalid', item: '<example-2@example.invalid>' };
+    const otherWorkspace = { type: 'slack', account: 'example:T0002', item: REMINDER };
+    const first = await intake({ type: 'slack', account: ACCOUNT, item: ITEM, thread: THREAD }, slack(ITEM));
+    expect((await call('upsert_record', { id: first.id, expectedRev: 1, patch: { state: 'done', origin: slack(ITEM, { repeats: [email, { account: otherWorkspace.account, item: REMINDER }] }) } })).value.rev).toBe(2);
+    for (const request of [email, otherWorkspace]) {
+      // The lookup finds the task holding the repeat, so the scan creates nothing.
+      const scan = await intake(request, { ...request, name: 'Repeat' });
+      expect(scan, JSON.stringify(request)).toMatchObject({ created: false, found: { matches: [{ id: first.id, via: 'repeat', completed: true, rev: 2 }], candidates: [] } });
+      // The write guard agrees with the lookup.
+      expect(await call('upsert_record', { id: 'example:dup', expectedRev: 0, patch: { name: 'Duplicate', origin: request } }))
+        .toEqual({ error: { error: 'request_already_tracked', taskId: first.id } });
+    }
+    // Other actions or accounts in those scopes are unrelated to the task.
+    expect((await call('match_request', { ...email, action: 'example:action-1' })).value).toEqual({ matches: [], candidates: [] });
+    expect((await call('match_request', { ...email, account: 'other@example.invalid' })).value).toEqual({ matches: [], candidates: [] });
+    expect(tasks()).toEqual([first.id]);
+    expect((await call('get_record', { id: first.id })).value.data.state).toBe('done');
+  });
+
   it('preserves existing records that already share a request', async () => {
     const { call, db } = setup();
     for (const id of ['example:legacy-a', 'example:legacy-b']) {
@@ -339,7 +360,12 @@ describe('origin relation rules', () => {
     const origin = slack(ITEM);
     expect(requestRelation(origin, { type: 'slack', account: ACCOUNT, item: ITEM })).toEqual({ kind: 'match', via: 'origin' });
     expect(requestRelation(origin, { type: 'slack', account: ACCOUNT, item: ITEM, action: 'example:action-1' })).toEqual({ kind: 'candidate', reason: 'same_item' });
-    expect(requestRelation({ ...origin, repeats: [{ type: 'email', account: 'support@example.invalid', item: '<example-2@example.invalid>' }] }, { type: 'email', account: 'support@example.invalid', item: '<example-2@example.invalid>' })).toBeNull();
+    // A verified repeat matches in its own type and account, whatever the primary origin's scope.
+    const emailRepeat = { type: 'email', account: 'support@example.invalid', item: '<example-2@example.invalid>' };
+    expect(requestRelation({ ...origin, repeats: [emailRepeat] }, emailRepeat)).toEqual({ kind: 'match', via: 'repeat' });
+    expect(requestRelation({ ...origin, repeats: [{ account: 'example:T0002', item: REMINDER }] }, { type: 'slack', account: 'example:T0002', item: REMINDER })).toEqual({ kind: 'match', via: 'repeat' });
+    expect(requestRelation({ ...origin, repeats: [emailRepeat] }, { ...emailRepeat, action: 'example:action-1' })).toBeNull();
+    expect(requestRelation({ ...origin, repeats: [emailRepeat] }, { ...emailRepeat, account: 'other@example.invalid' })).toBeNull();
     expect(requestRelation({ ...origin, repeats: [{ account: ACCOUNT, item: REMINDER }] }, { type: 'slack', account: ACCOUNT, item: REMINDER })).toEqual({ kind: 'match', via: 'repeat' });
     expect(requestRelation(origin, { type: 'slack', account: ACCOUNT, thread: ITEM })).toEqual({ kind: 'candidate', reason: 'same_thread' });
     expect(requestRelation(meeting, { type: 'meeting', account: 'example:workspace', item: 'example:other', thread: meeting.thread })).toEqual({ kind: 'candidate', reason: 'context_only' });

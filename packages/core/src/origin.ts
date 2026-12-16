@@ -103,22 +103,27 @@ export type RequestRelation =
  * for review: the same item with another action (`same_item`), a shared thread
  * or meeting (`same_thread`), or an unresolved origin, such as one without an
  * item or a meeting note without an action, sharing the item, thread or meeting
- * (`context_only`). Unrelated or unreadable origins return null.
+ * (`context_only`). A verified repeat carries its own type and account, so it
+ * matches in the request's scope even when the primary origin has another type
+ * or account, like the write guard that keeps one task per verified request.
+ * Unrelated or unreadable origins return null.
  */
 export function requestRelation(stored: unknown, request: MatchRequest): RequestRelation | null {
   const parsed = taskOrigin.safeParse(stored);
-  if (!parsed.success || parsed.data.type !== request.type) return null;
+  if (!parsed.success) return null;
   const origin = parsed.data;
-  if (origin.account !== undefined && origin.account !== request.account) return null;
   const verified = verifiedReference(origin);
+  const [own, ...repeats] = references(origin);
+  if (verifiedReference(request)) {
+    const key = requestKey(request);
+    if (verified && requestKey(own) === key) return { kind: 'match', via: 'origin' };
+    if (repeats.some(ref => verifiedReference(ref) && requestKey(ref) === key)) return { kind: 'match', via: 'repeat' };
+  }
+  // Candidates only come from the primary origin's own type and account.
+  if (origin.type !== request.type) return null;
+  if (origin.account !== undefined && origin.account !== request.account) return null;
   if (request.item !== undefined) {
-    const [own, ...repeats] = references(origin);
     const scoped = (ref: Reference) => ref.type === request.type && ref.account === request.account && ref.item === request.item;
-    if (verifiedReference(request)) {
-      const key = requestKey(request);
-      if (verified && requestKey(own) === key) return { kind: 'match', via: 'origin' };
-      if (repeats.some(ref => verifiedReference(ref) && requestKey(ref) === key)) return { kind: 'match', via: 'repeat' };
-    }
     if (scoped(own) || repeats.some(scoped)) return { kind: 'candidate', reason: verified ? 'same_item' : 'context_only' };
   }
   const incoming = [request.thread, request.item].filter(value => value !== undefined);

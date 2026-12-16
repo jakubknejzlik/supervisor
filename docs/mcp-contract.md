@@ -549,7 +549,9 @@ returns `{matches, candidates}`, each entry
 
 - **`matches`** (`via: "origin"` or `"repeat"`): a verified request equals a
   verified origin or one of its verified `repeats` in `type`, `account`, `item`
-  and `action` (an absent action equals only an absent action). The request is
+  and `action` (an absent action equals only an absent action). A repeat is
+  compared in its own `type` and `account`, even when they differ from the
+  origin's, the same way `request_already_tracked` checks it. The request is
   already handled: no new task, and the task's state is left as it is. This
   includes a reopening message recorded earlier, so a repeat scan of it after
   the task is completed again leaves the task completed. A `meeting` request
