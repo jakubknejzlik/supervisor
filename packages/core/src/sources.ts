@@ -8,6 +8,7 @@ export const SOURCE_REASONS = ['auth', 'permission', 'rate_limit', 'network', 'n
 export const SOURCE_NAME_MAX = 120;
 export const SOURCE_NOTE_MAX = 200;
 export const SOURCE_CHECKPOINT_MAX = 200;
+export const SOURCE_HINTS_MAX = 2000;
 export type SourceResult = typeof SOURCE_RESULTS[number];
 export type SourceReason = typeof SOURCE_REASONS[number];
 
@@ -22,6 +23,11 @@ export const sourceNote = z.string().regex(noControls).trim().min(1).max(SOURCE_
 // Opaque resume position of a complete scan (for example a timestamp or cursor).
 export const sourceCheckpoint = z.string().regex(/^[\x21-\x7e]+$/).max(SOURCE_CHECKPOINT_MAX);
 
+// Operator guidance on where and how a check should look in this source: plain
+// multiline text, retrieval guidance only. Never credentials or secrets; it
+// grants no permission and is never executed.
+export const sourceHints = z.string().regex(/^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/).trim().min(1).max(SOURCE_HINTS_MAX);
+
 export const listSourcesArguments = z.object({ includeDisabled: z.boolean().optional() }).strict();
 export const recordSourceCheckArguments = z.object({
   sourceId,
@@ -31,8 +37,17 @@ export const recordSourceCheckArguments = z.object({
   checkpoint: sourceCheckpoint.optional(),
 }).strict();
 export type RecordSourceCheck = z.infer<typeof recordSourceCheckArguments>;
-export const createSourceArguments = z.object({ type: sourceType, name: sourceName }).strict();
-export const updateSourceArguments = z.object({ enabled: z.boolean() }).strict();
+export const createSourceArguments = z.object({ type: sourceType, name: sourceName, hints: sourceHints.optional() }).strict();
+// `hints: null` clears; an omitted `hints` keeps the stored value. A hints edit
+// names the value it was based on (`expectedHints`, null for none), so a stale
+// edit is rejected instead of overwriting a newer one.
+export const updateSourceArguments = z.object({
+  enabled: z.boolean().optional(),
+  hints: sourceHints.nullable().optional(),
+  expectedHints: z.string().max(SOURCE_HINTS_MAX).nullable().optional(),
+}).strict()
+  .refine(update => update.enabled !== undefined || update.hints !== undefined, 'Expected enabled or hints')
+  .refine(update => (update.hints === undefined) === (update.expectedHints === undefined), 'hints and expectedHints go together');
 export const deleteSourceArguments = z.object({ confirm: z.literal(true) }).strict();
 
 /**
@@ -49,7 +64,7 @@ export function sourceCheckProblem(check: RecordSourceCheck): string | null {
 
 export type SourceAttempt = { at: string; result: SourceResult; reason: SourceReason | null; note: string | null };
 export type SourceView = {
-  id: string; type: string; name: string; enabled: boolean; createdAt: string; updatedAt: string;
+  id: string; type: string; name: string; enabled: boolean; hints: string | null; createdAt: string; updatedAt: string;
   lastAttempt: SourceAttempt | null; lastCompleteSuccessAt: string | null; checkpoint: string | null;
 };
 // A task's link to the registry, resolved at read time. A deleted source keeps

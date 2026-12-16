@@ -51,7 +51,7 @@ export type StoreErrorCode = 'unknown_tool' | 'insufficient_scope' | 'invalid_ar
   | 'record_not_found' | 'rev_conflict' | 'checkedAt_requires_check_tool'
   | 'self_relationship' | 'record_has_relationships'
   | 'record_has_attachments' | 'record_has_pending_uploads'
-  | 'source_not_found' | 'source_deleted';
+  | 'source_not_found' | 'source_deleted' | 'source_conflict';
 export class StoreError extends Error {
   constructor(public code: StoreErrorCode, public currentRev?: number) { super(code); }
 }

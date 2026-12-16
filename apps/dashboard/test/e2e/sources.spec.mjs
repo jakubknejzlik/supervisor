@@ -119,3 +119,136 @@ test('sources: manual add, coverage, 15-attempt detail, disable and confirmed de
     expect(external).toEqual([]);
   } finally { await context.close(); await client.close(); await mf.dispose(); }
 });
+
+// Synthetic hint texts only; no real workspace, channel or person.
+const HINTS = 'In the Example workspace, inspect every pinned message in #project-updates\nand follow its thread, including replies to older roots.';
+const OTHER = 'Edited elsewhere:\nread only pinned items.';
+const UNICODE = 'Projdi připnuté zprávy v #novinky 🐎\n\t— včetně odpovědí ve „starých“ vláknech.';
+const HTML_LIKE = '<img src=x onerror="window.__hinted=1"><b>bold</b> & <script>window.__hinted=2</script>';
+
+test('sources: retrieval hints are created, edited, protected from stale edits, shown as plain text, kept across toggles and reloads, and cleared', async ({ browser }) => {
+  const keys = await fixture(), token = await keys.token(), external = [];
+  const mf = await runtime(keys.jwks, { extraBindings: { TEST_LOCAL_ASSERTION: JSON.stringify({ dashboard: token, mcp: token }) }, outboundService: request => {
+    external.push(request.url); return new Response(null, { status: 503 });
+  } });
+  const base = String(await mf.ready);
+  const ns = await mf.getDurableObjectNamespace('STORE'), stub = ns.get(ns.idFromName('supervisor-store-v1'));
+  const client = new Client({ name: 'sources-hints-browser-test', version: '1' });
+  await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', base), { requestInit: { headers: { 'Cf-Access-Jwt-Assertion': token } } }));
+  const tool = async (name, args) => {
+    const result = await client.callTool({ name, arguments: args });
+    expect(result.isError, JSON.stringify(args)).not.toBe(true);
+    return JSON.parse(result.content[0].text);
+  };
+  const listed = async () => Object.fromEntries((await tool('list_sources', { includeDisabled: true })).sources.map(source => [source.name, source]));
+  const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token, 'Accept-Language': 'en' } });
+  const errors = [], dialogs = [];
+  await context.route('**/*', route => {
+    if (new URL(route.request().url()).origin === new URL(base).origin) return route.continue();
+    external.push(route.request().url()); return route.abort();
+  });
+  try {
+    await stub.setSourceNow(T0);
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('dialog', dialog => { dialogs.push(dialog.message()); dialog.dismiss(); });
+    await page.addInitScript(() => localStorage.setItem('supervisor.locale', 'en'));
+    await page.goto(base);
+    const section = page.getByRole('region', { name: 'Sources', exact: true });
+
+    // Create with a multiline hint; the form explains that secrets do not belong there.
+    const createHints = section.getByLabel('Retrieval hints (optional)', { exact: true });
+    await expect(page.locator('#source-hints-help')).toContainText('Never put credentials, tokens, passwords or other secrets here.');
+    await expect(createHints).toHaveAttribute('aria-describedby', 'source-hints-help');
+    await section.getByLabel('Type', { exact: true }).fill('slack');
+    await section.getByLabel('Name', { exact: true }).fill('Example workspace');
+    await createHints.fill(HINTS);
+    await section.getByRole('button', { name: 'Add source' }).click();
+    await expect(section.getByRole('status')).toHaveText('Source added');
+    await expect(createHints).toHaveValue('');
+    await section.getByLabel('Type', { exact: true }).fill('slack');
+    await section.getByLabel('Name', { exact: true }).fill('Partner workspace');
+    await section.getByRole('button', { name: 'Add source' }).click();
+    await expect(section.locator('.source-item')).toHaveCount(2);
+    let sources = await listed();
+    expect(sources['Example workspace'].hints).toBe(HINTS);
+    expect(sources['Partner workspace'].hints).toBe(null);
+    const id = sources['Example workspace'].id;
+    await stub.setSourceNow(T0 + 60000);
+    await tool('record_source_check', { sourceId: id, result: 'success', checkpoint: 'ts-1' });
+    const coverageBefore = (await listed())['Example workspace'];
+
+    const item = name => section.locator('.source-item').filter({ has: page.getByRole('button', { name, exact: true }) });
+    await item('Example workspace').getByRole('button', { name: 'Example workspace', exact: true }).click();
+    const detail = page.getByRole('region', { name: 'Check history: Example workspace' });
+    const shown = detail.locator('.source-hints-text');
+    expect(await shown.evaluate(node => node.textContent)).toBe(HINTS);
+    expect(await shown.evaluate(node => getComputedStyle(node).whiteSpace)).toBe('pre-wrap');
+
+    // Open the editor, then let another editor save first: the stale save is rejected and the draft is kept.
+    await detail.getByRole('button', { name: 'Edit hints: Example workspace' }).click();
+    const editor = detail.getByLabel('Retrieval hints', { exact: true });
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveValue(HINTS);
+    await expect(detail.locator('.source-hints-form .source-hint')).toContainText('Never put credentials, tokens, passwords or other secrets here.');
+    await editor.fill(UNICODE);
+    const elsewhere = await mf.dispatchFetch(new URL(`/api/sources/${id}`, base), { method: 'PATCH', headers: { 'Cf-Access-Jwt-Assertion': token, 'Content-Type': 'application/json' }, body: JSON.stringify({ hints: OTHER, expectedHints: HINTS }) });
+    expect(elsewhere.status).toBe(200);
+    // The live refresh shows the newer saved hints without discarding the open draft.
+    await expect.poll(() => shown.evaluate(node => node.textContent)).toBe(OTHER);
+    await expect(editor).toHaveValue(UNICODE);
+    await detail.getByRole('button', { name: 'Save hints' }).click();
+    await expect(section.getByRole('status')).toHaveText('The hints were changed elsewhere. Your text is kept; review the saved hints and save again to replace them.');
+    await expect(editor).toHaveValue(UNICODE);
+    expect((await listed())['Example workspace'].hints).toBe(OTHER);
+    await detail.getByRole('button', { name: 'Save hints' }).click();
+    await expect(section.getByRole('status')).toHaveText('Hints saved');
+    await expect(editor).toHaveCount(0);
+    expect(await shown.evaluate(node => node.textContent)).toBe(UNICODE);
+    expect((await listed())['Example workspace'].hints).toBe(UNICODE);
+
+    // HTML-like text is displayed literally and never parsed or run.
+    await detail.getByRole('button', { name: 'Edit hints: Example workspace' }).click();
+    await editor.fill(HTML_LIKE);
+    await detail.getByRole('button', { name: 'Save hints' }).click();
+    await expect(section.getByRole('status')).toHaveText('Hints saved');
+    expect(await shown.evaluate(node => node.textContent)).toBe(HTML_LIKE);
+    await expect(detail.locator('.source-hints img, .source-hints b, .source-hints script')).toHaveCount(0);
+    expect(await page.evaluate(() => window.__hinted)).toBeUndefined();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal overflow').toBe(true);
+
+    // Disable and re-enable keep the hints.
+    await item('Example workspace').getByRole('button', { name: 'Disable: Example workspace' }).click();
+    await expect(section.getByRole('status')).toHaveText('Source disabled');
+    await section.getByLabel('Show disabled sources').check();
+    expect(await page.getByRole('region', { name: 'Check history: Example workspace' }).locator('.source-hints-text').evaluate(node => node.textContent)).toBe(HTML_LIKE);
+    await item('Example workspace').getByRole('button', { name: 'Enable: Example workspace' }).click();
+    await expect(item('Example workspace').locator('.source-disabled')).toHaveCount(0);
+    expect((await listed())['Example workspace']).toMatchObject({ enabled: true, hints: HTML_LIKE });
+
+    // Readback after reload, in the dashboard and through MCP.
+    await page.reload();
+    await item('Example workspace').getByRole('button', { name: 'Example workspace', exact: true }).click();
+    expect(await page.getByRole('region', { name: 'Check history: Example workspace' }).locator('.source-hints-text').evaluate(node => node.textContent)).toBe(HTML_LIKE);
+    expect((await tool('list_sources', {})).sources.find(source => source.id === id).hints).toBe(HTML_LIKE);
+
+    // An emptied field clears the hints; the check then uses its default behaviour.
+    const reloaded = page.getByRole('region', { name: 'Check history: Example workspace' });
+    await reloaded.getByRole('button', { name: 'Edit hints: Example workspace' }).click();
+    await reloaded.getByLabel('Retrieval hints', { exact: true }).fill('   ');
+    await reloaded.getByRole('button', { name: 'Save hints' }).click();
+    await expect(section.getByRole('status')).toHaveText('Hints saved');
+    await expect(reloaded.locator('.source-hints')).toContainText('No hints. The check uses its default behaviour.');
+    await expect(reloaded.locator('.source-hints-text')).toHaveCount(0);
+    await expect(reloaded.getByRole('button', { name: 'Edit hints: Example workspace' })).toBeFocused();
+    await screenshot(page, { path: test.info().outputPath('source-hints.png'), fullPage: true });
+
+    sources = await listed();
+    // Isolation, and editing hints alone never moved the checkpoint or the last complete success.
+    expect(sources['Partner workspace'].hints).toBe(null);
+    expect(sources['Example workspace']).toMatchObject({ hints: null, checkpoint: coverageBefore.checkpoint, lastCompleteSuccessAt: coverageBefore.lastCompleteSuccessAt, lastAttempt: coverageBefore.lastAttempt });
+    expect(errors).toEqual([]);
+    expect(dialogs).toEqual([]);
+    expect(external).toEqual([]);
+  } finally { await context.close(); await client.close(); await mf.dispose(); }
+});

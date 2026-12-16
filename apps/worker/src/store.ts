@@ -11,10 +11,10 @@ import { SOURCE_ATTEMPTS_SHOWN, sourceCheckProblem, createSourceArguments, updat
 type Row = { id: string; data: string; rev: number; checkedAt: string | null; updatedAt: string };
 type Audit = { seq: number; at: string; actor: string; clientId: string | null; source: string | null; tool: string; recordId: string; fromRev: number; toRev: number; changedFields: string; note: string | null };
 const decode = ({ id, data, rev, checkedAt, updatedAt }: Row): RecordValue => ({ id, data: JSON.parse(data), rev, checkedAt, updatedAt });
-type SourceRow = { id: string; type: string; name: string; enabled: number; created_at: string; updated_at: string; last_attempt_at: string | null; last_attempt_result: SourceAttempt['result'] | null; last_attempt_reason: SourceAttempt['reason']; last_attempt_note: string | null; last_complete_success_at: string | null; checkpoint: string | null };
+type SourceRow = { id: string; type: string; name: string; enabled: number; hints: string | null; created_at: string; updated_at: string; last_attempt_at: string | null; last_attempt_result: SourceAttempt['result'] | null; last_attempt_reason: SourceAttempt['reason']; last_attempt_note: string | null; last_complete_success_at: string | null; checkpoint: string | null };
 type AttemptRow = { source_id: string; at: string; result: SourceAttempt['result']; reason: SourceAttempt['reason']; note: string | null };
 const sourceView = (row: SourceRow): SourceView => ({
-  id: row.id, type: row.type, name: row.name, enabled: row.enabled === 1, createdAt: row.created_at, updatedAt: row.updated_at,
+  id: row.id, type: row.type, name: row.name, enabled: row.enabled === 1, hints: row.hints ?? null, createdAt: row.created_at, updatedAt: row.updated_at,
   lastAttempt: row.last_attempt_at && row.last_attempt_result ? { at: row.last_attempt_at, result: row.last_attempt_result, reason: row.last_attempt_reason, note: row.last_attempt_note } : null,
   lastCompleteSuccessAt: row.last_complete_success_at, checkpoint: row.checkpoint,
 });
@@ -131,6 +131,11 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       CREATE INDEX IF NOT EXISTS source_attempts_source ON source_attempts(source_id, seq);
       CREATE TABLE IF NOT EXISTS deleted_sources (
       id TEXT PRIMARY KEY, type TEXT NOT NULL, name TEXT NOT NULL, deleted_at TEXT NOT NULL);`);
+    // Per-source retrieval hints. Rows created before hints existed upgrade in
+    // place with no hints; identity, history and checkpoints are untouched.
+    if (!ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(sources)').toArray().some(column => column.name === 'hints')) {
+      ctx.storage.sql.exec('ALTER TABLE sources ADD COLUMN hints TEXT');
+    }
     // Old read-only unit fixtures omit storage transactions; real DO storage always supplies them.
     if (ctx.storage.transactionSync) ctx.blockConcurrencyWhile(async () => {
       const existing = await ctx.storage.getAlarm();
@@ -748,20 +753,27 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       const result = this.ctx.storage.transactionSync(() => {
         const at = new Date(this.sourceNow()).toISOString();
         if (action === 'create') {
-          const { type, name } = createSourceArguments.parse(raw);
+          const { type, name, hints = null } = createSourceArguments.parse(raw);
           const created = crypto.randomUUID();
-          sql.exec('INSERT INTO sources (id, type, name, enabled, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)', created, type, name, at, at);
-          this.sourceAudit('create_source', created, identity, at, ['type', 'name', 'enabled'], `${type}:${name}`);
+          sql.exec('INSERT INTO sources (id, type, name, enabled, hints, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?, ?)', created, type, name, hints, at, at);
+          // The audit names changed fields only; hint text stays out of the audit trail.
+          this.sourceAudit('create_source', created, identity, at, ['type', 'name', 'enabled', ...(hints === null ? [] : ['hints'])], `${type}:${name}`);
           return { value: { source: sourceView(this.sourceRow(created)!) }, version: this.bump() };
         }
         const key = sourceId.parse(id);
         if (action === 'update') {
-          const { enabled } = updateSourceArguments.parse(raw);
+          const update = updateSourceArguments.parse(raw);
           const row = this.sourceRow(key) ?? this.missingSource(key);
-          if ((row.enabled === 1) === enabled) return { value: { source: sourceView(row) } };
-          // History, last complete success and checkpoint stay on the row.
-          sql.exec('UPDATE sources SET enabled = ?, updated_at = ? WHERE id = ?', enabled ? 1 : 0, at, key);
-          this.sourceAudit(enabled ? 'enable_source' : 'disable_source', key, identity, at, ['enabled'], `${row.type}:${row.name}`);
+          const hints = row.hints ?? null;
+          // A hints edit based on an older value never overwrites a newer one.
+          if (update.hints !== undefined && update.expectedHints !== hints) throw new StoreError('source_conflict');
+          const enabled = update.enabled ?? row.enabled === 1, nextHints = update.hints === undefined ? hints : update.hints;
+          const enabledChanged = enabled !== (row.enabled === 1), hintsChanged = nextHints !== hints;
+          if (!enabledChanged && !hintsChanged) return { value: { source: sourceView(row) } };
+          // Identity, task links, history, last complete success and checkpoint stay on the row.
+          sql.exec('UPDATE sources SET enabled = ?, hints = ?, updated_at = ? WHERE id = ?', enabled ? 1 : 0, nextHints, at, key);
+          if (enabledChanged) this.sourceAudit(enabled ? 'enable_source' : 'disable_source', key, identity, at, ['enabled'], `${row.type}:${row.name}`);
+          if (hintsChanged) this.sourceAudit('update_source_hints', key, identity, at, ['hints'], `${row.type}:${row.name}`);
           return { value: { source: sourceView(this.sourceRow(key)!) }, version: this.bump() };
         }
         deleteSourceArguments.parse(raw);

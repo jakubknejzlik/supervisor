@@ -263,6 +263,11 @@ label{gap:4px;font-size:.8125rem}
 .source-form{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}
 .source-form input{height:40px;min-width:0;border:1px solid var(--line);border-radius:7px;background:var(--surface);padding:0 10px;color:var(--ink);font-size:.875rem}
 .source-form label{flex:1 1 180px;min-width:0}.source-form #source-type{width:100%}.source-form #source-name{width:100%}
+.source-form .source-hints-field{flex:1 1 100%;display:flex;flex-direction:column;gap:4px;min-width:0}.source-hints-field .source-hint{margin:0;font-size:.75rem}
+.source-form textarea,.source-hints-form textarea{width:100%;min-height:72px;border:1px solid var(--line);border-radius:7px;background:var(--surface);padding:8px 10px;color:var(--ink);font:inherit;font-size:.875rem;resize:vertical}
+textarea:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+.source-hints{margin-bottom:12px}.source-hints-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.source-hints-form{display:flex;flex-direction:column;gap:6px;margin-top:8px}.source-hints-form label{display:flex;flex-direction:column;gap:4px;font-weight:600}.source-hints-form .source-actions{justify-content:flex-start}
 .source-status{margin:8px 0 0;font-size:.8125rem;color:var(--muted)}.source-status:empty{display:none}
 .confirm-dialog{width:min(480px,calc(100% - 32px));padding:22px 24px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--ink);box-shadow:0 20px 80px #18253d40}
 .confirm-dialog::backdrop{background:#18253d99}.confirm-dialog h2{margin:0 0 10px;font-size:1.1rem}.confirm-dialog p{margin:0;line-height:1.55;font-size:.875rem;overflow-wrap:anywhere}

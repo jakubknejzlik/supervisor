@@ -102,3 +102,131 @@ it('rejects reader writes, cross-site requests, non-JSON bodies, malformed IDs a
   expect((await api('PUT', '/api/sources/00000000-0000-4000-8000-000000000001', { enabled: true })).status).toBe(405);
   expect((await data()).sourceCoverage).toEqual(before);
 });
+
+// Synthetic hint texts only; no real workspace, channel or person.
+const HINTS = 'In the Example workspace, inspect every pinned message in #project-updates\nand follow its thread, including replies to older roots.';
+const UNICODE = 'Projdi připnuté zprávy v #novinky 🐎\n\t— včetně odpovědí ve „starých“ vláknech.';
+const HTML_LIKE = '<img src=x onerror="alert(1)"><b>bold</b> & <script>x()</script>';
+const source = async id => (await tool('list_sources', { includeDisabled: true })).value.sources.find(row => row.id === id);
+const coverage = async id => (await data()).sourceCoverage.find(row => row.id === id);
+
+it('creates, edits, toggles, rejects stale edits and clears hints through the dashboard API with readback through data.json and MCP', async () => {
+  await at(100);
+  const created = await api('POST', '/api/sources', { type: 'slack', name: 'Hints workspace', hints: HINTS });
+  expect(created.status).toBe(201);
+  const { source: a } = await created.json();
+  expect(a.hints).toBe(HINTS);
+  const b = (await (await api('POST', '/api/sources', { type: 'email', name: 'Hints inbox' })).json()).source;
+  expect(b.hints).toBe(null);
+  await at(101); await tool('record_source_check', { sourceId: a.id, result: 'success', checkpoint: 'ts-101' });
+  const before = await coverage(a.id);
+
+  await at(110);
+  const edited = await api('PATCH', `/api/sources/${a.id}`, { hints: UNICODE, expectedHints: HINTS });
+  expect(edited.status).toBe(200);
+  expect((await edited.json()).source).toEqual({ ...(await source(a.id)), hints: UNICODE });
+  // A second editor still based on the old text is rejected and changes nothing.
+  const stale = await api('PATCH', `/api/sources/${a.id}`, { hints: 'Stale editor', expectedHints: HINTS });
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toEqual({ error: 'source_conflict' });
+  expect((await api('PATCH', `/api/sources/${a.id}`, { hints: 'No base' })).status).toBe(400);
+  expect((await source(a.id)).hints).toBe(UNICODE);
+
+  // Toggling enabled keeps the hints; omission preserves them.
+  expect((await (await api('PATCH', `/api/sources/${a.id}`, { enabled: false })).json()).source).toMatchObject({ enabled: false, hints: UNICODE });
+  expect((await (await api('PATCH', `/api/sources/${a.id}`, { enabled: true })).json()).source).toMatchObject({ enabled: true, hints: UNICODE });
+  await api('PATCH', `/api/sources/${b.id}`, { hints: HTML_LIKE, expectedHints: null });
+
+  // Readback after reload: a fresh data.json and MCP list show the same text.
+  expect((await coverage(a.id)).hints).toBe(UNICODE);
+  expect((await coverage(b.id)).hints).toBe(HTML_LIKE);
+  expect((await tool('list_sources', {})).value.sources.filter(row => [a.id, b.id].includes(row.id)).map(row => row.hints)).toEqual([HTML_LIKE, UNICODE]);
+
+  await at(120);
+  const cleared = await api('PATCH', `/api/sources/${a.id}`, { hints: null, expectedHints: UNICODE });
+  expect((await cleared.json()).source.hints).toBe(null);
+  expect((await source(b.id)).hints).toBe(HTML_LIKE);
+  // Editing hints never moved the check history, last complete success or checkpoint.
+  expect(await coverage(a.id)).toEqual({ ...before, hints: null, updatedAt: minutes(120) });
+  expect((await tool('get_audit', { recordId: `source:${a.id}` })).value.map(row => row.tool)).toEqual([
+    'update_source_hints', 'enable_source', 'disable_source', 'update_source_hints', 'record_source_check', 'create_source',
+  ]);
+});
+
+// Synthetic check drill. The agent's reading of the hints is stood in for by
+// planFor: with these hints it inspects pinned roots and their whole threads;
+// without hints it keeps the existing behaviour (top-level messages after the
+// checkpoint). Everything else goes through the real MCP read and write path.
+const planFor = hints => (hints && /pinned/i.test(hints) && /thread/i.test(hints) ? 'pinned-threads' : 'new-messages');
+function scan(channel, plan, checkpoint, inaccessible) {
+  const after = Number(checkpoint ?? 0), found = [], missing = [];
+  let position = after;
+  for (const message of channel) {
+    position = Math.max(position, Number(message.ts), ...message.replies.map(reply => Number(reply.ts)));
+    if (plan === 'new-messages') { if (Number(message.ts) > after) found.push(message.ts); continue; }
+    if (!message.pinned) continue;
+    found.push(message.ts);
+    if (inaccessible.has(message.ts)) { missing.push(message.ts); continue; }
+    for (const reply of message.replies) if (Number(reply.ts) > after) found.push(reply.ts);
+  }
+  return { found, missing, position: String(position) };
+}
+async function syntheticCheck(channels, inaccessible = new Set()) {
+  const queried = [];
+  // The check reads the default list: enabled sources only.
+  for (const row of (await tool('list_sources', {})).value.sources) {
+    if (!channels[row.id]) continue; // sources outside this drill
+    const plan = planFor(row.hints);
+    queried.push({ id: row.id, hints: row.hints, plan });
+    const result = scan(channels[row.id], plan, row.checkpoint, inaccessible);
+    queried.at(-1).found = result.found;
+    const recorded = result.missing.length
+      ? await tool('record_source_check', { sourceId: row.id, result: 'incomplete', reason: 'no_access', note: `Thread unavailable for ${result.missing.length} pinned root` })
+      : await tool('record_source_check', { sourceId: row.id, result: 'success', checkpoint: result.position });
+    expect(recorded.failed).toBe(false);
+  }
+  return queried;
+}
+
+it('drill: a check applies each source\'s own hints, finds both pinned roots and the new reply, skips a disabled source and records incomplete coverage for an inaccessible thread', async () => {
+  // An old pinned root (ts 100) with a new reply (ts 300), a second pinned item and unpinned chatter.
+  const channel = () => [
+    { ts: '100', pinned: true, replies: [{ ts: '150' }, { ts: '300' }] },
+    { ts: '250', pinned: true, replies: [] },
+    { ts: '260', pinned: false, replies: [] },
+  ];
+  await at(200);
+  const create = async (name, hints) => (await (await api('POST', '/api/sources', { type: 'slack', name, ...(hints ? { hints } : {}) })).json()).source;
+  const hinted = await create('Drill example workspace', HINTS), plain = await create('Drill plain workspace'), paused = await create('Drill paused workspace', 'Inspect every pinned message and follow its thread.');
+  for (const row of [hinted, plain, paused]) await tool('record_source_check', { sourceId: row.id, result: 'success', checkpoint: '200' });
+  await api('PATCH', `/api/sources/${paused.id}`, { enabled: false });
+  const channels = { [hinted.id]: channel(), [plain.id]: channel(), [paused.id]: channel() };
+
+  await at(210);
+  const first = await syntheticCheck(channels);
+  expect(first.map(({ id, hints, plan }) => ({ id, hints, plan }))).toEqual([
+    { id: hinted.id, hints: HINTS, plan: 'pinned-threads' },
+    { id: plain.id, hints: null, plan: 'new-messages' },
+  ]);
+  // Both pinned roots and the reply to the old root; no hints keeps the existing behaviour.
+  expect(first[0].found).toEqual(['100', '300', '250']);
+  expect(first[1].found).toEqual(['250', '260']);
+  expect(await source(hinted.id)).toMatchObject({ lastCompleteSuccessAt: minutes(210), checkpoint: '300', lastAttempt: { result: 'success' } });
+  // The disabled source was skipped: its last attempt is still the earlier one.
+  expect(await source(paused.id)).toMatchObject({ enabled: false, checkpoint: '200', lastCompleteSuccessAt: minutes(200) });
+
+  // A new reply arrives, but the old root's thread is now inaccessible.
+  channels[hinted.id][0].replies.push({ ts: '400' });
+  await at(220);
+  const second = await syntheticCheck(channels, new Set(['100']));
+  expect(second[0].found).toEqual(['100', '250']);
+  const partial = await source(hinted.id);
+  expect(partial).toMatchObject({ lastAttempt: { at: minutes(220), result: 'incomplete', reason: 'no_access' }, lastCompleteSuccessAt: minutes(210), checkpoint: '300' });
+
+  // Editing hints alone moves neither the checkpoint nor the history.
+  const history = await coverage(hinted.id);
+  await at(230);
+  expect((await api('PATCH', `/api/sources/${hinted.id}`, { hints: UNICODE, expectedHints: HINTS })).status).toBe(200);
+  expect(await coverage(hinted.id)).toEqual({ ...history, hints: UNICODE, updatedAt: minutes(230) });
+  expect((await source(paused.id)).lastAttempt.at).toBe(minutes(200));
+});
