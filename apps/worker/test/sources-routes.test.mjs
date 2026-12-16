@@ -165,7 +165,7 @@ it('rejects reader writes, cross-site requests, non-JSON bodies, malformed IDs a
 const HINTS = 'In the Example workspace, inspect every pinned message in #project-updates\nand follow its thread, including replies to older roots.';
 const UNICODE = 'Projdi připnuté zprávy v #novinky 🐎\n\t— včetně odpovědí ve „starých“ vláknech.';
 const HTML_LIKE = '<img src=x onerror="alert(1)"><b>bold</b> & <script>x()</script>';
-const source = async id => (await tool('list_sources', { includeDisabled: true })).value.sources.find(row => row.id === id);
+const source = async id => (await tool('list_sources', { includeDisabled: true, includeNotDue: true })).value.sources.find(row => row.id === id);
 const coverage = async id => (await data()).sourceCoverage.find(row => row.id === id);
 
 it('creates, edits, toggles, rejects stale edits and clears hints through the dashboard API with readback through data.json and MCP', async () => {
@@ -205,7 +205,7 @@ it('creates, edits, toggles, rejects stale edits and clears hints through the da
   expect((await cleared.json()).source.hints).toBe(null);
   expect((await source(b.id)).hints).toBe(HTML_LIKE);
   // Editing hints never moved the check history, last complete success or checkpoint.
-  expect(await coverage(a.id)).toEqual({ ...before, hints: null, updatedAt: minutes(120) });
+  expect(await coverage(a.id)).toEqual({ ...before, hints: null, rev: 5, updatedAt: minutes(120) });
   expect((await tool('get_audit', { recordId: `source:${a.id}` })).value.map(row => row.tool)).toEqual([
     'update_source_hints', 'enable_source', 'disable_source', 'update_source_hints', 'record_source_check', 'create_source',
   ]);
@@ -285,7 +285,7 @@ it('drill: a check applies each source\'s own hints, finds both pinned roots and
   const history = await coverage(hinted.id);
   await at(230);
   expect((await api('PATCH', `/api/sources/${hinted.id}`, { hints: UNICODE, expectedHints: HINTS })).status).toBe(200);
-  expect(await coverage(hinted.id)).toEqual({ ...history, hints: UNICODE, updatedAt: minutes(230) });
+  expect(await coverage(hinted.id)).toEqual({ ...history, hints: UNICODE, rev: 2, updatedAt: minutes(230) });
   expect((await source(paused.id)).lastAttempt.at).toBe(minutes(200));
 });
 
