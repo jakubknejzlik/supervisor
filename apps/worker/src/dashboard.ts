@@ -3,6 +3,7 @@ import { waitingOnYou } from '@supervisor/core/identity';
 import { followUpStatus } from '@supervisor/core/next-action';
 import { taskSummary, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
 import type { SourceAttempt, SourceLink, SourceView } from '@supervisor/core/sources';
+import { originStatus, storedHandledRequests, storedOrigin } from '@supervisor/core/origins';
 
 import { build } from './build';
 
@@ -30,7 +31,9 @@ export function dashboardData(snapshot: Snapshot, viewer?: Identity, locale: Loc
     repository: null, sourceCoverage: snapshot.sources ?? [],
     records: records.map(r => {
       // Read-time follow-up interpretation; a stored `followUp` key never reaches the UI.
-      const { followUp: _stored, ...data } = r.data;
+      // Origin fields are projected validated; malformed stored values show as a missing origin.
+      const { followUp: _stored, origin: _origin, handledRequests: _handled, ...data } = r.data;
+      const origin = storedOrigin(r.data.origin), handledRequests = storedHandledRequests(r.data.handledRequests);
       const followUp = followUpStatus(r.data);
       const claim = r.data.lastCheck as Record<string, unknown> | undefined;
       const claimed = claim && typeof claim === 'object' && 'actor' in claim;
@@ -57,6 +60,9 @@ export function dashboardData(snapshot: Snapshot, viewer?: Identity, locale: Loc
         ...(attachments ? { attachmentCount: r.attachmentCount ?? 0 } : {}),
         // Omitted without a registry link so other records keep their shape.
         ...(sourceLink ? { sourceLink } : {}),
+        // Without an origin the client shows "Add source"; records keep their existing shape.
+        ...(origin ? { origin: { ...origin, status: originStatus(origin) } } : {}),
+        ...(handledRequests.length ? { handledRequests } : {}),
       };
     }),
   };

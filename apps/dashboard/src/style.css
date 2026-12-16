@@ -268,3 +268,17 @@ label{gap:4px;font-size:.8125rem}
 .confirm-dialog::backdrop{background:#18253d99}.confirm-dialog h2{margin:0 0 10px;font-size:1.1rem}.confirm-dialog p{margin:0;line-height:1.55;font-size:.875rem;overflow-wrap:anywhere}
 .confirm-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:18px;flex-wrap:wrap}
 @media(max-width:650px){.sources{padding:18px 16px;margin-top:20px}.source-item{grid-template-columns:minmax(0,1fr)}.source-coverage{grid-template-columns:minmax(0,1fr)}.source-actions{justify-content:flex-start}}
+
+/* Task origin: a verified item link or "Add source" opening the source section. */
+.task-origin{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 6px;margin-top:8px;min-width:0;font-size:.8125rem;color:var(--muted)}
+.task-origin>*{min-width:0;overflow-wrap:anywhere}.task-origin a{font-weight:600}
+.origin-missing{font-weight:600;text-decoration:underline;text-decoration-style:dotted}
+.origin-missing-badge{background:var(--waiting-bg);color:var(--waiting-ink)}
+.record-origin:focus{outline:3px solid var(--focus);outline-offset:6px;border-radius:4px}
+.origin-hint{font-size:.875rem;color:var(--muted)}
+.origin-details{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 24px;margin:14px 0 0}
+.origin-details dt{margin:0 0 4px;color:var(--muted);text-transform:uppercase;letter-spacing:.07em;font-size:.75rem;font-weight:500;line-height:1.5}
+.origin-details dd{font-size:.875rem;margin:0;overflow-wrap:anywhere}
+.origin-context{white-space:pre-line;overflow-wrap:anywhere}
+.origin-handled{margin:0;padding-left:18px;font-size:.8125rem;overflow-wrap:anywhere}
+@media(max-width:650px){.origin-details{grid-template-columns:minmax(0,1fr);gap:16px}}

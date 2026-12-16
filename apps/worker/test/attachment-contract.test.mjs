@@ -24,10 +24,10 @@ it('flag-off HTML, data, assets and WS upgrade preserve the captured S4 header s
     if(r.webSocket){r.webSocket.accept();r.webSocket.close();}else await r.text();
   }
 });
-it('flag-off preserves captured S4 tools and schemas alongside delete_record, list_supervision_items and the source tools',async()=>{
+it('flag-off preserves captured S4 tools and schemas alongside delete_record, list_supervision_items the source tools and find_handled_request',async()=>{
   const r=await mf.dispatchFetch(new URL('/mcp',base),{method:'POST',headers:{'Cf-Access-Jwt-Assertion':m,'Content-Type':'application/json',Accept:'application/json, text/event-stream'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})});
   const body = await r.json();
-  const added = ['delete_record', 'list_supervision_items', 'list_sources', 'record_source_check'];
+  const added = ['delete_record', 'list_supervision_items', 'list_sources', 'record_source_check', 'find_handled_request'];
   for (const name of added) expect(body.result.tools.filter(t => t.name === name)).toHaveLength(1);
   expect({ ...body, result: { ...body.result, tools: body.result.tools.filter(t => !added.includes(t.name)) } }).toEqual(baseline.tools);
 });

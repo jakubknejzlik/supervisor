@@ -16,7 +16,8 @@
     "./next-action": "./src/next-action.ts",
     "./supervision": "./src/supervision.ts",
     "./escalation": "./src/escalation.ts",
-    "./sources": "./src/sources.ts"
+    "./sources": "./src/sources.ts",
+    "./origins": "./src/origins.ts"
   },
   "dependencies": {
     "zod": "3.25.76"

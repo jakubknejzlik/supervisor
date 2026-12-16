@@ -86,6 +86,23 @@ export function followUpView(record, now = Date.now()) {
   };
 }
 
+// The Worker validates and projects `origin` with its status; the browser only
+// re-checks shapes and links. Without a verified origin the task still needs a source.
+const refText = value => typeof value === 'string' && /^[\x21-\x7e]+$/.test(value) ? value : null;
+const refLabel = ref => [ref.type, ref.account, ref.item, ref.action].filter(Boolean).join(' / ');
+export function originView(record) {
+  const origin = record?.origin && typeof record.origin === 'object' && !Array.isArray(record.origin) ? record.origin : null;
+  const verified = origin?.status === 'verified' && refText(origin.account) !== null && refText(origin.item) !== null;
+  const url = verified && usableLink({ label: 'item', url: origin.url }) ? origin.url : null;
+  const handled = Array.isArray(record?.handledRequests) ? record.handledRequests.filter(ref => ref && typeof ref === 'object'
+    && refText(ref.type) && refText(ref.account) && refText(ref.item)).map(ref => ({ type: ref.type, account: ref.account, item: ref.item, action: refText(ref.action) })) : [];
+  return {
+    verified, url, name: usableText(origin?.name), type: refText(origin?.type),
+    account: refText(origin?.account), item: refText(origin?.item), action: refText(origin?.action), thread: refText(origin?.thread),
+    context: usableText(origin?.context), links: Array.isArray(origin?.links) ? origin.links.filter(usableLink) : [], handled,
+  };
+}
+
 // Default overview hides disabled sources; they stay findable with their history.
 export function visibleSources(sources, showDisabled = false) {
   return (Array.isArray(sources) ? sources : []).filter(source => source && typeof source === 'object'
@@ -346,6 +363,49 @@ if (typeof document !== 'undefined') {
     }
     return box;
   }
+  // A verified origin links to the exact item; otherwise "Add source" opens the source section.
+  function originSummary(record) {
+    const view = originView(record);
+    const box = el('div', undefined, 'task-origin');
+    if (view.verified) {
+      box.append(el('span', t('taskSource') + ': ', 'origin-label'));
+      const link = view.url ? safeLink({ label: view.name || t('originOpen'), url: view.url }) : null;
+      if (link) link.classList.add('origin-link');
+      box.append(link || el('span', view.name || t('missing'), 'origin-name'));
+      return box;
+    }
+    const add = el('a', t('originMissing'), 'origin-missing');
+    add.href = directRecordUrl(record.id);
+    add.addEventListener('click', event => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault(); openRecord(record.id, add, false, 'origin');
+    });
+    box.append(add);
+    return box;
+  }
+  function originSection(record) {
+    const view = originView(record);
+    const box = el('section', undefined, 'record-origin'); box.id = 'record-origin'; box.tabIndex = -1;
+    const heading = el('h3', t('originHeading')); heading.id = 'record-origin-heading';
+    box.setAttribute('aria-labelledby', heading.id); box.append(heading);
+    if (!view.verified) box.append(el('p', t('originUnresolvedHelp'), 'origin-hint'));
+    const list = el('dl', undefined, 'origin-details');
+    const item = (label, ...values) => { const row = el('div'), value = el('dd'); value.append(...values); row.append(el('dt', label), value); list.append(row); };
+    item(t('taskSource'), view.name ? [view.name, view.type].filter(Boolean).join(' · ') : el('span', t('originMissing'), 'badge origin-missing-badge'));
+    if (view.verified) item(t('originItem'), view.url ? safeLink({ label: t('originOpen'), url: view.url }) : el('span', t('missing'), 'missing'));
+    const reference = [view.account, view.item, view.action].filter(Boolean).join(' / ');
+    if (reference) item(t('originReference'), el('code', reference));
+    if (view.thread) item(t('originThread'), el('code', view.thread));
+    box.append(list);
+    if (view.context) box.append(el('h4', t('originContext')), el('p', view.context, 'origin-context'));
+    if (view.links.length) { box.append(el('h4', t('originLinks'))); linkList(box, view.links); }
+    if (view.handled.length) {
+      const handled = el('ul', undefined, 'origin-handled');
+      view.handled.forEach(ref => handled.append(el('li', refLabel(ref))));
+      box.append(el('h4', t('originHandled')), handled);
+    }
+    return box;
+  }
   // The modal is the only detail view; keep its evidence layout in one builder.
   function detailContent(record) {
     const grid = el('div', undefined, 'detail-grid');
@@ -368,6 +428,7 @@ if (typeof document !== 'undefined') {
       const item = el('div'); item.append(el('dt', label), el('dd', value)); metadata.append(item);
     });
     context.append(metadata);
+    grid.append(originSection(record));
     const relationships = el('section', undefined, 'record-relationships');
     relationships.append(el('h3', t('relationships')));
     const edges = Array.isArray(record.relationships) ? record.relationships : [];
@@ -427,7 +488,7 @@ if (typeof document !== 'undefined') {
       attention.title = record.nextAction?.label || record.waitingOn;
       tags.prepend(attention);
     }
-    name.append(title, tags);
+    name.append(title, tags, originSummary(record));
     const dueDate = parseDueDate(record.dueDate);
     if (dueDate) {
       const due = el('div', undefined, 'due-date');
@@ -546,12 +607,16 @@ if (typeof document !== 'undefined') {
     });
     return group;
   }
-  function openRecord(id, trigger, push = false) {
+  function openRecord(id, trigger, push = false, focusSection = null) {
     // In-modal navigation keeps the row that opened this dialog as its return target.
     if (!dialog.open) { returnTrigger = trigger; returnRecordId = id; }
     if (data.attachmentsEnabled === true) attachments.open(id);
     selectedRecordId = id;
     syncRecordUrl(push); renderRecordModal();
+    if (focusSection === 'origin') {
+      const section = modalContent.querySelector('#record-origin');
+      if (section instanceof HTMLElement) { section.focus({ preventScroll: true }); section.scrollIntoView({ block: 'start' }); }
+    }
   }
   function closeRecord() {
     attachments.close();
@@ -604,7 +669,8 @@ if (typeof document !== 'undefined') {
     } else { attachments.close(); modalContent.replaceChildren(el('p', t('notFound'), 'record-not-found')); }
     // Preserve reading position on same-task WS updates; start each different task at the top.
     if (focused) {
-      const replacement = focusedHref && [...modalContent.querySelectorAll('a')].find(link => link.getAttribute('href') === focusedHref);
+      const replacement = focusedHref ? [...modalContent.querySelectorAll('a')].find(link => link.getAttribute('href') === focusedHref)
+        : focused.id ? /** @type {HTMLElement | null} */ (modalContent.querySelector('#' + CSS.escape(focused.id))) : null;
       (focused instanceof HTMLElement && focused.isConnected ? focused : replacement || $('record-modal-close')).focus({ preventScroll: true });
     }
     modalContent.scrollTop = scroll;

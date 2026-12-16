@@ -7,6 +7,7 @@ import { displayTimezone } from '@supervisor/core/i18n';
 import { supervisionItem, encodeSupervisionCursor, decodeSupervisionCursor, SUPERVISION_PAGE_DEFAULT, SUPERVISION_SCAN_MAX, type SupervisionItem } from '@supervisor/core/supervision';
 import { schemas, isWrite, StoreError, taskSummary, type Tool, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
 import { SOURCE_ATTEMPTS_SHOWN, sourceCheckProblem, createSourceArguments, updateSourceArguments, deleteSourceArguments, sourceId, type RecordSourceCheck, type SourceAttempt, type SourceView } from '@supervisor/core/sources';
+import { findHandled, handledKeys, lookupProblem, parseOriginPatch, type HandledLookup } from '@supervisor/core/origins';
 
 type Row = { id: string; data: string; rev: number; checkedAt: string | null; updatedAt: string };
 type Audit = { seq: number; at: string; actor: string; clientId: string | null; source: string | null; tool: string; recordId: string; fromRev: number; toRev: number; changedFields: string; note: string | null };
@@ -859,6 +860,12 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       await this.broadcast(result.version, []);
       return result.value;
     }
+    if (tool === 'find_handled_request') {
+      // Read-only: open and completed tasks alike, with no write, audit or version.
+      const query = args as HandledLookup;
+      if (lookupProblem(query)) throw new StoreError('invalid_arguments');
+      return findHandled(sql.exec<Row>('SELECT * FROM records ORDER BY id').toArray().map(decode), query);
+    }
     if (tool === 'get_record') {
       const row = this.row((args as { id: string }).id);
       if (!row) throw new StoreError('record_not_found');
@@ -878,6 +885,10 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       // A task links to the source registry by ID; null clears the link.
       const link = (patch as { sourceId?: unknown }).sourceId;
       if (link !== undefined && link !== null && !sourceId.safeParse(link).success) throw new StoreError('invalid_arguments');
+      // Origin fields are validated here too and stored in their normalized form.
+      const origin = parseOriginPatch(patch as Record<string, unknown>);
+      if (!origin) throw new StoreError('invalid_arguments');
+      Object.assign(patch, origin);
     }
     // Synchronous SQLite transaction: revision test, record and audit commit together.
     const result = this.ctx.storage.transactionSync(() => {
@@ -912,6 +923,14 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
         },
       };
       const merged = { ...data, ...patch };
+      // One verified request belongs to one task: a repeat scan must find the
+      // existing task (open or completed) instead of recording it again.
+      if (tool === 'upsert_record' && (Object.hasOwn(patch, 'origin') || Object.hasOwn(patch, 'handledRequests'))) {
+        const before = handledKeys(data), keys = new Set([...handledKeys(merged)].filter(key => !before.has(key)));
+        if (keys.size) for (const other of sql.exec<Row>('SELECT * FROM records WHERE id <> ?', id)) {
+          for (const key of handledKeys(JSON.parse(other.data))) if (keys.has(key)) throw new StoreError('request_already_handled');
+        }
+      }
       const checkedAt = tool === 'check_record' ? at : old?.checkedAt ?? null;
       const changedFields = Object.keys(patch).filter(key => JSON.stringify(data[key]) !== JSON.stringify(merged[key])).map(key => `data.${key}`).sort();
       if (tool === 'check_record') changedFields.push('checkedAt');

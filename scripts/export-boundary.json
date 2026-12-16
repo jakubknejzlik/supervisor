@@ -602,6 +602,30 @@
       "to": "apps/dashboard/test/e2e/sources.spec.mjs"
     },
     {
+      "from": "packages/core/src/origins.ts",
+      "to": "packages/core/src/origins.ts"
+    },
+    {
+      "from": "packages/core/test/origins.test.mjs",
+      "to": "packages/core/test/origins.test.mjs"
+    },
+    {
+      "from": "apps/worker/test/origins.test.mjs",
+      "to": "apps/worker/test/origins.test.mjs"
+    },
+    {
+      "from": "apps/worker/test/origins-mcp.test.mjs",
+      "to": "apps/worker/test/origins-mcp.test.mjs"
+    },
+    {
+      "from": "apps/worker/test/origin-scenarios.mjs",
+      "to": "apps/worker/test/origin-scenarios.mjs"
+    },
+    {
+      "from": "apps/dashboard/test/e2e/origins.spec.mjs",
+      "to": "apps/dashboard/test/e2e/origins.spec.mjs"
+    },
+    {
       "from": "apps/worker/test/store.test.mjs",
       "to": "apps/worker/test/store.test.mjs"
     },
