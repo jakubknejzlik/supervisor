@@ -850,8 +850,11 @@ changes a task automatically.
 
 The dashboard source detail in Settings shows the number of linked tasks and
 opens the task list filtered to that source (open and completed tasks); a
-disabled source keeps its detail and a deleted source that tasks still link to
-stays listed under deleted sources with the same view. The task list shows the
+disabled source keeps its detail and every deleted source, also one that no task
+links to anymore, stays listed under deleted sources with the same view and its
+count (possibly zero). `/api/data.json` lists deleted sources in
+`deletedSources` as `{id, type, name}` with the last known name only, and omits
+the field while no source was deleted. The task list shows the
 number of tasks without a source link under the current filters and filters to
 them. The selected filter is kept in the `source` URL parameter: the source ID,
 or `none` for tasks without a link.

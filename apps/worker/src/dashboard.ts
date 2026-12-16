@@ -23,11 +23,16 @@ function sourceLinks(snapshot: Snapshot) {
 export function dashboardData(snapshot: Snapshot, viewer?: Identity, locale: Locale = 'en', timezone = 'UTC', attachments = false) {
   const { records, version } = snapshot;
   const links = sourceLinks(snapshot);
+  // Deleted sources by ID, type and last known name only, so Settings keeps
+  // their linked-task count (possibly zero) and filtered task list.
+  const deletedSources = (snapshot.deletedSources ?? []).map(({ id, type, name }) => ({ id, type, name }));
   return {
     schemaVersion: 1, version, build, ...(attachments ? { attachmentsEnabled: true } : {}), title: translate(locale, 'appTitle'), locale, timezone,
     generatedAt: new Date().toISOString(), sourceRevision: `do:${version}`,
     // Every registry row, including disabled ones; the client hides disabled rows by default.
     repository: null, sourceCoverage: snapshot.sources ?? [],
+    // Omitted when no source was deleted so the data keeps its existing shape.
+    ...(deletedSources.length ? { deletedSources } : {}),
     records: records.map(r => {
       // Read-time follow-up interpretation; a stored `followUp` key never reaches the UI.
       const { followUp: _stored, ...data } = r.data;

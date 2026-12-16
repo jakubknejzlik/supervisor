@@ -1280,6 +1280,23 @@ describe('tasks per source', () => {
     expect(listed).toMatchObject({ lastCompleteSuccessAt: minutes(5), checkpoint: 'pins-1', lastAttempt: { at: minutes(65), result: 'incomplete', reason: 'other' } });
   });
 
+  it('records incomplete, never failed, when no pin list can be read, and success for a confirmed empty pin list', async () => {
+    const { add, check, at, call } = setup();
+    const source = await add('slack', 'Example workspace', { hints: 'Inspect every pinned message in #project-updates and #release-notes.' });
+    const listed = async () => (await call('list_sources', { includeNotDue: true })).value.sources[0];
+    at(5);
+    await check(source.id, 'success', { checkpoint: 'pins-1' });
+    at(65);
+    // Neither channel's pin list could be read: incomplete with a safe reason.
+    const blocked = (await check(source.id, 'incomplete', { reason: 'no_access', note: 'Pin list unavailable for 2 channels' })).value;
+    expect(blocked.attempt).toEqual({ at: minutes(65), result: 'incomplete', reason: 'no_access', note: 'Pin list unavailable for 2 channels' });
+    expect(await listed()).toMatchObject({ lastCompleteSuccessAt: minutes(5), checkpoint: 'pins-1', lastAttempt: { result: 'incomplete', reason: 'no_access' } });
+    at(125);
+    // Both complete pin lists were read and are empty: a complete success.
+    expect((await check(source.id, 'success')).value.attempt).toMatchObject({ at: minutes(125), result: 'success', reason: null });
+    expect(await listed()).toMatchObject({ lastCompleteSuccessAt: minutes(125), lastAttempt: { result: 'success' } });
+  });
+
   it('filters the dashboard task list by source link and counts linked and unlinked tasks', async () => {
     const { alpha, beta, manage, snapshot } = await fixture();
     await manage('update', alpha.id, { enabled: false });
@@ -1298,6 +1315,26 @@ describe('tasks per source', () => {
     expect(matchesSourceFilter({}, alpha.id)).toBe(false);
   });
 
+  it('keeps a deleted source with its task view in the dashboard data after its last linked task is unlinked', async () => {
+    const { beta, tasks, manage, call, snapshot } = await fixture();
+    // No source deleted yet: the data keeps its existing shape.
+    expect(Object.hasOwn(await snapshot(), 'deletedSources')).toBe(false);
+    await manage('delete', beta.id, { confirm: true });
+    expect((await snapshot()).deletedSources).toEqual([{ id: beta.id, type: 'email', name: 'Beta inbox' }]);
+    // Unlink both of its tasks explicitly; the tombstone and its view stay.
+    for (const task of [tasks.betaOpen, tasks.betaDone]) expect((await call('upsert_record', { id: task.id, expectedRev: task.rev, patch: { sourceId: null } })).error).toBeUndefined();
+    const data = await snapshot();
+    // ID, type and last known name only: no key, hints, history or check state.
+    expect(data.deletedSources).toEqual([{ id: beta.id, type: 'email', name: 'Beta inbox' }]);
+    expect(data.records.filter(record => record.sourceLink?.state === 'deleted')).toEqual([]);
+    expect(deletedSourceLinks(data.records, data.deletedSources)).toEqual([{ id: beta.id, type: 'email', name: 'Beta inbox', state: 'deleted' }]);
+    expect(sourceTaskCount(data.records, beta.id)).toBe(0);
+    expect(data.records.filter(record => matchesRecordFilters(record, { done: true, source: beta.id }))).toEqual([]);
+    expect((await call('list_records', { sourceId: beta.id })).value).toEqual([]);
+    // Malformed entries are ignored; a link a task still shows is kept.
+    expect(deletedSourceLinks([], [null, { id: beta.id, type: 'email', name: '' }, { id: 7, type: 'email', name: 'x' }])).toEqual([]);
+  });
+
   it('localizes the source task count and filter in English and Czech', () => {
     for (const key of ['sourceLinkedTasks', 'showSourceTasks', 'showSourceTasksFor', 'deletedSourcesHeading', 'sourceDeletedBadge', 'sourceFilter', 'withoutSourceLink', 'sourceFilterActive', 'clearSourceFilter']) {
       expect(dictionaries.en[key], key).toBeTruthy();
@@ -1312,7 +1349,13 @@ describe('tasks per source', () => {
     const contract = flatText(readFileSync('docs/mcp-contract.md', 'utf8')), workflow = flatText(readFileSync('skills/supervisor/sources.md', 'utf8'));
     const skill = flatText(readFileSync('skills/supervisor/SKILL.md', 'utf8'));
     for (const text of ['`withoutSource: true`', 'never rewrites, clears or reassigns', 'does not complete, close or change the state of its task', 'Tasks created before the registry have no `sourceId`']) expect(contract).toContain(text);
-    for (const text of ['## List pinned items completely', 'complete, read-only listing of the current pins', 'Search results are not a valid listing', 'the attempt is `incomplete`', 'The last complete success and the checkpoint then stay where they were', 'does not complete, close or change the state of its task', '`withoutSource: true`']) expect(workflow).toContain(text);
+    for (const text of ['## List pinned items completely', 'complete, read-only listing of the current pins', 'Search results are not a valid listing', 'the attempt is `incomplete`', 'The last complete success and the checkpoint then stay where they were', 'does not complete, close or change the state of its task', '`withoutSource: true`',
+      'These rules override the usual checkpoint and access rules for pinned items', 'The checkpoint never narrows the listing', 'also old pinned roots from before the checkpoint',
+      'never `success`, and never `failed` either: this holds even when no channel at all can be listed', 'A confirmed empty list is a success',
+      'except for pinned items, which [List pinned items completely](sources.md#list-pinned-items-completely) always lists in full',
+      'For pinned items the pin listing rules below apply instead', 'For pinned items, a pin list that cannot be read is `incomplete` instead']) expect(workflow).toContain(text);
+    expect(contract).not.toContain('a deleted source that tasks still link to');
+    expect(contract).toContain('also one that no task links to anymore');
     expect(skill).toContain('`withoutSource: true`');
   });
 });

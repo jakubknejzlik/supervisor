@@ -233,7 +233,7 @@ const en = {
   "sourceLinkedTasks": "Linked tasks",
   "showSourceTasks": "Show tasks",
   "showSourceTasksFor": "Show tasks: {name}",
-  "deletedSourcesHeading": "Deleted sources with linked tasks",
+  "deletedSourcesHeading": "Deleted sources",
   "sourceDeletedBadge": "Deleted",
   "sourceFilter": "Filter by source",
   "withoutSourceLink": "Without source link",

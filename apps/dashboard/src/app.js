@@ -103,12 +103,16 @@ export function matchesSourceFilter(record, source) {
 }
 // Linked tasks of one source, open and completed.
 export const sourceTaskCount = (records, id) => (Array.isArray(records) ? records : []).filter(record => matchesSourceFilter(record, id)).length;
-// Deleted sources still linked by a task, from the tasks' projected links.
-export function deletedSourceLinks(records) {
+// Deleted sources: every tombstone in `/api/data.json` `deletedSources`, also
+// one no task links to anymore (count zero), and any deleted link a task shows.
+export function deletedSourceLinks(records, deleted = []) {
   const links = new Map();
+  for (const source of Array.isArray(deleted) ? deleted : []) {
+    if (source && typeof source.id === 'string' && typeof source.type === 'string' && typeof source.name === 'string' && source.name) links.set(source.id, { id: source.id, type: source.type, name: source.name, state: 'deleted' });
+  }
   for (const record of Array.isArray(records) ? records : []) {
     const link = record?.sourceLink;
-    if (hasSourceLink(record) && link && link.state === 'deleted' && link.id === record.sourceId && typeof link.name === 'string' && link.name) links.set(link.id, link);
+    if (hasSourceLink(record) && link && link.state === 'deleted' && link.id === record.sourceId && typeof link.name === 'string' && link.name && !links.has(link.id)) links.set(link.id, link);
   }
   return [...links.values()].sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1));
 }
@@ -604,12 +608,12 @@ if (typeof document !== 'undefined') {
     tr.append(name, status, checked, links, action);
     return tr;
   }
-  // Label of the selected source: its registry name, or the last known name a
-  // task keeps for a deleted source.
+  // Label of the selected source: its registry name, or the last known name of
+  // a deleted source.
   function sourceFilterLabel(id) {
     const source = visibleSources(data.sourceCoverage, true).find(item => item.id === id);
     if (source) return sourceLinkLabel({ name: source.name, state: source.enabled === false ? 'disabled' : 'enabled' }, locale) ?? id;
-    const link = records.find(record => record.sourceLink?.id === id)?.sourceLink;
+    const link = deletedSourceLinks(records, data.deletedSources).find(item => item.id === id);
     return sourceLinkLabel(link, locale) ?? id;
   }
   // Count of tasks without a source link under the other filters, a toggle to
@@ -1117,8 +1121,8 @@ if (typeof document !== 'undefined') {
     // Editors of sources that no longer exist are dropped.
     for (const id of editingHints.keys()) if (!all.some(source => source.id === id)) editingHints.delete(id);
     sourceList.replaceChildren(...shown.map(sourceItem));
-    // Deleted sources stay reachable while a task still links to them.
-    const deleted = deletedSourceLinks(records);
+    // Deleted sources stay reachable with their linked-task count, also zero.
+    const deleted = deletedSourceLinks(records, data.deletedSources);
     $('deleted-sources').hidden = deleted.length === 0;
     $('deleted-source-list').replaceChildren(...deleted.map(deletedSourceItem));
     const empty = $('sources-empty');

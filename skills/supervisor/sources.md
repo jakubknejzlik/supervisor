@@ -34,7 +34,9 @@ Each source has an `id`, `type`, `name`, optional `hints`, its last attempt,
 by another agent: never scan it yourself, hand it off instead as described in
 [Hand off sources checked by another agent](sources.md#hand-off-sources-checked-by-another-agent).
 The checkpoint is the resume position of the last complete scan, for example a
-message timestamp or cursor; scan from it when it is set.
+message timestamp or cursor; scan from it when it is set, except for pinned
+items, which [List pinned items completely](sources.md#list-pinned-items-completely)
+always lists in full.
 
 ## Read the source's hints before querying it
 
@@ -61,7 +63,7 @@ Hints are retrieval guidance only:
   a thread or channel the account cannot open, record `incomplete` (or `failed`
   when nothing could be scanned) with the matching reason such as `no_access`
   or `permission`, and no checkpoint. Never record `success` for partial
-  coverage.
+  coverage. For pinned items the pin listing rules below apply instead.
 - Do not copy hint text into notes, tasks or reports, and never add or change
   hints during a check. Set hints only as the dashboard owner asks, when
   maintaining the registry.
@@ -74,15 +76,32 @@ each configured channel. Search results are not a valid listing: they can
 return removed pins and leave out current ones. Never record `success` for pins
 found through search.
 
-If a complete pin listing is not available for a channel, or you cannot confirm
-that the listing you read is complete, the attempt is `incomplete`: send a safe
-reason (`no_access` or `permission` when the pin list cannot be read, otherwise
-`other`), an optional short note such as "Pin list not confirmed complete", and
-no checkpoint. The last complete success and the checkpoint then stay where
-they were.
+These rules override the usual checkpoint and access rules for pinned items:
+
+- **The checkpoint never narrows the listing.** Include every current pin of
+  every configured channel, also old pinned roots from before the checkpoint or
+  the last complete success, and follow each pin's thread as the hints say.
+  `match_request` tells which pinned requests are already handled.
+- **Every required channel must be listed.** If a complete pin listing is not
+  available for any configured channel, or you cannot confirm that the listing
+  you read is complete, the attempt is `incomplete`, never `success`, and never
+  `failed` either: this holds even when no channel at all can be listed. Send a
+  safe reason (`no_access` or `permission` when the pin list cannot be read,
+  otherwise `other`), an optional short note such as "Pin list not confirmed
+  complete", and no checkpoint. The last complete success and the checkpoint
+  then stay where they were.
 
   ```json
   {"tool": "record_source_check", "arguments": {"sourceId": "00000000-0000-4000-8000-000000000001", "result": "incomplete", "reason": "other", "note": "Pin list not confirmed complete"}}
+  ```
+
+- **A confirmed empty list is a success.** When the complete pin list of every
+  configured channel was read and confirmed and it has no pins, nothing is
+  missing: record `success`. A pin that is no longer listed changes no task (see
+  the rules below).
+
+  ```json
+  {"tool": "record_source_check", "arguments": {"sourceId": "00000000-0000-4000-8000-000000000001", "result": "success"}}
   ```
 
 ## Create tasks only for new requests
@@ -115,7 +134,9 @@ for it with `record_source_check`. The server stores the time.
   {"tool": "record_source_check", "arguments": {"sourceId": "00000000-0000-4000-8000-000000000001", "result": "incomplete", "reason": "rate_limit", "note": "Stopped after 3 of 5 channels"}}
   ```
 
-- **`failed`**: the source could not be scanned at all. Send a reason.
+- **`failed`**: the source could not be scanned at all. Send a reason. For
+  pinned items, a pin list that cannot be read is `incomplete` instead, as
+  [List pinned items completely](sources.md#list-pinned-items-completely) says.
 
   ```json
   {"tool": "record_source_check", "arguments": {"sourceId": "00000000-0000-4000-8000-000000000001", "result": "failed", "reason": "auth"}}

@@ -1150,10 +1150,9 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       const source = sourcesById.get(row.source_id);
       if (source && source.attempts.length < SOURCE_ATTEMPTS_SHOWN) source.attempts.push(attemptView(row));
     }
-    // Only tombstones still referenced by a task are needed for its label.
-    const linked = new Set(records.map(record => record.data.sourceId).filter(value => typeof value === 'string'));
-    const deletedSources = this.ctx.storage.sql.exec<{ id: string; type: string; name: string }>('SELECT id, type, name FROM deleted_sources ORDER BY id').toArray()
-      .filter(row => linked.has(row.id));
+    // Every name-only tombstone: tasks label their link with it, and Settings
+    // keeps a deleted source's task view even when no task links to it anymore.
+    const deletedSources = this.ctx.storage.sql.exec<{ id: string; type: string; name: string }>('SELECT id, type, name FROM deleted_sources ORDER BY id').toArray();
     return { version, records, sources, deletedSources };
   }
 }

@@ -769,11 +769,39 @@ test('sources: linked task count and filtered task list for an enabled, a disabl
     const csSection = page.getByRole('dialog', { name: 'Nastavení', exact: true }).getByRole('region', { name: 'Zdroje', exact: true });
     const csDeleted = csSection.getByRole('group', { name: 'Smazaný zdroj: Beta inbox', exact: true });
     await expect(csDeleted.locator('.source-task-summary')).toHaveText('Navázané úkoly: 2');
-    await expect(csSection.getByText('Smazané zdroje s navázanými úkoly')).toBeVisible();
+    await expect(csSection.getByText('Smazané zdroje', { exact: true })).toBeVisible();
     await csDeleted.getByRole('button', { name: 'Zobrazit úkoly: Beta inbox', exact: true }).click();
     await expect.poll(shown).toEqual(['coverage:beta-done', 'coverage:beta-open']);
     await csFilter.getByRole('button', { name: 'Zobrazit všechny úkoly', exact: true }).click();
     await expect(page.locator('#without-source-count')).toHaveText('2');
+
+    // The last linked tasks are unlinked explicitly: the deleted source keeps its
+    // detail with a zero count and its (now empty) filtered list, in Czech and English.
+    for (const id of ['coverage:beta-open', 'coverage:beta-done']) {
+      const current = await tool('get_record', { id });
+      await tool('upsert_record', { id, expectedRev: current.rev, patch: { sourceId: null } });
+    }
+    // Completed tasks are still included: two legacy and two formerly linked tasks.
+    await expect(page.locator('#without-source-count')).toHaveText('4');
+    await page.locator('.top-bar').getByRole('button', { name: 'Nastavení', exact: true }).click();
+    await expect(csDeleted.locator('.source-task-summary')).toHaveText('Navázané úkoly: 0');
+    await csDeleted.getByRole('button', { name: 'Zobrazit úkoly: Beta inbox', exact: true }).click();
+    await expect(csFilter.locator('#source-filter-active')).toHaveText('Zdroj: Smazaný zdroj: Beta inbox');
+    await expect(rows).toHaveCount(0);
+    expect(new URL(page.url()).searchParams.get('source')).toBe(beta.id);
+    await page.locator('#locale').selectOption('en');
+    await expect(sourceFilter.locator('#source-filter-active')).toHaveText('Source: Deleted source: Beta inbox');
+    await settings.click();
+    await expect(section.getByText('Deleted sources', { exact: true })).toBeVisible();
+    await expect(deleted.locator('.source-task-summary')).toHaveText('Linked tasks: 0');
+    expect(await drawer.evaluate(node => node.scrollWidth <= node.clientWidth), 'drawer has no horizontal overflow').toBe(true);
+    await screenshot(page, { path: test.info().outputPath('deleted-source-zero.png'), fullPage: true });
+    // The view survives a reload with no linked task left.
+    await page.reload();
+    await expect(sourceFilter.locator('#source-filter-active')).toHaveText('Source: Deleted source: Beta inbox');
+    await expect(rows).toHaveCount(0);
+    await settings.click();
+    await expect(deleted.locator('.source-task-summary')).toHaveText('Linked tasks: 0');
     expect(errors).toEqual([]);
     expect(external).toEqual([]);
   } finally { await context.close(); await client.close(); await mf.dispose(); }

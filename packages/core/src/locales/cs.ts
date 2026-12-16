@@ -234,7 +234,7 @@ const cs = {
   "sourceLinkedTasks": "Navázané úkoly",
   "showSourceTasks": "Zobrazit úkoly",
   "showSourceTasksFor": "Zobrazit úkoly: {name}",
-  "deletedSourcesHeading": "Smazané zdroje s navázanými úkoly",
+  "deletedSourcesHeading": "Smazané zdroje",
   "sourceDeletedBadge": "Smazaný",
   "sourceFilter": "Filtr podle zdroje",
   "withoutSourceLink": "Bez vazby na zdroj",
