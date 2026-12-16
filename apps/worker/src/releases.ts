@@ -1,8 +1,12 @@
 import { validReleaseRepository, latestSchema, parseStable, updateNotice, validUpdateUrl, type UpdateNotice } from '@supervisor/core/release';
 export type UpdateEnv = { UPDATE_CHECK_ENABLED?: string; UPDATE_CHECK_URL?: string; UPDATE_CHECK_REPOSITORY?: string };
-const SUCCESS_TTL = 12 * 60 * 60 * 1000;
+// Valid metadata only says which release was latest when it was read; a newer release can be
+// published at any time, so it must not hide that release for long (releases can be hours apart).
+const SUCCESS_TTL = 15 * 60 * 1000;
 const UNAVAILABLE_TTL = 15 * 60 * 1000;
 const FAILURE_TTL = 5 * 60 * 1000;
+// Cache API entries outlive deployments; never trust one for longer than the current policy allows.
+const MAX_TTL = Math.max(SUCCESS_TTL, UNAVAILABLE_TTL, FAILURE_TTL);
 type Entry = { expires: number; value: unknown };
 type Context = Pick<ExecutionContext, 'waitUntil'>;
 // A separate authenticated endpoint keeps all network and cache work off the data path.
@@ -51,7 +55,7 @@ export function createReleaseCheck(fetcher: typeof fetch = fetch, cache?: Cache)
         if (cached) {
           const entry = await cached.json() as Entry;
           if (controller.signal.aborted) return { available: false };
-          if (entry && Number.isFinite(entry.expires) && entry.expires > Date.now() &&
+          if (entry && Number.isFinite(entry.expires) && entry.expires > Date.now() && entry.expires - Date.now() <= MAX_TTL &&
               (entry.value === null || latestSchema.safeParse(entry.value).success)) {
             memory.set(key, entry);
             return notice(entry.value);

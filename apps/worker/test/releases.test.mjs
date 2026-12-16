@@ -59,11 +59,38 @@ it('request contains only the public URL and version UA with no identity, hostna
   expect(request.credentials).toBe('omit'); expect(request.body).toBeNull(); expect(request.method).toBe('GET'); expect(request.redirect).toBe('follow');
   expect(JSON.stringify({ url: request.url, headers: [...request.headers] })).not.toContain('supervisor.example.invalid');
 });
-it('successful memory cache and simultaneous checks avoid a second fetch, then expire after twelve hours', async () => {
+it('successful memory cache and simultaneous checks avoid a second fetch, then expire after fifteen minutes', async () => {
   vi.useFakeTimers();
   const fetcher = vi.fn(async () => Response.json(latest())); const check = createReleaseCheck(fetcher);
   await Promise.all([check('0.1.0', configured), check('0.1.0', configured)]); await check('0.1.0', configured); expect(fetcher).toHaveBeenCalledTimes(1);
-  await vi.advanceTimersByTimeAsync(12 * 60 * 60 * 1000); await check('0.1.0', configured); expect(fetcher).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(15 * 60 * 1000 - 1); await check('0.1.0', configured); expect(fetcher).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1); await check('0.1.0', configured); expect(fetcher).toHaveBeenCalledTimes(2);
+});
+// Reported path (#144): each release was published within hours of the previous one, while a
+// successful check that saw the installed version as latest was trusted for twelve hours.
+it.each([['0.3.0', '0.4.0'], ['0.4.0', '0.5.0']])('installed v%s shows v%s within fifteen minutes of its publication, in this and a fresh isolate', async (installedVersion, published) => {
+  vi.useFakeTimers(); let saved; let feed = installedVersion;
+  const cache = { match: vi.fn(async () => saved?.clone()), put: vi.fn(async (_request, value) => { saved = value; }) };
+  const fetcher = vi.fn(async () => Response.json(latest(feed))); const ctx = context();
+  const check = createReleaseCheck(fetcher, cache);
+  // Already on the latest stable release: no notice.
+  expect(await check(installedVersion, configured, ctx)).toEqual({ available: false }); await ctx.drain();
+  feed = published;
+  await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
+  const expected = { available: true, installed: installedVersion, latest: published, notesUrl: `https://github.com/example-owner/supervisor/releases/tag/v${published}` };
+  expect(await createReleaseCheck(fetcher, cache)(installedVersion, configured, ctx)).toMatchObject(expected); await ctx.drain();
+  // The first isolate's expired memory entry falls through to the refreshed Cache API entry.
+  expect(await check(installedVersion, configured, ctx)).toMatchObject(expected);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+it('a Cache API entry kept by a previous deployment under a longer TTL cannot hide the next release', async () => {
+  // The previous deployment (v0.4.0, twelve-hour policy) cached v0.4.0 as latest just before v0.5.0 was published.
+  const previous = Response.json({ expires: Date.now() + 12 * 60 * 60 * 1000, value: latest('0.4.0') });
+  const cache = { match: vi.fn(async () => previous.clone()), put: vi.fn(async () => {}) };
+  const fetcher = vi.fn(async () => Response.json(latest('0.5.0'))); const ctx = context();
+  expect(await createReleaseCheck(fetcher, cache)('0.4.0', configured, ctx)).toMatchObject({ available: true, installed: '0.4.0', latest: '0.5.0' });
+  expect(fetcher).toHaveBeenCalledTimes(1); await ctx.drain();
+  expect(await createReleaseCheck(vi.fn(async () => Response.json(latest('0.5.0'))), cache)('0.5.0', configured, ctx)).toEqual({ available: false });
 });
 it('Cache API hit avoids fetch in a fresh isolate and stores only validated metadata', async () => {
   const fetcher = vi.fn(async () => Response.json(latest())); let saved;
@@ -71,7 +98,7 @@ it('Cache API hit avoids fetch in a fresh isolate and stores only validated meta
   const ctx = context();
   expect((await createReleaseCheck(fetcher, cache)('0.1.0', configured, ctx)).available).toBe(true);
   await ctx.drain();
-  expect(saved.headers.get('Cache-Control')).toBe('public, max-age=43200');
+  expect(saved.headers.get('Cache-Control')).toBe('public, max-age=900');
   expect((await createReleaseCheck(fetcher, cache)('0.1.0', configured, ctx)).available).toBe(true); expect(fetcher).toHaveBeenCalledTimes(1);
 });
 it('invalid custom URL causes no fetch', async () => {

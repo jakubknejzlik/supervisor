@@ -89,6 +89,34 @@ for (const [version, available] of [[newer, /^\d+\.\d+\.\d+$/.test(installed)], 
   });
 }
 
+// Reported path (#144): installed N and the next stable minor release N+1 (as in v0.4.0 → v0.5.0).
+test('next minor release: toast, then header indicator with the available version after dismissal', async ({ browser }) => {
+  test.skip(!/^\d+\.\d+\.\d+$/.test(installed), 'Release checks require a stable installed version');
+  const [major, minor] = installed.split('.');
+  const nextMinor = `${major}.${BigInt(minor) + 1n}.0`;
+  const message = `Supervisor v${nextMinor} is available (installed v${installed})`;
+  const mf = await releaseRuntime(nextMinor);
+  const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion } });
+  try {
+    const page = await context.newPage();
+    const completed = page.waitForResponse(releaseResponse);
+    await page.goto(String(await mf.ready));
+    expect(await (await completed).json()).toMatchObject({ available: true, installed, latest: nextMinor });
+    await page.locator('#locale').selectOption('en');
+    const toast = page.locator('#release-toast');
+    await expect(toast).toBeInViewport();
+    await expect(toast).toContainText(message);
+    await toast.getByRole('button', { name: 'Dismiss update notice' }).click();
+    await expect(toast).toBeHidden();
+    const indicator = page.locator('.preferences').getByRole('button', { name: `Update v${nextMinor}`, exact: true });
+    await expect(indicator).toBeInViewport();
+    await indicator.click();
+    await expect(page.locator('#release-panel')).toBeVisible();
+    await expect(page.locator('#release-panel')).toContainText(message);
+    await expect(page.locator('footer #release-notice')).toContainText(message);
+  } finally { await context.close(); await mf.dispose(); }
+});
+
 test('endpoint failure leaves both release notices hidden', async ({ browser }) => {
   const mf = await releaseRuntime(newer);
   const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion } });

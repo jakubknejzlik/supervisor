@@ -132,11 +132,14 @@ derived from `updateCheck.repository`.
 Release metadata failures cannot block the shell, snapshot or live data refresh.
 A two-second abort and independent deadline cover cache reads, fetch and JSON parsing;
 errors, timeout, invalid metadata and unavailable releases return no notice.
-Successful metadata is cached for 12 hours. A missing release (404), invalid JSON,
+Successful metadata is cached for 15 minutes, so a newly published stable release
+appears within 15 minutes on the next page load. A missing release (404), invalid JSON,
 invalid schema or prerelease metadata is negative-cached for 15 minutes; other
 HTTP failures, network errors and timeouts are negative-cached for 5 minutes.
 Negative entries return no notice. Entries carry an absolute expiry so reading
-from Cache API in a new isolate cannot extend their TTL. An in-isolate cache and
+from Cache API in a new isolate cannot extend their TTL. Cache API entries survive
+deployments; an entry whose remaining lifetime exceeds the current 15-minute
+maximum (for example one written by an earlier version with a longer TTL) is ignored. An in-isolate cache and
 request coalescing avoid repeat fetches within that isolate. The Cache API is
 **per data center (colo)**, not global: each colo fetches on its own, at most once
 per TTL while its cache entry is retained. Eviction, cache failures or concurrent
