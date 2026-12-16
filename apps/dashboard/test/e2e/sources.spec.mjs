@@ -212,7 +212,8 @@ test('sources: retrieval hints are created, edited, protected from stale edits, 
     await editor.fill(HTML_LIKE);
     await detail.getByRole('button', { name: 'Save hints' }).click();
     await expect(section.getByRole('status')).toHaveText('Hints saved');
-    expect(await shown.evaluate(node => node.textContent)).toBe(HTML_LIKE);
+    // 'Hints saved' may still show from the previous save: wait for the new text.
+    await expect.poll(() => shown.evaluate(node => node.textContent)).toBe(HTML_LIKE);
     await expect(detail.locator('.source-hints img, .source-hints b, .source-hints script')).toHaveCount(0);
     expect(await page.evaluate(() => window.__hinted)).toBeUndefined();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal overflow').toBe(true);
@@ -295,7 +296,8 @@ test('sources: a delayed hints save keeps text typed meanwhile and never closes 
     // Release the held save and let the dashboard finish handling its response, so
     // an editor that is still open afterwards was not merely not closed yet.
     const settle = async () => {
-      await status.evaluate(node => { node.textContent = ''; });
+      // The emptied status is hidden and has no role, so clear it by its id.
+      await page.locator('#source-status').evaluate(node => { node.textContent = ''; });
       release();
       await expect(status).toHaveText('Hints saved');
       await page.waitForTimeout(750);
@@ -362,7 +364,8 @@ test('sources: a delayed hints save keeps text typed meanwhile and never closes 
     // A failed step must not leave a save held: the context close would then wait
     // for it until the test timeout and hide the failing assertion.
     release();
-    await page?.unrouteAll({ behavior: 'ignoreErrors' });
-    await context.close(); await mf.dispose();
+    // Cleanup never throws over the error of the failing step.
+    await page?.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
+    await context.close().catch(() => {}); await mf.dispose();
   }
 });
