@@ -69,7 +69,8 @@ expired plans with evidence and raising one escalation to the configured owner.
 When a check scans inboxes such as Slack workspaces, email accounts or Jira
 instances for tasks, read and follow the [source coverage workflow](sources.md).
 It covers reading the central source list with `list_sources`, skipping
-disabled sources, and recording one `record_source_check` result per source:
+disabled sources, reading each source's retrieval `hints` before querying it
+(guidance only), and recording one `record_source_check` result per source:
 `success`, or `incomplete`/`failed` with a safe reason category, without
 moving the last complete success or checkpoint on a partial scan.
 

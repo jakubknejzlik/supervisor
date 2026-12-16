@@ -102,3 +102,46 @@ it('rejects reader writes, cross-site requests, non-JSON bodies, malformed IDs a
   expect((await api('PUT', '/api/sources/00000000-0000-4000-8000-000000000001', { enabled: true })).status).toBe(405);
   expect((await data()).sourceCoverage).toEqual(before);
 });
+
+it('creates, edits, clears and reads back per-source retrieval hints through the dashboard API and MCP', async () => {
+  await at(40);
+  const hints = 'Inspect every pinned message in #sample-updates and follow its thread,\nincluding replies to older roots. Žluťoučký ✅';
+  const html = '<b>bold</b> <script>alert(1)</script> &amp;';
+  const create = await api('POST', '/api/sources', { type: 'slack', name: 'Hinted workspace', hints });
+  expect(create.status).toBe(201);
+  const hinted = (await create.json()).source;
+  expect(hinted.hints).toBe(hints);
+  const other = (await (await api('POST', '/api/sources', { type: 'slack', name: 'Other hinted workspace' })).json()).source;
+  expect(other.hints).toBe(null);
+  const { tools } = await client.listTools();
+  expect(tools.find(t => t.name === 'list_sources').description).toContain('hints');
+  const listed = async id => (await tool('list_sources', { includeDisabled: true })).value.sources.find(source => source.id === id);
+  expect((await listed(hinted.id)).hints).toBe(hints);
+  expect((await listed(other.id)).hints).toBe(null);
+
+  await tool('record_source_check', { sourceId: hinted.id, result: 'success', checkpoint: 'ts-40' });
+  await at(41);
+  // A stale edit is rejected without a write; the current base succeeds.
+  expect((await api('PATCH', `/api/sources/${hinted.id}`, { hints: html, expectedHints: null })).status).toBe(409);
+  expect(await (await api('PATCH', `/api/sources/${hinted.id}`, { hints: html, expectedHints: 'stale' })).json()).toEqual({ error: 'source_conflict' });
+  expect((await api('PATCH', `/api/sources/${hinted.id}`, { hints: html })).status).toBe(400);
+  const edited = await api('PATCH', `/api/sources/${hinted.id}`, { hints: html, expectedHints: hints });
+  expect(edited.status).toBe(200);
+  expect((await edited.json()).source).toMatchObject({ hints: html, checkpoint: 'ts-40', lastCompleteSuccessAt: minutes(40), updatedAt: minutes(41) });
+  // Toggling enabled with hints omitted keeps them; the disabled source leaves the default list.
+  expect((await (await api('PATCH', `/api/sources/${hinted.id}`, { enabled: false })).json()).source.hints).toBe(html);
+  expect((await tool('list_sources', {})).value.sources.map(source => source.id)).not.toContain(hinted.id);
+  expect((await (await api('PATCH', `/api/sources/${hinted.id}`, { enabled: true })).json()).source.hints).toBe(html);
+  expect((await listed(hinted.id)).hints).toBe(html);
+  expect((await listed(other.id)).hints).toBe(null);
+  const coverage = (await data()).sourceCoverage.find(source => source.id === hinted.id);
+  expect(coverage).toMatchObject({ hints: html, checkpoint: 'ts-40', attempts: [{ result: 'success' }] });
+
+  const cleared = await api('PATCH', `/api/sources/${hinted.id}`, { hints: null, expectedHints: html });
+  expect((await cleared.json()).source.hints).toBe(null);
+  expect((await listed(hinted.id)).hints).toBe(null);
+  expect((await data()).sourceCoverage.find(source => source.id === hinted.id).hints).toBe(null);
+  const audit = (await tool('get_audit', { recordId: `source:${hinted.id}` })).value;
+  expect(audit.filter(row => row.tool === 'update_source_hints')).toHaveLength(2);
+  expect(JSON.stringify(audit)).not.toContain('sample-updates');
+});

@@ -733,6 +733,10 @@ if (typeof document !== 'undefined') {
   const sourceWrites = Boolean(configuredDataUrl) && location.protocol !== 'file:';
   sourceForm.hidden = !sourceWrites;
   const expandedSources = new Set();
+  // Open hint editors by source ID. The draft survives live re-renders; `base` is
+  // the stored value the edit started from, so the server rejects a stale save.
+  const hintEdits = new Map();
+  let pendingSourceFocus = null;
   const resultLabels = { success: 'sourceResult_success', incomplete: 'sourceResult_incomplete', failed: 'sourceResult_failed' };
   const reasonLabels = { auth: 'sourceReason_auth', permission: 'sourceReason_permission', rate_limit: 'sourceReason_rate_limit', network: 'sourceReason_network', no_access: 'sourceReason_no_access', timeout: 'sourceReason_timeout', other: 'sourceReason_other' };
   const SOURCE_ATTEMPTS_SHOWN = 15;
@@ -742,11 +746,13 @@ if (typeof document !== 'undefined') {
         method, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
+      // A stale hints edit: nothing was written; load the saved version.
+      if (response.status === 409) { setStatus(sourceStatus, 'sourceHintsConflict'); await checkForUpdate(); return 'conflict'; }
       if (!response.ok) throw new Error('Source write failed');
       setStatus(sourceStatus, done);
       await checkForUpdate();
-      return true;
-    } catch { setStatus(sourceStatus, 'sourceError'); return false; }
+      return 'ok';
+    } catch { setStatus(sourceStatus, 'sourceError'); return 'error'; }
   }
   function attemptNodes(attempt) {
     if (!attempt || typeof attempt !== 'object') return [el('span', t('sourceNever'), 'missing')];
@@ -769,6 +775,56 @@ if (typeof document !== 'undefined') {
     const last = el('p', t('sourceLastSuccess') + ': ', 'source-last-success');
     last.append(source.lastCompleteSuccessAt ? timeNode(source.lastCompleteSuccessAt) : el('span', t('sourceNever'), 'missing'));
     box.append(last);
+    return box;
+  }
+  function sourceHintsBlock(source) {
+    const box = el('div', undefined, 'source-hints');
+    box.setAttribute('role', 'region'); box.setAttribute('aria-label', t('sourceHintsFor', { name: source.name }));
+    box.append(el('h3', t('sourceHints')));
+    const stored = typeof source.hints === 'string' && source.hints ? source.hints : null;
+    // Plain text: textContent keeps HTML-like input literal; CSS keeps line breaks.
+    box.append(stored ? el('p', stored, 'source-hints-text') : el('p', t('sourceHintsNone'), 'source-hint source-hints-none'));
+    if (!sourceWrites) return box;
+    const edit = hintEdits.get(source.id);
+    if (!edit) {
+      const open = /** @type {HTMLButtonElement} */ (el('button', t('editSourceHints'), 'source-button')); open.type = 'button';
+      open.setAttribute('aria-label', t('editSourceHints') + ': ' + source.name); open.dataset.sourceFocus = source.id + ':hints-edit';
+      open.addEventListener('click', () => {
+        hintEdits.set(source.id, { base: stored, draft: stored ?? '', conflict: false });
+        pendingSourceFocus = source.id + ':hints'; renderSources();
+      });
+      box.append(open);
+      return box;
+    }
+    const form = el('form', undefined, 'source-hints-form');
+    const label = el('label'), field = /** @type {HTMLTextAreaElement} */ (el('textarea'));
+    const helpId = 'source-hints-help-' + source.id, help = el('p', t('sourceHintsHelp'), 'source-hint'); help.id = helpId;
+    field.rows = 5; field.maxLength = 2000; field.spellcheck = true; field.value = edit.draft;
+    field.dataset.sourceFocus = source.id + ':hints'; field.setAttribute('aria-describedby', helpId);
+    field.addEventListener('input', () => { edit.draft = field.value; });
+    label.append(el('span', t('sourceHintsFor', { name: source.name })), field);
+    const save = /** @type {HTMLButtonElement} */ (el('button', t('saveSourceHints'), 'source-button')); save.type = 'submit';
+    save.dataset.sourceFocus = source.id + ':hints-save';
+    const cancel = /** @type {HTMLButtonElement} */ (el('button', t('cancel'), 'source-button')); cancel.type = 'button';
+    cancel.dataset.sourceFocus = source.id + ':hints-cancel';
+    cancel.addEventListener('click', () => { hintEdits.delete(source.id); pendingSourceFocus = source.id + ':hints-edit'; renderSources(); });
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      // After a conflict the saved version is shown; saving again replaces it deliberately.
+      const latest = visibleSources(data.sourceCoverage, true).find(item => item.id === source.id);
+      const base = edit.conflict ? (typeof latest?.hints === 'string' ? latest.hints : null) : edit.base;
+      const hints = edit.draft.trim() || null;
+      save.disabled = true;
+      const result = await sourceRequest('PATCH', source.id, { hints, expectedHints: base }, hints === null ? 'sourceHintsCleared' : 'sourceHintsSaved');
+      save.disabled = false;
+      if (result === 'ok') { hintEdits.delete(source.id); pendingSourceFocus = source.id + ':hints-edit'; }
+      if (result === 'conflict') edit.conflict = true;
+      renderSources();
+    });
+    const actions = el('div', undefined, 'source-actions source-hints-actions');
+    actions.append(save, cancel);
+    form.append(label, help, actions);
+    box.append(form);
     return box;
   }
   function sourceItem(source) {
@@ -796,18 +852,26 @@ if (typeof document !== 'undefined') {
       remove.addEventListener('click', () => confirmSourceDelete(source, remove));
       actions.append(enable, remove); item.append(actions);
     }
-    if (expanded) item.append(sourceDetail(source, detailId));
+    if (expanded) item.append(sourceHintsBlock(source), sourceDetail(source, detailId));
     return item;
   }
   function renderSources() {
     const all = visibleSources(data.sourceCoverage, true), shown = visibleSources(all, showDisabledSources.checked);
-    // Snapshot refreshes replace the nodes; keep keyboard focus on the same control.
-    const focus = sourceList.contains(document.activeElement) ? document.activeElement.getAttribute('data-source-focus') : null;
+    // Snapshot refreshes replace the nodes; keep keyboard focus (and the caret in
+    // an open hints editor) on the same control.
+    // A just-opened or just-closed editor moves focus explicitly instead.
+    const active = sourceList.contains(document.activeElement) ? document.activeElement : null;
+    const focus = pendingSourceFocus ?? active?.getAttribute('data-source-focus') ?? null;
+    const caret = !pendingSourceFocus && active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] : null;
+    pendingSourceFocus = null;
+    for (const id of hintEdits.keys()) if (!all.some(source => source.id === id)) hintEdits.delete(id);
     sourceList.replaceChildren(...shown.map(sourceItem));
     const empty = $('sources-empty');
     empty.hidden = shown.length > 0;
     empty.textContent = all.length ? t('sourcesAllDisabled') : t('sourcesEmpty');
-    if (focus) /** @type {HTMLElement[]} */ ([...sourceList.querySelectorAll('[data-source-focus]')]).find(node => node.dataset.sourceFocus === focus)?.focus({ preventScroll: true });
+    const target = focus ? /** @type {HTMLElement[]} */ ([...sourceList.querySelectorAll('[data-source-focus]')]).find(node => node.dataset.sourceFocus === focus) : undefined;
+    target?.focus({ preventScroll: true });
+    if (caret && target instanceof HTMLTextAreaElement) target.setSelectionRange(caret[0], caret[1]);
   }
   const deleteDialog = $('source-delete-dialog');
   let pendingDelete = null, deleteTrigger = null;
@@ -830,15 +894,17 @@ if (typeof document !== 'undefined') {
     if (!source) return;
     const confirm = $('source-delete-confirm'); confirm.disabled = true;
     try {
-      if (await sourceRequest('DELETE', source.id, { confirm: true }, 'sourceDeleted')) expandedSources.delete(source.id);
+      if (await sourceRequest('DELETE', source.id, { confirm: true }, 'sourceDeleted') === 'ok') { expandedSources.delete(source.id); hintEdits.delete(source.id); }
     } finally { confirm.disabled = false; closeSourceDelete(); }
   });
   showDisabledSources.addEventListener('change', renderSources);
   sourceForm.addEventListener('submit', async event => {
     event.preventDefault();
     if (!sourceForm.reportValidity()) return;
-    const type = $('source-type'), name = $('source-name');
-    if (await sourceRequest('POST', null, { type: type.value.trim(), name: name.value.trim() }, 'sourceAdded')) name.value = '';
+    const type = $('source-type'), name = $('source-name'), hints = $('source-hints');
+    // Hints are optional; an empty field creates the source without them.
+    const body = { type: type.value.trim(), name: name.value.trim(), ...(hints.value.trim() ? { hints: hints.value.trim() } : {}) };
+    if (await sourceRequest('POST', null, body, 'sourceAdded') === 'ok') { name.value = ''; hints.value = ''; }
   });
   let refreshing = false, refreshAgain = false;
   let currentVersion = Number.isSafeInteger(data.version) ? data.version : 0;

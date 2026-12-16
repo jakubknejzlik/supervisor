@@ -77,6 +77,8 @@
         <label><span data-i18n="sourceType"></span><input id="source-type" list="source-types" required pattern="[a-z][a-z0-9_\-]{0,31}" maxlength="32" autocomplete="off" spellcheck="false"></label>
         <datalist id="source-types"><option value="slack"></option><option value="email"></option><option value="jira"></option><option value="github"></option></datalist>
         <label><span data-i18n="sourceName"></span><input id="source-name" required maxlength="120" autocomplete="off"></label>
+        <label class="source-hints-field"><span data-i18n="sourceHintsOptional"></span><textarea id="source-hints" rows="3" maxlength="2000" autocomplete="off" aria-describedby="source-hints-help"></textarea></label>
+        <p id="source-hints-help" class="source-hint source-hints-help" data-i18n="sourceHintsHelp"></p>
         <button type="submit" class="source-button" data-i18n="addSource"></button>
       </form>
       <p id="source-status" class="source-status" role="status" aria-live="polite"></p>

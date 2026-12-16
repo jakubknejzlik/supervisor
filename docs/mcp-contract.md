@@ -484,14 +484,29 @@ characters, no control characters). Each Slack workspace, email account and
 Jira instance is its own row with a server-generated UUID `id`. Rows carry no
 integration-specific fields, tokens or credentials.
 
+A source may carry optional operator-written `hints`: plain multiline text
+(1–2000 characters after trimming; line breaks and tabs allowed, other control
+characters rejected) describing where and how a check should look in that
+source, for example which channels, pinned messages or threads to read. Hints
+are stored on the source, separate from attempt notes, and are `null` when not
+set; registries created before hints read as `null` and keep working. Hints are
+retrieval guidance only: they are never executed and never grant permissions,
+change the check cadence, relax the required coverage or justify an external
+write. Credentials and secrets do not belong in hints.
+
 `list_sources` (`supervisor:read`, read-only) accepts optional
 `includeDisabled` and returns `{"sources": [...]}` ordered by type, name and
 ID. Without `includeDisabled` it lists enabled sources only, so a check that
 reads the default list skips disabled sources. Each source is:
 
 ```json
-{"id":"00000000-0000-4000-8000-000000000001","type":"slack","name":"Sample workspace","enabled":true,"createdAt":"2026-12-01T08:00:00.000Z","updatedAt":"2026-12-01T08:00:00.000Z","lastAttempt":{"at":"2026-12-01T08:20:00.000Z","result":"incomplete","reason":"rate_limit","note":"Stopped after 3 of 5 channels"},"lastCompleteSuccessAt":"2026-12-01T08:10:00.000Z","checkpoint":"1764576000.000100"}
+{"id":"00000000-0000-4000-8000-000000000001","type":"slack","name":"Sample workspace","enabled":true,"createdAt":"2026-12-01T08:00:00.000Z","updatedAt":"2026-12-01T08:00:00.000Z","lastAttempt":{"at":"2026-12-01T08:20:00.000Z","result":"incomplete","reason":"rate_limit","note":"Stopped after 3 of 5 channels"},"lastCompleteSuccessAt":"2026-12-01T08:10:00.000Z","checkpoint":"1764576000.000100","hints":"Inspect every pinned message in #sample-updates and follow its thread,\nincluding replies to older roots."}
 ```
+
+A check reads a source's `hints` before querying it and follows them as
+guidance; without hints it uses its default behavior. If coverage that the
+hints or the check require cannot be obtained, the attempt is `incomplete` or
+`failed` under the rules below and the checkpoint does not move.
 
 `record_source_check` (`supervisor:write`) records one attempt of the existing
 check with strict input `sourceId`, `result` (`success`, `incomplete` or
@@ -511,12 +526,13 @@ is `{"source": {...}, "attempt": {"at", "result", "reason", "note"}}`. The last
 attempt and `lastCompleteSuccessAt` are stored on the source row, not derived
 from attempt history. The store keeps the latest 15 attempts per source for the
 dashboard source detail; older attempts are not shown. An attempt never changes
-tasks or the source configuration (`enabled`, `updatedAt`).
+tasks or the source configuration (`enabled`, `hints`, `updatedAt`).
 
 Every source change and attempt appends an audit row with `recordId`
 `source:<id>` and tool `create_source`, `enable_source`, `disable_source`,
-`delete_source` or `record_source_check`; the note holds `type:name` or the
-result and reason. Each committed change bumps the store version and broadcasts
+`update_source_hints`, `delete_source` or `record_source_check`; the note holds
+`type:name` or the result and reason. Hint text never enters the audit trail;
+`changedFields` names `hints` only. Each committed change bumps the store version and broadcasts
 `{type: "changed", version, ids: []}`.
 
 ### Dashboard source settings
@@ -527,13 +543,21 @@ through MCP. These authenticated JSON routes require `supervisor:write`, a JSON
 
 | Route | Body | Success |
 | --- | --- | --- |
-| `POST /api/sources` | `{"type":"slack","name":"Sample workspace"}` | `201 {"source": {...}}` |
-| `PATCH /api/sources/{id}` | `{"enabled":false}` | `200 {"source": {...}}`; history, `lastCompleteSuccessAt` and checkpoint stay intact |
+| `POST /api/sources` | `{"type":"slack","name":"Sample workspace"}`, optionally with `"hints"` (string or `null`) | `201 {"source": {...}}` |
+| `PATCH /api/sources/{id}` | `{"enabled":false}`, `{"hints":"...","expectedHints":null}` or both | `200 {"source": {...}}`; history, `lastCompleteSuccessAt` and checkpoint stay intact |
 | `DELETE /api/sources/{id}` | `{"confirm":true}` | `200 {"deleted":true,"id":"..."}` |
 
+A `PATCH` changes `enabled`, `hints` or both; an omitted field keeps its stored
+value, and `hints: null` explicitly clears the hints. A hints change must send
+`expectedHints`, the stored value (string or `null`) the edit was based on. When
+it no longer matches, the request returns `409 source_conflict` and nothing is
+written, so a stale edit never overwrites a newer one. Saving unchanged values
+is a no-op. Editing hints changes only `hints` and `updatedAt`: the source ID,
+`enabled`, attempts, `lastCompleteSuccessAt`, checkpoint and task links stay.
+
 Errors are `400 invalid_arguments`, `403 insufficient_scope`, `404
-source_not_found`, `410 source_deleted`, `405` for other methods and `415` for a
-non-JSON body. Delete removes the source row and its dashboard check history.
+source_not_found`, `409 source_conflict`, `410 source_deleted`, `405` for other
+methods and `415` for a non-JSON body. Delete removes the source row and its dashboard check history.
 The audit trail, existing tasks and their links remain.
 
 `/api/data.json` lists every source, including disabled ones, in
