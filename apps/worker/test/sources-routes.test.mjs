@@ -113,6 +113,39 @@ it('sets a check interval in the dashboard API and lists a source for the check 
   expect((await api('DELETE', `/api/sources/${daily.id}`, { confirm: true })).status).toBe(200);
 });
 
+it('marks a source for webhook handoff in the dashboard API and runs one handoff through MCP', async () => {
+  const { tools } = await client.listTools();
+  const start = tools.find(t => t.name === 'start_source_handoff'), record = tools.find(t => t.name === 'record_source_check');
+  expect(start.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+  expect(start.inputSchema.required).toEqual(['sourceId']);
+  expect(Object.keys(start.inputSchema.properties)).toEqual(['sourceId']);
+  expect(start.description).toContain('supervisor:write');
+  expect(Object.keys(record.inputSchema.properties)).toContain('handoffId');
+
+  await at(0);
+  const created = await api('POST', '/api/sources', { type: 'slack', name: 'Handoff workspace' });
+  const id = (await created.json()).source.id;
+  expect((await api('PATCH', `/api/sources/${id}`, { checkMode: 'webhook' })).status).toBe(400);
+  const marked = await api('PATCH', `/api/sources/${id}`, { checkMode: 'handoff' });
+  expect(marked.status).toBe(200);
+  expect((await marked.json()).source).toMatchObject({ checkMode: 'handoff', handoff: null, due: true });
+  expect((await tool('record_source_check', { sourceId: id, result: 'success' })).value).toEqual({ error: 'handoff_required' });
+
+  const started = (await tool('start_source_handoff', { sourceId: id })).value;
+  expect(started).toMatchObject({ created: true, handoff: { startedAt: minutes(0), answerBy: minutes(60) } });
+  await at(5);
+  expect((await tool('list_sources', {})).value.sources.map(source => source.id)).not.toContain(id);
+  expect((await tool('start_source_handoff', { sourceId: id })).value).toMatchObject({ created: false, handoff: started.handoff });
+  await at(10);
+  const answer = { sourceId: id, handoffId: started.handoff.id, result: 'success', checkpoint: 'ts-10' };
+  const first = (await tool('record_source_check', answer)).value;
+  expect(first.source).toMatchObject({ lastAttempt: { at: minutes(10), result: 'success' }, lastCompleteSuccessAt: minutes(10), handoff: null });
+  expect((await tool('record_source_check', answer)).value).toMatchObject({ duplicate: true, attempt: first.attempt });
+  expect((await tool('record_source_check', { ...answer, checkpoint: 'ts-11' })).value).toEqual({ error: 'handoff_closed' });
+  expect((await data()).sourceCoverage.find(source => source.id === id)).toMatchObject({ checkMode: 'handoff', handoff: null, attempts: [first.attempt] });
+  expect((await api('DELETE', `/api/sources/${id}`, { confirm: true })).status).toBe(200);
+});
+
 it('rejects reader writes, cross-site requests, non-JSON bodies, malformed IDs and other methods without mutation', async () => {
   const before = (await data()).sourceCoverage;
   expect((await api('POST', '/api/sources', { type: 'slack', name: 'Reader' }, { assertion: readerToken })).status).toBe(403);

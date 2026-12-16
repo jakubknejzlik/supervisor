@@ -232,3 +232,59 @@ it('clean-install check: applies each source\'s own hints, finds both pinned roo
   expect(Object.values(workspaces).flatMap(chat => chat.log.writes)).toEqual([]);
   expect(new Set(calls.map(call => call.name))).toEqual(new Set(['list_sources', 'record_source_check']));
 });
+
+// A handoff source is read only by another agent. The check follows the installed
+// workflow: it starts the handoff with the documented call, delivers a new handoff
+// once to a mock webhook receiver and never scans the source itself.
+async function handoffCheck({ mcp }, webhook, workspaces) {
+  const workflow = flat(read('sources.md'));
+  expect(workflow).toContain('Never scan a handoff source yourself');
+  expect(workflow).toMatch(/`created` is `false`: a handoff is already outstanding .* Send nothing and record nothing/);
+  const docs = documented();
+  const start = docs.find(call => call.tool === 'start_source_handoff');
+  const { sources } = await mcp('list_sources', docs.find(call => call.tool === 'list_sources').arguments);
+  for (const source of sources) {
+    if (source.checkMode !== 'handoff') continue;
+    const started = await mcp(start.tool, { ...start.arguments, sourceId: source.id });
+    if (!started.created) continue;
+    const { id: handoffId, answerBy } = started.handoff;
+    webhook.deliver({ handoffId, sourceId: source.id, type: source.type, name: source.name, hints: source.hints, checkpoint: source.checkpoint, answerBy });
+  }
+  // Nothing the check did touched a handoff workspace.
+  for (const chat of Object.values(workspaces)) expect(chat.log.reads).toEqual([]);
+}
+
+it('clean-install check: hands a due source off once through the webhook, records the agent\'s answer once and never scans it directly', async () => {
+  const env = server(), { at, mcp, settings, coverage, calls } = env;
+  const deliveries = [], webhook = { deliver: payload => deliveries.push(payload) };
+  // The handoff agent answers with the documented call and the handoff ID it received.
+  const answerTemplate = documented().find(call => call.tool === 'record_source_check' && call.arguments.handoffId !== undefined && call.arguments.result === 'success').arguments;
+  const answer = delivery => env.mcp('record_source_check', { ...answerTemplate, sourceId: delivery.sourceId, handoffId: delivery.handoffId, checkpoint: '300' });
+  at(0);
+  const remote = (await settings('create', null, { type: 'slack', name: 'Skill handoff workspace', hints: HINTS, checkMode: 'handoff' })).value.source;
+  const workspaces = { [remote.id]: workspace(channels()) };
+
+  await handoffCheck(env, webhook, workspaces);
+  expect(deliveries).toEqual([{ handoffId: expect.any(String), sourceId: remote.id, type: 'slack', name: 'Skill handoff workspace', hints: HINTS, checkpoint: null, answerBy: minutes(60) }]);
+  // An overlapping check while it is outstanding sends nothing new.
+  at(5);
+  await handoffCheck(env, webhook, workspaces);
+  expect(deliveries).toHaveLength(1);
+
+  // A retried delivery and a repeated answer still give one attempt.
+  at(10);
+  const first = await answer(deliveries[0]);
+  const repeated = await answer(deliveries[0]);
+  expect(repeated).toMatchObject({ duplicate: true, attempt: first.attempt });
+  const row = await coverage(remote.id);
+  expect(row).toMatchObject({ checkMode: 'handoff', handoff: null, lastAttempt: { at: minutes(10), result: 'success' }, lastCompleteSuccessAt: minutes(10), checkpoint: '300' });
+  expect(row.attempts).toEqual([first.attempt]);
+
+  // Documented failed delivery: recorded with the handoff ID; the last complete success stays.
+  at(20);
+  await handoffCheck(env, webhook, workspaces);
+  const failure = documented().find(call => call.tool === 'record_source_check' && call.arguments.handoffId !== undefined && call.arguments.result === 'failed').arguments;
+  await mcp('record_source_check', { ...failure, sourceId: remote.id, handoffId: deliveries[1].handoffId });
+  expect(await coverage(remote.id)).toMatchObject({ lastAttempt: { at: minutes(20), result: 'failed', reason: 'network' }, lastCompleteSuccessAt: minutes(10), checkpoint: '300' });
+  expect(new Set(calls.map(call => call.name))).toEqual(new Set(['list_sources', 'start_source_handoff', 'record_source_check']));
+});

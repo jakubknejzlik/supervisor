@@ -411,15 +411,16 @@ describe('SQLite DO via real MCP SDK', () => {
       expect(await audit('synthetic:reader')).toEqual([]);
     } finally { await reader.close(); }
   });
-  it('discovers strict JSON Schemas and annotations for all twelve tools including destructive delete', async () => {
+  it('discovers strict JSON Schemas and annotations for all thirteen tools including destructive delete', async () => {
     const { tools } = await client.listTools();
-    expect(tools.map(t => t.name).sort()).toEqual(['add_task_relationship', 'check_record', 'delete_record', 'get_audit', 'get_record', 'list_records', 'list_sources', 'list_supervision_items', 'list_task_relationships', 'record_source_check', 'remove_task_relationship', 'upsert_record']);
+    expect(tools.map(t => t.name).sort()).toEqual(['add_task_relationship', 'check_record', 'delete_record', 'get_audit', 'get_record', 'list_records', 'list_sources', 'list_supervision_items', 'list_task_relationships', 'record_source_check', 'remove_task_relationship', 'start_source_handoff', 'upsert_record']);
     for (const t of tools) {
       const relationshipWrite = ['add_task_relationship', 'remove_task_relationship'].includes(t.name);
       const recordWrite = ['upsert_record', 'check_record', 'delete_record'].includes(t.name);
-      const sourceWrite = t.name === 'record_source_check';
+      const sourceWrite = t.name === 'record_source_check' || t.name === 'start_source_handoff';
       const write = recordWrite || relationshipWrite || sourceWrite;
-      expect(t.annotations).toMatchObject({ readOnlyHint: !write, destructiveHint: t.name === 'delete_record', idempotentHint: !recordWrite && !sourceWrite, openWorldHint: false });
+      // Starting a handoff returns the outstanding one again; recording a direct result does not.
+      expect(t.annotations).toMatchObject({ readOnlyHint: !write, destructiveHint: t.name === 'delete_record', idempotentHint: !recordWrite && t.name !== 'record_source_check', openWorldHint: false });
       expect(t.inputSchema.type).toBe('object');
       expect(t.inputSchema.additionalProperties).toBe(false);
       if (recordWrite) expect(t.inputSchema.required).toContain('expectedRev');

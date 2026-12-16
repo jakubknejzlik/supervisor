@@ -9,7 +9,7 @@ JWKS or accepts local synthetic assertions.
 The streamable HTTP endpoint is `/mcp`. Tools are `list_records`, `get_record`,
 `upsert_record`, `delete_record`, `check_record`, `get_audit`, `list_task_relationships`,
 `add_task_relationship`, `remove_task_relationship`, `list_supervision_items`,
-`list_sources` and `record_source_check`. Writes
+`list_sources`, `record_source_check` and `start_source_handoff`. Writes
 require `supervisor:write`; reads require `supervisor:read`.
 
 The MCP `initialize` response reports the connected instance's application build
@@ -503,7 +503,7 @@ sources whose interval has not elapsed. Listing records nothing.
 adds disabled sources. Each source is:
 
 ```json
-{"id":"00000000-0000-4000-8000-000000000001","type":"slack","name":"Sample workspace","enabled":true,"hints":"Inspect every pinned message in #project-updates and follow its thread,\nincluding replies to older roots.","createdAt":"2026-12-01T08:00:00.000Z","updatedAt":"2026-12-01T08:00:00.000Z","lastAttempt":{"at":"2026-12-01T08:20:00.000Z","result":"incomplete","reason":"rate_limit","note":"Stopped after 3 of 5 channels"},"lastCompleteSuccessAt":"2026-12-01T08:10:00.000Z","checkpoint":"1764576000.000100","checkIntervalMinutes":1440,"nextCheckAt":"2026-12-02T08:20:00.000Z","due":false}
+{"id":"00000000-0000-4000-8000-000000000001","type":"slack","name":"Sample workspace","enabled":true,"hints":"Inspect every pinned message in #project-updates and follow its thread,\nincluding replies to older roots.","createdAt":"2026-12-01T08:00:00.000Z","updatedAt":"2026-12-01T08:00:00.000Z","lastAttempt":{"at":"2026-12-01T08:20:00.000Z","result":"incomplete","reason":"rate_limit","note":"Stopped after 3 of 5 channels"},"lastCompleteSuccessAt":"2026-12-01T08:10:00.000Z","checkpoint":"1764576000.000100","checkIntervalMinutes":1440,"nextCheckAt":"2026-12-02T08:20:00.000Z","due":false,"checkMode":"direct","handoff":null}
 ```
 
 ### Check interval
@@ -528,7 +528,8 @@ from that attempt.
 
 `record_source_check` (`supervisor:write`) records one attempt of the existing
 check with strict input `sourceId`, `result` (`success`, `incomplete` or
-`failed`), optional `reason`, `note` and `checkpoint`. The server sets the
+`failed`), optional `reason`, `note`, `checkpoint` and `handoffId` (see
+[Webhook handoff](#webhook-handoff)). The server sets the
 attempt time. Rules:
 
 | Input | Rule |
@@ -546,24 +547,89 @@ from attempt history. The store keeps the latest 15 attempts per source for the
 dashboard source detail; older attempts are not shown. An attempt never changes
 tasks or the source configuration (`enabled`, `updatedAt`).
 
+### Webhook handoff
+
+Some sources can only be read by another agent, not by the agent running the
+check. Such a source has `checkMode: "handoff"` (default `"direct"`; sources
+created before check modes existed migrate to `"direct"`). The check never scans
+a handoff source itself. When it is due, the check calls
+`start_source_handoff` (`supervisor:write`, strict input `{sourceId}`) and
+delivers the returned handoff once to that agent's webhook; the agent answers
+with `record_source_check` carrying the `handoffId`. Supervisor stores no
+webhook address, token or credential and sends nothing itself; delivery is the
+check's job.
+
+`start_source_handoff` returns `{"created": true|false, "handoff": {"id", "startedAt", "answerBy"} | null, "source": {...}}`:
+
+| State | Response |
+| --- | --- |
+| Due, no outstanding handoff | `created: true` with a new server-generated handoff ID; `answerBy` is 60 minutes after `startedAt`. Deliver it. |
+| Handoff outstanding (before `answerBy`) | `created: false` with that same handoff. Send nothing again; nothing is written. |
+| Not due or disabled | `created: false`, `handoff: null`; nothing is written. |
+| `checkMode` is `direct` | `{"error":"handoff_not_configured"}`. |
+
+Starting a handoff is not an attempt: it adds no history and does not change
+the last attempt. While a handoff is outstanding the source is not due, so the
+default `list_sources` leaves it out and no overlapping check scans it or hands
+it off again. `handoff` on the source shows the outstanding handoff (otherwise
+`null`). For scheduling, an outstanding handoff counts as an attempt that ends
+unanswered at `answerBy` at the latest: `nextCheckAt` is `answerBy` plus the
+interval (`answerBy` for interval `0`).
+
+The answer is `record_source_check` with `handoffId` and the usual result
+rules. It is recorded in the same attempt history, last attempt,
+`lastCompleteSuccessAt` and checkpoint as a direct result, and closes the
+handoff. An answer arriving after `answerBy` is still recorded while the handoff
+is open. When the check cannot deliver the handoff, it records that failure
+itself with the same `handoffId` (for example `failed` with reason `network`).
+Repeated or retried deliveries carry the same `handoffId`, so each handoff
+yields at most one attempt:
+
+| Result for a handoff | Outcome |
+| --- | --- |
+| Open handoff | Recorded once; the handoff closes. |
+| Same `result`, `reason`, `note` and `checkpoint` again | Acknowledged with the original attempt and `"duplicate": true`; no new attempt, audit, version or broadcast. |
+| A different result for a closed handoff, or any result for an unanswered one | `{"error":"handoff_closed"}`; nothing is written. |
+| Unknown ID, or a handoff of another source | `{"error":"handoff_not_found"}`. |
+| Deleted source | `{"error":"source_deleted"}`; deleting a source drops its handoffs. |
+
+A handoff not answered by `answerBy` is recorded as the result of that attempt
+the next time the check acts on the source (there is no scheduler):
+`start_source_handoff`, or a direct `record_source_check` after the mode changed
+back to `direct`, first stores a `failed` attempt with reason `timeout`, note
+`Handoff not answered` and time `answerBy`. Like every failed attempt it never
+moves `lastCompleteSuccessAt` or the checkpoint. The same call then starts the
+next handoff when the source is due again.
+
+A direct result (without `handoffId`) for a handoff source returns
+`{"error":"handoff_required"}`. A direct result for any source with an
+outstanding handoff before its `answerBy` returns
+`{"error":"handoff_outstanding"}`. Changing `checkMode` keeps an outstanding
+handoff open; its answer is still recorded, also for a source disabled
+meanwhile. Closed handoffs are kept for the latest 15 per source to recognise
+repeated answers.
+
 Every source change and attempt appends an audit row with `recordId`
 `source:<id>` and tool `create_source`, `enable_source`, `disable_source`,
-`update_source_hints`, `set_source_interval`, `delete_source` or
+`update_source_hints`, `set_source_interval`, `set_source_check_mode`,
+`delete_source`, `start_source_handoff`, `handoff_unanswered` or
 `record_source_check`; the note holds `type:name`, the old and new interval
-(`0->1440`) or the result and reason. Hint text never enters the audit trail;
+(`0->1440`) or check mode (`direct->handoff`), `handoff:<id>` or the result and
+reason; `changedFields` includes `handoff` for attempts recorded through a
+handoff. Hint text never enters the audit trail;
 `changedFields` only names `hints`. Each committed change bumps the store version and broadcasts
 `{type: "changed", version, ids: []}`.
 
 ### Dashboard source settings
 
 Sources are added, disabled, re-enabled, given a check interval and deleted in the dashboard, not
-through MCP. These authenticated JSON routes require `supervisor:write`, a JSON
+through MCP. The check mode is set through the same routes. These authenticated JSON routes require `supervisor:write`, a JSON
 `Content-Type`, and reject a cross-site `Sec-Fetch-Site` or foreign `Origin`:
 
 | Route | Body | Success |
 | --- | --- | --- |
-| `POST /api/sources` | `{"type":"slack","name":"Sample workspace","checkIntervalMinutes":0,"hints":"..."}` (`hints` optional; interval optional, default `0`) | `201 {"source": {...}}` |
-| `PATCH /api/sources/{id}` | `{"enabled":false}`, `{"checkIntervalMinutes":1440}`, `{"hints":"...","expectedHints":null}` or any combination | `200 {"source": {...}}`; identity, task links, history, last attempt, `lastCompleteSuccessAt` and checkpoint stay intact; a stale `expectedHints` returns `409` and applies nothing from the patch |
+| `POST /api/sources` | `{"type":"slack","name":"Sample workspace","checkIntervalMinutes":0,"checkMode":"direct","hints":"..."}` (`hints` optional; interval optional, default `0`; `checkMode` optional, default `direct`) | `201 {"source": {...}}` |
+| `PATCH /api/sources/{id}` | `{"enabled":false}`, `{"checkIntervalMinutes":1440}`, `{"checkMode":"handoff"}`, `{"hints":"...","expectedHints":null}` or any combination | `200 {"source": {...}}`; identity, task links, history, last attempt, `lastCompleteSuccessAt` and checkpoint stay intact; a stale `expectedHints` returns `409` and applies nothing from the patch |
 | `DELETE /api/sources/{id}` | `{"confirm":true}` | `200 {"deleted":true,"id":"..."}` |
 
 A `PATCH` without `hints` keeps the stored hints; `"hints": null` clears them.

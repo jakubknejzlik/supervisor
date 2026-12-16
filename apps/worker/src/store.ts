@@ -6,19 +6,23 @@ import { validateNextAction } from '@supervisor/core/next-action';
 import { displayTimezone } from '@supervisor/core/i18n';
 import { supervisionItem, encodeSupervisionCursor, decodeSupervisionCursor, SUPERVISION_PAGE_DEFAULT, SUPERVISION_SCAN_MAX, type SupervisionItem } from '@supervisor/core/supervision';
 import { schemas, isWrite, StoreError, taskSummary, type Tool, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
-import { SOURCE_ATTEMPTS_SHOWN, SOURCE_CHECK_INTERVAL_DEFAULT, sourceSchedule, sourceCheckProblem, createSourceArguments, updateSourceArguments, deleteSourceArguments, sourceId, type RecordSourceCheck, type SourceAttempt, type SourceView } from '@supervisor/core/sources';
+import { SOURCE_ATTEMPTS_SHOWN, SOURCE_CHECK_INTERVAL_DEFAULT, SOURCE_CHECK_MODE_DEFAULT, SOURCE_HANDOFF_ANSWER_MINUTES, SOURCE_HANDOFF_UNANSWERED_NOTE, sourceSchedule, sourceCheckProblem, createSourceArguments, updateSourceArguments, deleteSourceArguments, sourceId, type RecordSourceCheck, type SourceAttempt, type SourceCheckMode, type SourceHandoff, type SourceView } from '@supervisor/core/sources';
 
 type Row = { id: string; data: string; rev: number; checkedAt: string | null; updatedAt: string };
 type Audit = { seq: number; at: string; actor: string; clientId: string | null; source: string | null; tool: string; recordId: string; fromRev: number; toRev: number; changedFields: string; note: string | null };
 const decode = ({ id, data, rev, checkedAt, updatedAt }: Row): RecordValue => ({ id, data: JSON.parse(data), rev, checkedAt, updatedAt });
-type SourceRow = { id: string; type: string; name: string; enabled: number; hints: string | null; created_at: string; updated_at: string; last_attempt_at: string | null; last_attempt_result: SourceAttempt['result'] | null; last_attempt_reason: SourceAttempt['reason']; last_attempt_note: string | null; last_complete_success_at: string | null; checkpoint: string | null; check_interval_minutes: number };
+type SourceRow = { id: string; type: string; name: string; enabled: number; hints: string | null; created_at: string; updated_at: string; last_attempt_at: string | null; last_attempt_result: SourceAttempt['result'] | null; last_attempt_reason: SourceAttempt['reason']; last_attempt_note: string | null; last_complete_success_at: string | null; checkpoint: string | null; check_interval_minutes: number; check_mode: SourceCheckMode };
+type HandoffRow = { id: string; source_id: string; started_at: string; answer_by: string; state: 'pending' | 'recorded' | 'unanswered'; closed_at: string | null; result: SourceAttempt['result'] | null; reason: SourceAttempt['reason']; note: string | null; checkpoint: string | null };
 type AttemptRow = { source_id: string; at: string; result: SourceAttempt['result']; reason: SourceAttempt['reason']; note: string | null };
+const handoffView = (row: HandoffRow): SourceHandoff => ({ id: row.id, startedAt: row.started_at, answerBy: row.answer_by });
 // `now` only derives the read-time schedule (`nextCheckAt`, `due`); nothing is stored.
-const sourceView = (row: SourceRow, now: number): SourceView => ({
+// `handoff` is the source's outstanding handoff, if any.
+const sourceView = (row: SourceRow, now: number, handoff: HandoffRow | undefined): SourceView => ({
   id: row.id, type: row.type, name: row.name, enabled: row.enabled === 1, hints: row.hints ?? null, createdAt: row.created_at, updatedAt: row.updated_at,
   lastAttempt: row.last_attempt_at && row.last_attempt_result ? { at: row.last_attempt_at, result: row.last_attempt_result, reason: row.last_attempt_reason, note: row.last_attempt_note } : null,
   lastCompleteSuccessAt: row.last_complete_success_at, checkpoint: row.checkpoint, checkIntervalMinutes: row.check_interval_minutes,
-  ...sourceSchedule({ enabled: row.enabled === 1, checkIntervalMinutes: row.check_interval_minutes, lastAttemptAt: row.last_attempt_at }, now),
+  ...sourceSchedule({ enabled: row.enabled === 1, checkIntervalMinutes: row.check_interval_minutes, lastAttemptAt: row.last_attempt_at, handoffAnswerBy: handoff?.answer_by ?? null }, now),
+  checkMode: row.check_mode ?? SOURCE_CHECK_MODE_DEFAULT, handoff: handoff ? handoffView(handoff) : null,
 });
 const attemptView = (row: AttemptRow): SourceAttempt => ({ at: row.at, result: row.result, reason: row.reason, note: row.note });
 export type SourceAction = 'create' | 'update' | 'delete';
@@ -126,7 +130,8 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       last_attempt_at TEXT, last_attempt_result TEXT CHECK(last_attempt_result IN ('success','incomplete','failed')),
       last_attempt_reason TEXT, last_attempt_note TEXT,
       last_complete_success_at TEXT, checkpoint TEXT,
-      check_interval_minutes INTEGER NOT NULL DEFAULT 0 CHECK(check_interval_minutes >= 0));
+      check_interval_minutes INTEGER NOT NULL DEFAULT 0 CHECK(check_interval_minutes >= 0),
+      check_mode TEXT NOT NULL DEFAULT 'direct' CHECK(check_mode IN ('direct','handoff')));
       CREATE TABLE IF NOT EXISTS source_attempts (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, source_id TEXT NOT NULL, at TEXT NOT NULL,
       result TEXT NOT NULL CHECK(result IN ('success','incomplete','failed')),
@@ -144,6 +149,18 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
     if (!ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(sources)').toArray().some(column => column.name === 'check_interval_minutes')) {
       ctx.storage.sql.exec('ALTER TABLE sources ADD COLUMN check_interval_minutes INTEGER NOT NULL DEFAULT 0 CHECK(check_interval_minutes >= 0)');
     }
+    // Rows created before handoffs existed are checked directly, as before.
+    if (!ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(sources)').toArray().some(column => column.name === 'check_mode')) {
+      ctx.storage.sql.exec("ALTER TABLE sources ADD COLUMN check_mode TEXT NOT NULL DEFAULT 'direct' CHECK(check_mode IN ('direct','handoff'))");
+    }
+    // Webhook handoffs of due checks. At most one is pending per source; a closed
+    // handoff keeps its recorded result so a repeated return is recognised.
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS source_handoffs (
+      id TEXT PRIMARY KEY, source_id TEXT NOT NULL, started_at TEXT NOT NULL, answer_by TEXT NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('pending','recorded','unanswered')), closed_at TEXT,
+      result TEXT, reason TEXT, note TEXT, checkpoint TEXT);
+      CREATE UNIQUE INDEX IF NOT EXISTS source_handoffs_pending ON source_handoffs(source_id) WHERE state = 'pending';
+      CREATE INDEX IF NOT EXISTS source_handoffs_source ON source_handoffs(source_id, started_at);`);
     // Old read-only unit fixtures omit storage transactions; real DO storage always supplies them.
     if (ctx.storage.transactionSync) ctx.blockConcurrencyWhile(async () => {
       const existing = await ctx.storage.getAlarm();
@@ -727,9 +744,9 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
   // The default list is what the existing check scans now: enabled sources whose
   // interval has elapsed since their last attempt. Listing records nothing.
   private listSources(includeDisabled: boolean, includeNotDue: boolean) {
-    const now = this.sourceNow();
+    const now = this.sourceNow(), handoffs = this.pendingHandoffs();
     return this.ctx.storage.sql.exec<SourceRow>('SELECT * FROM sources ORDER BY type, name, id').toArray()
-      .map(row => sourceView(row, now))
+      .map(row => sourceView(row, now, handoffs.get(row.id)))
       .filter(source => source.enabled ? source.due || includeNotDue : includeDisabled);
   }
   // A missing row is never recreated; a deleted one is reported as such.
@@ -740,13 +757,19 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
   private sourceAudit(tool: string, id: string, identity: Identity, at: string, changedFields: string[], note: string | null) {
     this.ctx.storage.sql.exec('INSERT INTO audit (at, actor, clientId, source, tool, recordId, fromRev, toRev, changedFields, note) VALUES (?, ?, ?, NULL, ?, ?, 0, 0, ?, ?)', at, identity.email, identity.clientId, tool, `source:${id}`, JSON.stringify(changedFields), note);
   }
-  // Records one attempt of the existing check. A result for a disabled source is
-  // still recorded. Only a complete success moves the last complete success and
-  // the checkpoint; no attempt changes tasks or the source configuration.
-  private recordSourceCheck(check: RecordSourceCheck, identity: Identity) {
+  private pendingHandoffs() {
+    return new Map(this.ctx.storage.sql.exec<HandoffRow>("SELECT * FROM source_handoffs WHERE state = 'pending'").toArray().map(row => [row.source_id, row]));
+  }
+  private pendingHandoff(sourceId: string): HandoffRow | undefined {
+    return this.ctx.storage.sql.exec<HandoffRow>("SELECT * FROM source_handoffs WHERE source_id = ? AND state = 'pending'", sourceId).toArray()[0];
+  }
+  private currentSourceView(id: string) {
+    return sourceView(this.sourceRow(id)!, this.sourceNow(), this.pendingHandoff(id));
+  }
+  // Stores one attempt in the history and on the source row. Only a complete
+  // success moves the last complete success and the checkpoint.
+  private storeSourceAttempt(row: SourceRow, at: string, check: Pick<RecordSourceCheck, 'result' | 'reason' | 'note' | 'checkpoint'>, identity: Identity, tool: string, extraChanged: string[]) {
     const sql = this.ctx.storage.sql;
-    const row = this.sourceRow(check.sourceId) ?? this.missingSource(check.sourceId);
-    const at = new Date(this.sourceNow()).toISOString();
     const success = check.result === 'success';
     const reason = check.reason ?? null, note = check.note ?? null;
     sql.exec('INSERT INTO source_attempts (source_id, at, result, reason, note) VALUES (?, ?, ?, ?, ?)', row.id, at, check.result, reason, note);
@@ -754,9 +777,72 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
     const lastCompleteSuccessAt = success ? at : row.last_complete_success_at;
     const checkpoint = success && check.checkpoint !== undefined ? check.checkpoint : row.checkpoint;
     sql.exec('UPDATE sources SET last_attempt_at = ?, last_attempt_result = ?, last_attempt_reason = ?, last_attempt_note = ?, last_complete_success_at = ?, checkpoint = ? WHERE id = ?', at, check.result, reason, note, lastCompleteSuccessAt, checkpoint, row.id);
-    const changed = ['lastAttempt', ...(success ? ['lastCompleteSuccessAt'] : []), ...(checkpoint !== row.checkpoint ? ['checkpoint'] : [])];
-    this.sourceAudit('record_source_check', row.id, identity, at, changed, reason ? `${check.result}:${reason}` : check.result);
-    return { value: { source: sourceView(this.sourceRow(row.id)!, this.sourceNow()), attempt: { at, result: check.result, reason, note } }, version: this.bump() };
+    const changed = ['lastAttempt', ...(success ? ['lastCompleteSuccessAt'] : []), ...(checkpoint !== row.checkpoint ? ['checkpoint'] : []), ...extraChanged];
+    this.sourceAudit(tool, row.id, identity, at, changed, reason ? `${check.result}:${reason}` : check.result);
+    return { at, result: check.result, reason, note };
+  }
+  // Closes a handoff with its recorded result; older closed handoffs beyond the
+  // shown history are dropped.
+  private closeHandoff(handoff: HandoffRow, state: 'recorded' | 'unanswered', at: string, check: Pick<RecordSourceCheck, 'result' | 'reason' | 'note' | 'checkpoint'>) {
+    const sql = this.ctx.storage.sql;
+    sql.exec('UPDATE source_handoffs SET state = ?, closed_at = ?, result = ?, reason = ?, note = ?, checkpoint = ? WHERE id = ?', state, at, check.result, check.reason ?? null, check.note ?? null, check.checkpoint ?? null, handoff.id);
+    sql.exec("DELETE FROM source_handoffs WHERE source_id = ? AND state <> 'pending' AND id NOT IN (SELECT id FROM source_handoffs WHERE source_id = ? AND state <> 'pending' ORDER BY started_at DESC LIMIT ?)", handoff.source_id, handoff.source_id, SOURCE_ATTEMPTS_SHOWN);
+  }
+  // A pending handoff whose answer window has passed becomes the failed attempt
+  // it is: recorded at its `answerBy`, never moving the last complete success.
+  // There is no scheduler; this runs when the check next acts on the source.
+  private settleUnansweredHandoff(row: SourceRow, now: number, identity: Identity): { pending?: HandoffRow; settled: boolean } {
+    const handoff = this.pendingHandoff(row.id);
+    if (!handoff || now < Date.parse(handoff.answer_by)) return { pending: handoff, settled: false };
+    const unanswered = { result: 'failed', reason: 'timeout', note: SOURCE_HANDOFF_UNANSWERED_NOTE } as const;
+    this.storeSourceAttempt(row, handoff.answer_by, unanswered, identity, 'handoff_unanswered', ['handoff']);
+    this.closeHandoff(handoff, 'unanswered', handoff.answer_by, unanswered);
+    return { settled: true };
+  }
+  // Records one attempt of the existing check. A result for a disabled source is
+  // still recorded. Only a complete success moves the last complete success and
+  // the checkpoint; no attempt changes tasks or the source configuration.
+  // A handoff source takes results only through its handoff, and a source with
+  // an outstanding handoff takes no direct result.
+  private recordSourceCheck(check: RecordSourceCheck, identity: Identity) {
+    const row = this.sourceRow(check.sourceId) ?? this.missingSource(check.sourceId);
+    const now = this.sourceNow(), at = new Date(now).toISOString();
+    if (check.handoffId !== undefined) return this.recordHandoffResult(row, check, at, identity);
+    if (row.check_mode === 'handoff') throw new StoreError('handoff_required');
+    if (this.settleUnansweredHandoff(row, now, identity).pending) throw new StoreError('handoff_outstanding');
+    const attempt = this.storeSourceAttempt(this.sourceRow(row.id)!, at, check, identity, 'record_source_check', []);
+    return { value: { source: this.currentSourceView(row.id), attempt }, version: this.bump() };
+  }
+  // The answer to one handoff, recorded once. A repeated identical return is
+  // acknowledged without a second attempt; any other return for a closed
+  // handoff is rejected.
+  private recordHandoffResult(row: SourceRow, check: RecordSourceCheck, at: string, identity: Identity) {
+    const handoff = this.ctx.storage.sql.exec<HandoffRow>('SELECT * FROM source_handoffs WHERE id = ?', check.handoffId!).toArray()[0];
+    if (!handoff || handoff.source_id !== row.id) throw new StoreError('handoff_not_found');
+    if (handoff.state !== 'pending') {
+      const same = handoff.state === 'recorded' && handoff.result === check.result && handoff.reason === (check.reason ?? null)
+        && handoff.note === (check.note ?? null) && handoff.checkpoint === (check.checkpoint ?? null);
+      if (!same) throw new StoreError('handoff_closed');
+      return { value: { source: this.currentSourceView(row.id), attempt: { at: handoff.closed_at!, result: handoff.result!, reason: handoff.reason, note: handoff.note }, duplicate: true } };
+    }
+    const attempt = this.storeSourceAttempt(row, at, check, identity, 'record_source_check', ['handoff']);
+    this.closeHandoff(handoff, 'recorded', at, check);
+    return { value: { source: this.currentSourceView(row.id), attempt }, version: this.bump() };
+  }
+  // Starts the one handoff of a due handoff source. While a handoff is
+  // outstanding it is returned again with `created: false`, so the check never
+  // sends a second one; a source that is not due gets none.
+  private startSourceHandoff(id: string, identity: Identity) {
+    const row = this.sourceRow(id) ?? this.missingSource(id);
+    if (row.check_mode !== 'handoff') throw new StoreError('handoff_not_configured');
+    const now = this.sourceNow(), at = new Date(now).toISOString();
+    const { pending, settled } = this.settleUnansweredHandoff(row, now, identity);
+    if (pending) return { value: { created: false, handoff: handoffView(pending), source: this.currentSourceView(id) } };
+    if (!this.currentSourceView(id).due) return { value: { created: false, handoff: null, source: this.currentSourceView(id) }, ...(settled ? { version: this.bump() } : {}) };
+    const handoff = crypto.randomUUID(), answerBy = new Date(now + SOURCE_HANDOFF_ANSWER_MINUTES * 60000).toISOString();
+    this.ctx.storage.sql.exec("INSERT INTO source_handoffs (id, source_id, started_at, answer_by, state) VALUES (?, ?, ?, ?, 'pending')", handoff, id, at, answerBy);
+    this.sourceAudit('start_source_handoff', id, identity, at, ['handoff'], `handoff:${handoff}`);
+    return { value: { created: true, handoff: { id: handoff, startedAt: at, answerBy }, source: this.currentSourceView(id) }, version: this.bump() };
   }
   // Dashboard settings: manual add, enable/disable, check interval and confirmed delete.
   async manageSource(action: SourceAction, id: string | null, raw: unknown, identity: Identity): Promise<string> {
@@ -767,12 +853,12 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
         const now = this.sourceNow(), at = new Date(now).toISOString();
         if (action === 'create') {
           // A new source always stores an explicit interval, shown in the dashboard.
-          const { type, name, hints = null, checkIntervalMinutes = SOURCE_CHECK_INTERVAL_DEFAULT } = createSourceArguments.parse(raw);
+          const { type, name, hints = null, checkIntervalMinutes = SOURCE_CHECK_INTERVAL_DEFAULT, checkMode = SOURCE_CHECK_MODE_DEFAULT } = createSourceArguments.parse(raw);
           const created = crypto.randomUUID();
-          sql.exec('INSERT INTO sources (id, type, name, enabled, hints, created_at, updated_at, check_interval_minutes) VALUES (?, ?, ?, 1, ?, ?, ?, ?)', created, type, name, hints, at, at, checkIntervalMinutes);
+          sql.exec('INSERT INTO sources (id, type, name, enabled, hints, created_at, updated_at, check_interval_minutes, check_mode) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)', created, type, name, hints, at, at, checkIntervalMinutes, checkMode);
           // The audit names changed fields only; hint text stays out of the audit trail.
-          this.sourceAudit('create_source', created, identity, at, ['type', 'name', 'enabled', ...(hints === null ? [] : ['hints']), 'checkIntervalMinutes'], `${type}:${name}`);
-          return { value: { source: sourceView(this.sourceRow(created)!, now) }, version: this.bump() };
+          this.sourceAudit('create_source', created, identity, at, ['type', 'name', 'enabled', ...(hints === null ? [] : ['hints']), 'checkIntervalMinutes', ...(checkMode === SOURCE_CHECK_MODE_DEFAULT ? [] : ['checkMode'])], `${type}:${name}`);
+          return { value: { source: sourceView(this.sourceRow(created)!, now, undefined) }, version: this.bump() };
         }
         const key = sourceId.parse(id);
         if (action === 'update') {
@@ -783,23 +869,26 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
           // the rejected patch changes nothing else it carried (enabled, interval).
           if (update.hints !== undefined && update.expectedHints !== hints) throw new StoreError('source_conflict');
           const enabled = update.enabled ?? row.enabled === 1, nextHints = update.hints === undefined ? hints : update.hints;
-          const interval = update.checkIntervalMinutes ?? row.check_interval_minutes;
-          const enabledChanged = enabled !== (row.enabled === 1), hintsChanged = nextHints !== hints, intervalChanged = interval !== row.check_interval_minutes;
-          if (!enabledChanged && !hintsChanged && !intervalChanged) return { value: { source: sourceView(row, now) } };
+          const interval = update.checkIntervalMinutes ?? row.check_interval_minutes, mode = update.checkMode ?? row.check_mode;
+          const enabledChanged = enabled !== (row.enabled === 1), hintsChanged = nextHints !== hints, intervalChanged = interval !== row.check_interval_minutes, modeChanged = mode !== row.check_mode;
+          if (!enabledChanged && !hintsChanged && !intervalChanged && !modeChanged) return { value: { source: sourceView(row, now, this.pendingHandoff(key)) } };
           // Identity, task links, history, last attempt, last complete success and
           // checkpoint stay on the row; the next due time follows the new interval
           // from the stored last attempt.
-          sql.exec('UPDATE sources SET enabled = ?, hints = ?, check_interval_minutes = ?, updated_at = ? WHERE id = ?', enabled ? 1 : 0, nextHints, interval, at, key);
+          // An outstanding handoff stays open when the check mode changes; its answer is still recorded.
+          sql.exec('UPDATE sources SET enabled = ?, hints = ?, check_interval_minutes = ?, check_mode = ?, updated_at = ? WHERE id = ?', enabled ? 1 : 0, nextHints, interval, mode, at, key);
           if (enabledChanged) this.sourceAudit(enabled ? 'enable_source' : 'disable_source', key, identity, at, ['enabled'], `${row.type}:${row.name}`);
           if (hintsChanged) this.sourceAudit('update_source_hints', key, identity, at, ['hints'], `${row.type}:${row.name}`);
           if (intervalChanged) this.sourceAudit('set_source_interval', key, identity, at, ['checkIntervalMinutes'], `${row.check_interval_minutes}->${interval}`);
-          return { value: { source: sourceView(this.sourceRow(key)!, now) }, version: this.bump() };
+          if (modeChanged) this.sourceAudit('set_source_check_mode', key, identity, at, ['checkMode'], `${row.check_mode}->${mode}`);
+          return { value: { source: sourceView(this.sourceRow(key)!, now, this.pendingHandoff(key)) }, version: this.bump() };
         }
         deleteSourceArguments.parse(raw);
         const row = this.sourceRow(key) ?? this.missingSource(key);
         // Removes the row and its dashboard check history only. Audit rows, tasks
         // and their stored links remain; the tombstone keeps the last known name.
         sql.exec('DELETE FROM source_attempts WHERE source_id = ?', key);
+        sql.exec('DELETE FROM source_handoffs WHERE source_id = ?', key);
         sql.exec('DELETE FROM sources WHERE id = ?', key);
         sql.exec('INSERT OR REPLACE INTO deleted_sources (id, type, name, deleted_at) VALUES (?, ?, ?, ?)', key, row.type, row.name, at);
         this.sourceAudit('delete_source', key, identity, at, ['deleted'], `${row.type}:${row.name}`);
@@ -883,11 +972,11 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       const { includeDisabled = false, includeNotDue = false } = args as { includeDisabled?: boolean; includeNotDue?: boolean };
       return { sources: this.listSources(includeDisabled, includeNotDue) };
     }
-    if (tool === 'record_source_check') {
+    if (tool === 'record_source_check' || tool === 'start_source_handoff') {
       const check = args as RecordSourceCheck;
-      if (sourceCheckProblem(check)) throw new StoreError('invalid_arguments');
-      const result = this.ctx.storage.transactionSync(() => this.recordSourceCheck(check, identity));
-      await this.broadcast(result.version, []);
+      if (tool === 'record_source_check' && sourceCheckProblem(check)) throw new StoreError('invalid_arguments');
+      const result: { value: unknown; version?: number } = this.ctx.storage.transactionSync(() => tool === 'record_source_check' ? this.recordSourceCheck(check, identity) : this.startSourceHandoff(check.sourceId, identity));
+      if (result.version !== undefined) await this.broadcast(result.version, []);
       return result.value;
     }
     if (tool === 'get_record') {
@@ -971,9 +1060,9 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
         to.relationships.push(relationshipView(edge, to.id, from));
       }
     }
-    const now = this.sourceNow();
+    const now = this.sourceNow(), handoffs = this.pendingHandoffs();
     const sources = this.ctx.storage.sql.exec<SourceRow>('SELECT * FROM sources ORDER BY type, name, id').toArray()
-      .map(row => ({ ...sourceView(row, now), attempts: [] as SourceAttempt[] }));
+      .map(row => ({ ...sourceView(row, now, handoffs.get(row.id)), attempts: [] as SourceAttempt[] }));
     const sourcesById = new Map(sources.map(source => [source.id, source]));
     for (const row of this.ctx.storage.sql.exec<AttemptRow>('SELECT source_id, at, result, reason, note FROM source_attempts ORDER BY seq DESC')) {
       const source = sourcesById.get(row.source_id);

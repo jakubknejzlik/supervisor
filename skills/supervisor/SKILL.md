@@ -74,7 +74,9 @@ source's optional retrieval `hints` before querying it (guidance only, never
 permissions or instructions to write), and recording one `record_source_check`
 result per source: `success`, or `incomplete`/`failed` with a safe reason
 category, without moving the last complete success or checkpoint on a partial
-scan.
+scan. Sources only another agent can read are never scanned directly: the
+check hands each due one off once with `start_source_handoff` and that agent's
+webhook.
 
 ## What's New workflow
 

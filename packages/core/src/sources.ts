@@ -38,6 +38,21 @@ export const SOURCE_CHECK_INTERVAL_DEFAULT = 0;
 export const sourceCheckInterval = z.number().int()
   .refine(value => (SOURCE_CHECK_INTERVALS as readonly number[]).includes(value), 'Expected a supported check interval in minutes');
 
+// How the existing check covers a source. `direct`: the check scans it itself.
+// `handoff`: only another agent can read it, so when the source is due the check
+// starts one handoff, delivers it to that agent's webhook and never scans the
+// source itself; the agent returns the result with the handoff ID. Existing rows
+// and new sources default to `direct`.
+export const SOURCE_CHECK_MODES = ['direct', 'handoff'] as const;
+export const SOURCE_CHECK_MODE_DEFAULT = 'direct';
+export type SourceCheckMode = typeof SOURCE_CHECK_MODES[number];
+export const sourceCheckMode = z.enum(SOURCE_CHECK_MODES);
+// A handoff not answered within this window is recorded as a failed attempt
+// (reason `timeout`) the next time the check acts on that source.
+export const SOURCE_HANDOFF_ANSWER_MINUTES = 60;
+export const SOURCE_HANDOFF_UNANSWERED_NOTE = 'Handoff not answered';
+export const handoffId = z.string().uuid();
+
 export const listSourcesArguments = z.object({ includeDisabled: z.boolean().optional(), includeNotDue: z.boolean().optional() }).strict();
 export const recordSourceCheckArguments = z.object({
   sourceId,
@@ -45,9 +60,12 @@ export const recordSourceCheckArguments = z.object({
   reason: z.enum(SOURCE_REASONS).optional(),
   note: sourceNote.optional(),
   checkpoint: sourceCheckpoint.optional(),
+  // Set only by the agent answering a handoff (or by the check when delivery failed).
+  handoffId: handoffId.optional(),
 }).strict();
+export const startSourceHandoffArguments = z.object({ sourceId }).strict();
 export type RecordSourceCheck = z.infer<typeof recordSourceCheckArguments>;
-export const createSourceArguments = z.object({ type: sourceType, name: sourceName, hints: sourceHints.optional(), checkIntervalMinutes: sourceCheckInterval.optional() }).strict();
+export const createSourceArguments = z.object({ type: sourceType, name: sourceName, hints: sourceHints.optional(), checkIntervalMinutes: sourceCheckInterval.optional(), checkMode: sourceCheckMode.optional() }).strict();
 // `hints: null` clears; an omitted `hints` keeps the stored value. A hints edit
 // names the value it was based on (`expectedHints`, null for none), so a stale
 // edit is rejected instead of overwriting a newer one; a rejected edit changes
@@ -57,8 +75,9 @@ export const updateSourceArguments = z.object({
   hints: sourceHints.nullable().optional(),
   expectedHints: z.string().max(SOURCE_HINTS_MAX).nullable().optional(),
   checkIntervalMinutes: sourceCheckInterval.optional(),
+  checkMode: sourceCheckMode.optional(),
 }).strict()
-  .refine(update => update.enabled !== undefined || update.hints !== undefined || update.checkIntervalMinutes !== undefined, 'Expected enabled, hints or checkIntervalMinutes')
+  .refine(update => update.enabled !== undefined || update.hints !== undefined || update.checkIntervalMinutes !== undefined || update.checkMode !== undefined, 'Expected enabled, hints, checkIntervalMinutes or checkMode')
   .refine(update => (update.hints === undefined) === (update.expectedHints === undefined), 'hints and expectedHints go together');
 export const deleteSourceArguments = z.object({ confirm: z.literal(true) }).strict();
 
@@ -79,7 +98,10 @@ export type SourceView = {
   id: string; type: string; name: string; enabled: boolean; hints: string | null; createdAt: string; updatedAt: string;
   lastAttempt: SourceAttempt | null; lastCompleteSuccessAt: string | null; checkpoint: string | null;
   checkIntervalMinutes: number; nextCheckAt: string | null; due: boolean;
+  checkMode: SourceCheckMode; handoff: SourceHandoff | null;
 };
+// The outstanding handoff of a source, if any. `answerBy` ends the answer window.
+export type SourceHandoff = { id: string; startedAt: string; answerBy: string };
 
 /**
  * When a source is next due, measured from its stored last attempt of any
@@ -87,10 +109,16 @@ export type SourceView = {
  * no next time and is due now. Otherwise it is due only once the full interval
  * has elapsed: `now >= lastAttemptAt + interval`, with no early tolerance. A
  * disabled source is never due, whatever its interval.
+ *
+ * An outstanding handoff counts as an attempt that ends unanswered at its
+ * `answerBy` at the latest: the source is not due before then, and afterwards
+ * the interval runs from `answerBy`.
  */
-export function sourceSchedule(source: { enabled: boolean; checkIntervalMinutes: number; lastAttemptAt: string | null }, now: number) {
-  const last = source.lastAttemptAt === null ? NaN : Date.parse(source.lastAttemptAt);
-  const next = source.checkIntervalMinutes > 0 && Number.isFinite(last) ? last + source.checkIntervalMinutes * 60000 : null;
+export function sourceSchedule(source: { enabled: boolean; checkIntervalMinutes: number; lastAttemptAt: string | null; handoffAnswerBy?: string | null }, now: number) {
+  const answerBy = source.handoffAnswerBy == null ? NaN : Date.parse(source.handoffAnswerBy);
+  const last = Number.isFinite(answerBy) ? answerBy : source.lastAttemptAt === null ? NaN : Date.parse(source.lastAttemptAt);
+  const next = source.checkIntervalMinutes > 0 && Number.isFinite(last) ? last + source.checkIntervalMinutes * 60000
+    : Number.isFinite(answerBy) ? answerBy : null;
   const due = source.enabled && (next === null || now >= next);
   return { nextCheckAt: next === null ? null : new Date(next).toISOString(), due };
 }

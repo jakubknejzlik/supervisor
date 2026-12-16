@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dashboardData } from '../src/dashboard.ts';
 import { visibleSources, sourceLinkLabel, sourceHintsUpdate, sourceInterval, sourceIntervalLabel, SOURCE_CHECK_INTERVALS as DASHBOARD_INTERVALS, SOURCE_CHECK_INTERVAL_DEFAULT as DASHBOARD_DEFAULT } from '../../dashboard/src/app.js';
 import { schemas, isWrite } from '@supervisor/core/schema';
-import { SOURCE_ATTEMPTS_SHOWN, SOURCE_REASONS, SOURCE_HINTS_MAX, SOURCE_CHECK_INTERVALS, SOURCE_CHECK_INTERVAL_DEFAULT } from '@supervisor/core/sources';
+import { SOURCE_ATTEMPTS_SHOWN, SOURCE_REASONS, SOURCE_HINTS_MAX, SOURCE_CHECK_INTERVALS, SOURCE_CHECK_INTERVAL_DEFAULT, SOURCE_CHECK_MODES, SOURCE_CHECK_MODE_DEFAULT, SOURCE_HANDOFF_ANSWER_MINUTES, SOURCE_HANDOFF_UNANSWERED_NOTE } from '@supervisor/core/sources';
 import { dictionaries } from '@supervisor/core/i18n';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } }));
@@ -442,7 +442,7 @@ describe('source MCP contract and skill', () => {
   it('exposes a read-only list and a write-only check result tool with strict schemas', () => {
     expect(isWrite('list_sources')).toBe(false);
     expect(isWrite('record_source_check')).toBe(true);
-    expect(Object.keys(schemas.record_source_check.shape).sort()).toEqual(['checkpoint', 'note', 'reason', 'result', 'sourceId']);
+    expect(Object.keys(schemas.record_source_check.shape).sort()).toEqual(['checkpoint', 'handoffId', 'note', 'reason', 'result', 'sourceId']);
     expect(schemas.list_sources.safeParse({ includeDisabled: true, extra: 1 }).success).toBe(false);
     expect(schemas.list_sources.safeParse({ includeDisabled: true, includeNotDue: true }).success).toBe(true);
     expect(schemas.list_sources.safeParse({ includeNotDue: 'yes' }).success).toBe(false);
@@ -499,6 +499,8 @@ describe('source retrieval hints', () => {
       lastAttempt: { at: minutes(3), result: 'incomplete', reason: 'timeout', note: null }, lastCompleteSuccessAt: minutes(2), checkpoint: 'ts-2',
       // The same upgrade also adds the check interval: every check, as before.
       checkIntervalMinutes: 0, nextCheckAt: null, due: true,
+      // ...and the check mode: checked directly, as before, with no handoff.
+      checkMode: 'direct', handoff: null,
     });
     // Without hints the existing behaviour holds; adding them later keeps everything else.
     at(10);
@@ -698,5 +700,234 @@ describe('source hints together with the check interval', () => {
     expect(await selected()).toEqual([['Daily', 'Daily hints'], ['Every check', 'Every check hints'], ['No hints', null]]);
     // Its interval elapsed long ago, but a disabled source stays skipped.
     expect((await call('list_sources', { includeDisabled: true })).value.sources.find(source => source.name === 'Paused')).toMatchObject({ enabled: false, due: false, hints: 'Paused hints' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Webhook handoff: a source only another agent can read. The check hands each
+// due check off through a mock webhook receiver; the handoff agent returns the
+// result with the handoff ID. Synthetic sources, fixed clock, no live webhook.
+
+const handoffAgent = { ...writer, sub: 'sample-handoff-agent', email: 'handoff-agent@example.com' };
+function webhookReceiver() {
+  const deliveries = [];
+  return { deliveries, deliver: payload => { deliveries.push(structuredClone(payload)); } };
+}
+// One run of the existing check for handoff and direct sources: read the default
+// list once; hand off each listed handoff source (delivering only a newly started
+// handoff) and scan each direct source itself.
+async function checkRun({ call, check }, webhook, scanned) {
+  const listed = (await call('list_sources', {})).value.sources;
+  for (const source of listed) {
+    if (source.checkMode === 'handoff') {
+      const started = (await call('start_source_handoff', { sourceId: source.id })).value;
+      if (started.created) webhook.deliver({ handoffId: started.handoff.id, sourceId: source.id, type: source.type, name: source.name, hints: source.hints, checkpoint: source.checkpoint, answerBy: started.handoff.answerBy });
+      continue;
+    }
+    scanned.push(source.id);
+    await check(source.id, 'success');
+  }
+  return listed.map(source => source.name);
+}
+// The handoff agent answers a delivery with the handoff ID it received.
+const answer = ({ call }, delivery, result, extra = {}) => call('record_source_check', { sourceId: delivery.sourceId, handoffId: delivery.handoffId, result, ...extra }, handoffAgent);
+const attemptsOf = async (snapshot, id) => (await snapshot()).sourceCoverage.find(source => source.id === id).attempts;
+
+describe('webhook handoff of due source checks', () => {
+  it('marks a source for webhook handoff in the settings, validates the mode and audits the change', async () => {
+    const { add, manage, call, at, rows } = setup();
+    expect(SOURCE_CHECK_MODES).toEqual(['direct', 'handoff']);
+    const direct = await add('slack', 'Direct workspace');
+    expect(direct).toMatchObject({ checkMode: SOURCE_CHECK_MODE_DEFAULT, handoff: null });
+    const handoff = await add('slack', 'Handoff workspace', { checkMode: 'handoff' });
+    expect(handoff).toMatchObject({ checkMode: 'handoff', handoff: null, due: true });
+    at(1);
+    expect((await manage('update', direct.id, { checkMode: 'handoff' })).value.source).toMatchObject({ checkMode: 'handoff', updatedAt: minutes(1), lastAttempt: null });
+    at(2);
+    expect((await manage('update', direct.id, { checkMode: 'direct' })).value.source).toMatchObject({ checkMode: 'direct', updatedAt: minutes(2) });
+    // Same value: no-op.
+    expect((await manage('update', direct.id, { checkMode: 'direct' })).value.source.updatedAt).toBe(minutes(2));
+    const stored = rows('sources');
+    for (const body of [{ checkMode: 'webhook' }, { checkMode: null }, { checkMode: 'handoff', webhookUrl: 'https://hooks.example.com/x' }]) {
+      expect((await manage('update', direct.id, body)).error, JSON.stringify(body)).toEqual({ error: 'invalid_arguments' });
+    }
+    expect((await manage('create', null, { type: 'slack', name: 'Bad', checkMode: 'webhook_agent' })).error).toEqual({ error: 'invalid_arguments' });
+    expect(rows('sources')).toEqual(stored);
+    expect((await call('get_audit', { recordId: `source:${direct.id}` })).value.map(row => [row.tool, row.changedFields, row.note])).toEqual([
+      ['set_source_check_mode', ['checkMode'], 'handoff->direct'], ['set_source_check_mode', ['checkMode'], 'direct->handoff'],
+      ['create_source', ['type', 'name', 'enabled', 'checkIntervalMinutes'], 'slack:Direct workspace'],
+    ]);
+    expect((await call('get_audit', { recordId: `source:${handoff.id}` })).value[0].changedFields).toEqual(['type', 'name', 'enabled', 'checkIntervalMinutes', 'checkMode']);
+  });
+
+  it('hands a due source off with one webhook call instead of checking it, and records the returned result once', async () => {
+    const env = setup(), { add, call, check, at, snapshot, rows, broadcasts } = env;
+    const webhook = webhookReceiver(), scanned = [];
+    const remote = await add('slack', 'Handoff workspace', { checkMode: 'handoff', checkIntervalMinutes: 60, hints: 'Read #project-updates.' });
+    const local = await add('email', 'Direct inbox');
+
+    // Due now: one webhook handoff and no direct check of that source.
+    at(0);
+    expect(await checkRun(env, webhook, scanned)).toEqual(['Direct inbox', 'Handoff workspace']);
+    expect(scanned).toEqual([local.id]);
+    expect(webhook.deliveries).toHaveLength(1);
+    const [delivery] = webhook.deliveries;
+    expect(delivery).toEqual({ handoffId: expect.any(String), sourceId: remote.id, type: 'slack', name: 'Handoff workspace', hints: 'Read #project-updates.', checkpoint: null, answerBy: minutes(SOURCE_HANDOFF_ANSWER_MINUTES) });
+    expect(delivery.handoffId).toMatch(/^[0-9a-f-]{36}$/);
+    const outstanding = { id: delivery.handoffId, startedAt: minutes(0), answerBy: minutes(SOURCE_HANDOFF_ANSWER_MINUTES) };
+    // Starting a handoff is not an attempt: no history and no last attempt yet.
+    expect((await call('list_sources', { includeNotDue: true })).value.sources.find(source => source.id === remote.id)).toMatchObject({
+      handoff: outstanding, due: false, lastAttempt: null, nextCheckAt: minutes(SOURCE_HANDOFF_ANSWER_MINUTES + 60),
+    });
+    expect(rows('source_attempts', `WHERE source_id = '${remote.id}'`)).toEqual([]);
+
+    // An overlapping check while the handoff is outstanding: no direct check and no second handoff.
+    at(5);
+    expect(await checkRun(env, webhook, scanned)).toEqual(['Direct inbox']);
+    expect(scanned).toEqual([local.id, local.id]);
+    expect(webhook.deliveries).toHaveLength(1);
+    expect((await call('start_source_handoff', { sourceId: remote.id })).value).toMatchObject({ created: false, handoff: outstanding });
+    expect((await check(remote.id, 'success')).error).toEqual({ error: 'handoff_required' });
+
+    // The receiver retries the same delivery; the agent returns the same result for each.
+    webhook.deliver(delivery);
+    at(10);
+    const first = (await answer(env, webhook.deliveries[0], 'success', { checkpoint: 'ts-10' })).value;
+    expect(first.attempt).toEqual({ at: minutes(10), result: 'success', reason: null, note: null });
+    const auditCount = (await call('get_audit', {})).value.length, versions = broadcasts.length, stored = rows('sources');
+    at(11);
+    const repeated = (await answer(env, webhook.deliveries[1], 'success', { checkpoint: 'ts-10' })).value;
+    expect(repeated).toMatchObject({ duplicate: true, attempt: first.attempt });
+    expect((await call('get_audit', {})).value).toHaveLength(auditCount);
+    expect(broadcasts).toHaveLength(versions);
+    expect(rows('sources')).toEqual(stored);
+
+    // Read back: the same attempt history and last complete success fields as a direct check.
+    const row = (await call('list_sources', { includeNotDue: true })).value.sources.find(source => source.id === remote.id);
+    expect(row).toMatchObject({ lastAttempt: first.attempt, lastCompleteSuccessAt: minutes(10), checkpoint: 'ts-10', handoff: null, due: false, nextCheckAt: minutes(70) });
+    expect(await attemptsOf(snapshot, remote.id)).toEqual([first.attempt]);
+    expect(rows('source_attempts', `WHERE source_id = '${remote.id}'`)).toHaveLength(1);
+    // A different return for the closed handoff changes nothing.
+    expect((await answer(env, delivery, 'failed', { reason: 'auth' })).error).toEqual({ error: 'handoff_closed' });
+    expect(rows('sources')).toEqual(stored);
+    expect((await call('get_audit', { recordId: `source:${remote.id}` })).value.map(entry => [entry.tool, entry.actor, entry.changedFields])).toEqual([
+      ['record_source_check', 'handoff-agent@example.com', ['lastAttempt', 'lastCompleteSuccessAt', 'checkpoint', 'handoff']],
+      ['start_source_handoff', 'agent@example.com', ['handoff']],
+      ['create_source', 'agent@example.com', ['type', 'name', 'enabled', 'hints', 'checkIntervalMinutes', 'checkMode']],
+    ]);
+
+    // Not due before its interval; once due, the next check starts exactly one new handoff.
+    at(69);
+    await checkRun(env, webhook, scanned);
+    expect(webhook.deliveries).toHaveLength(2);
+    at(70);
+    await checkRun(env, webhook, scanned);
+    expect(webhook.deliveries).toHaveLength(3);
+    expect(webhook.deliveries[2]).toMatchObject({ sourceId: remote.id, checkpoint: 'ts-10' });
+    expect(webhook.deliveries[2].handoffId).not.toBe(delivery.handoffId);
+    expect(scanned.filter(id => id === remote.id)).toEqual([]);
+  });
+
+  it('records an unanswered or failed handoff as the result of that attempt without moving the last complete success', async () => {
+    const env = setup(), { add, call, at, snapshot } = env;
+    const webhook = webhookReceiver(), scanned = [];
+    const remote = await add('jira', 'Handoff Jira', { checkMode: 'handoff' });
+    at(0);
+    await checkRun(env, webhook, scanned);
+    at(5);
+    const success = (await answer(env, webhook.deliveries[0], 'success', { checkpoint: 'ts-5' })).value.attempt;
+
+    // Every check: the next run hands off again; nobody answers.
+    at(10);
+    await checkRun(env, webhook, scanned);
+    const unanswered = webhook.deliveries[1];
+    at(10 + SOURCE_HANDOFF_ANSWER_MINUTES - 1);
+    await checkRun(env, webhook, scanned);
+    expect(webhook.deliveries).toHaveLength(2);
+    // Once the answer window has passed, the next check records the unanswered
+    // handoff as that attempt's result, then starts the next handoff.
+    at(10 + SOURCE_HANDOFF_ANSWER_MINUTES + 5);
+    expect(await checkRun(env, webhook, scanned)).toEqual(['Handoff Jira']);
+    expect(webhook.deliveries).toHaveLength(3);
+    const timedOut = { at: minutes(10 + SOURCE_HANDOFF_ANSWER_MINUTES), result: 'failed', reason: 'timeout', note: SOURCE_HANDOFF_UNANSWERED_NOTE };
+    expect((await call('list_sources', { includeNotDue: true })).value.sources[0]).toMatchObject({
+      lastAttempt: timedOut, lastCompleteSuccessAt: minutes(5), checkpoint: 'ts-5', handoff: { id: webhook.deliveries[2].handoffId },
+    });
+    // A late answer to the unanswered handoff is not recorded.
+    expect((await answer(env, unanswered, 'success', { checkpoint: 'ts-late' })).error).toEqual({ error: 'handoff_closed' });
+
+    // The check could not deliver the next handoff: it records that failure for the handoff.
+    const failedDelivery = webhook.deliveries[2];
+    at(80);
+    const failed = (await call('record_source_check', { sourceId: remote.id, handoffId: failedDelivery.handoffId, result: 'failed', reason: 'network', note: 'Handoff delivery failed' })).value;
+    expect(failed.source).toMatchObject({ lastAttempt: { at: minutes(80), result: 'failed', reason: 'network' }, lastCompleteSuccessAt: minutes(5), checkpoint: 'ts-5', handoff: null });
+    // If the agent got it after all, its answer comes too late for this handoff.
+    expect((await answer(env, failedDelivery, 'success', { checkpoint: 'ts-81' })).error).toEqual({ error: 'handoff_closed' });
+
+    expect(await attemptsOf(snapshot, remote.id)).toEqual([failed.attempt, timedOut, success]);
+    expect((await call('get_audit', { recordId: `source:${remote.id}` })).value.map(entry => [entry.tool, entry.note]).slice(0, 4)).toEqual([
+      ['record_source_check', 'failed:network'], ['start_source_handoff', `handoff:${failedDelivery.handoffId}`], ['handoff_unanswered', 'failed:timeout'], ['start_source_handoff', `handoff:${unanswered.handoffId}`],
+    ]);
+  });
+
+  it('rejects handoffs and results that do not belong to an outstanding handoff of a handoff source', async () => {
+    const env = setup(), { add, manage, call, check, at, rows } = env;
+    const remote = await add('slack', 'Handoff workspace', { checkMode: 'handoff', checkIntervalMinutes: 1440 });
+    const other = await add('slack', 'Other handoff workspace', { checkMode: 'handoff' });
+    const local = await add('email', 'Direct inbox');
+    expect((await call('start_source_handoff', { sourceId: local.id })).error).toEqual({ error: 'handoff_not_configured' });
+    expect((await call('start_source_handoff', { sourceId: remote.id }, reader)).error).toEqual({ error: 'insufficient_scope' });
+    for (const args of [{}, { sourceId: 'not-a-uuid' }, { sourceId: remote.id, extra: 1 }]) expect((await call('start_source_handoff', args)).error).toEqual({ error: 'invalid_arguments' });
+    expect((await call('start_source_handoff', { sourceId: crypto.randomUUID() })).error).toEqual({ error: 'source_not_found' });
+
+    const started = (await call('start_source_handoff', { sourceId: remote.id })).value;
+    expect(started).toMatchObject({ created: true, handoff: { startedAt: minutes(0) }, source: { id: remote.id, due: false } });
+    const otherStarted = (await call('start_source_handoff', { sourceId: other.id })).value.handoff;
+    const before = rows('sources'), attempts = rows('source_attempts');
+    // Unknown handoffs and a handoff of another source are rejected without any write.
+    expect((await call('record_source_check', { sourceId: remote.id, handoffId: crypto.randomUUID(), result: 'success' })).error).toEqual({ error: 'handoff_not_found' });
+    expect((await call('record_source_check', { sourceId: remote.id, handoffId: otherStarted.id, result: 'success' })).error).toEqual({ error: 'handoff_not_found' });
+    expect((await call('record_source_check', { sourceId: remote.id, handoffId: started.handoff.id, result: 'failed' })).error).toEqual({ error: 'invalid_arguments' });
+    expect((await call('record_source_check', { sourceId: remote.id, handoffId: 'not-a-uuid', result: 'success' })).error).toEqual({ error: 'invalid_arguments' });
+    // Switched back to direct, the outstanding handoff still blocks a parallel direct check.
+    await manage('update', remote.id, { checkMode: 'direct' });
+    expect((await call('list_sources', {})).value.sources.map(source => source.id)).not.toContain(remote.id);
+    expect((await check(remote.id, 'success')).error).toEqual({ error: 'handoff_outstanding' });
+    expect(rows('source_attempts')).toEqual(attempts);
+    expect(rows('sources').map(({ updated_at, check_mode, ...row }) => row)).toEqual(before.map(({ updated_at, check_mode, ...row }) => row));
+    // Its answer is still recorded, even with the source disabled meanwhile.
+    await manage('update', remote.id, { enabled: false });
+    at(30);
+    expect((await call('record_source_check', { sourceId: remote.id, handoffId: started.handoff.id, result: 'incomplete', reason: 'rate_limit' }, handoffAgent)).value.source)
+      .toMatchObject({ enabled: false, handoff: null, lastAttempt: { at: minutes(30), result: 'incomplete' }, lastCompleteSuccessAt: null });
+    // A disabled or not-yet-due handoff source gets no handoff, and nothing is written.
+    await manage('update', remote.id, { checkMode: 'handoff' });
+    const audit = (await call('get_audit', {})).value.length;
+    expect((await call('start_source_handoff', { sourceId: remote.id })).value).toMatchObject({ created: false, handoff: null });
+    await manage('update', remote.id, { enabled: true });
+    expect((await call('start_source_handoff', { sourceId: remote.id })).value).toMatchObject({ created: false, handoff: null, source: { due: false, nextCheckAt: minutes(30 + 1440) } });
+    expect((await call('get_audit', {})).value).toHaveLength(audit + 1);
+
+    // Past the answer window, a direct check of a source switched to direct first records the unanswered handoff.
+    await manage('update', other.id, { checkMode: 'direct' });
+    at(SOURCE_HANDOFF_ANSWER_MINUTES + 1);
+    expect((await call('list_sources', {})).value.sources.map(source => source.id)).toContain(other.id);
+    expect((await check(other.id, 'success')).value.source).toMatchObject({ lastAttempt: { at: minutes(SOURCE_HANDOFF_ANSWER_MINUTES + 1), result: 'success' }, handoff: null });
+    expect(rows('source_attempts', `WHERE source_id = '${other.id}'`).map(row => [row.at, row.result, row.reason])).toEqual([
+      [minutes(SOURCE_HANDOFF_ANSWER_MINUTES), 'failed', 'timeout'], [minutes(SOURCE_HANDOFF_ANSWER_MINUTES + 1), 'success', null],
+    ]);
+
+    // Deleting a source drops its handoffs; a late answer reports the deletion.
+    const last = (await call('start_source_handoff', { sourceId: (await add('jira', 'Deleted later', { checkMode: 'handoff' })).id })).value;
+    await manage('delete', last.source.id, { confirm: true });
+    expect(rows('source_handoffs', `WHERE source_id = '${last.source.id}'`)).toEqual([]);
+    expect((await call('record_source_check', { sourceId: last.source.id, handoffId: last.handoff.id, result: 'success' }, handoffAgent)).error).toEqual({ error: 'source_deleted' });
+  });
+
+  it('documents the handoff in the contract and the shared skill', () => {
+    const contract = readFileSync('docs/mcp-contract.md', 'utf8'), workflow = readFileSync('skills/supervisor/sources.md', 'utf8');
+    for (const text of ['### Webhook handoff', 'start_source_handoff', 'handoffId', 'checkMode', 'handoff_closed', 'handoff_outstanding', 'handoff_required', 'set_source_check_mode', 'handoff_unanswered']) expect(contract).toContain(text);
+    for (const text of ['## Hand off sources checked by another agent', 'start_source_handoff', '`created`', 'handoffId', 'Never scan a handoff source yourself']) expect(workflow).toContain(text);
+    expect(readFileSync('docs/setup.md', 'utf8')).toContain('record_source_check, start_source_handoff');
   });
 });

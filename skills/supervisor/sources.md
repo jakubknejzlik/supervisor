@@ -27,9 +27,12 @@ Do not pass `includeNotDue` either, do not scan a source that is not listed, and
 record nothing for it. Never change a source's interval.
 
 Each source has an `id`, `type`, `name`, optional `hints`, its last attempt,
-`lastCompleteSuccessAt`, `checkpoint`, `checkIntervalMinutes` and
-`nextCheckAt`. The checkpoint is the resume position of the last complete scan,
-for example a message timestamp or cursor; scan from it when it is set.
+`lastCompleteSuccessAt`, `checkpoint`, `checkIntervalMinutes`, `nextCheckAt`,
+`checkMode` and `handoff`. A source with `checkMode` `handoff` can only be read
+by another agent: never scan it yourself, hand it off instead as described in
+[Hand off sources checked by another agent](sources.md#hand-off-sources-checked-by-another-agent).
+The checkpoint is the resume position of the last complete scan, for example a
+message timestamp or cursor; scan from it when it is set.
 
 ## Read the source's hints before querying it
 
@@ -88,6 +91,53 @@ for it with `record_source_check`. The server stores the time.
   {"tool": "record_source_check", "arguments": {"sourceId": "00000000-0000-4000-8000-000000000001", "result": "failed", "reason": "auth"}}
   ```
 
+## Hand off sources checked by another agent
+
+Some sources can only be read by another agent, which takes the check over
+through its webhook. The dashboard owner marks such a source with `checkMode`
+`handoff`; the webhook address and any access belong to your environment, never
+to Supervisor. Never scan a handoff source yourself, and never record a result
+for it without its handoff ID.
+
+For each listed source with `checkMode` `handoff`, start its handoff instead of
+scanning it:
+
+  ```json
+  {"tool": "start_source_handoff", "arguments": {"sourceId": "00000000-0000-4000-8000-000000000001"}}
+  ```
+
+- `created` is `true`: deliver this handoff once to the agent's webhook with
+  `handoffId` (the returned `handoff.id`), `sourceId`, `type`, `name`, `hints`,
+  `checkpoint` and `answerBy`. Retrying a failed delivery of the same handoff is
+  fine; always resend the same `handoffId`.
+- `created` is `false`: a handoff is already outstanding (or the source is not
+  due). Send nothing and record nothing for that source in this check.
+
+The other agent scans the source, applying its hints, and returns the result
+with the same `handoffId`. Its result follows the same rules as a direct one
+and is recorded once per handoff; repeating the same answer is acknowledged
+without a second attempt:
+
+  ```json
+  {"tool": "record_source_check", "arguments": {"sourceId": "00000000-0000-4000-8000-000000000001", "handoffId": "00000000-0000-4000-8000-000000000001", "result": "success", "checkpoint": "1764576000.000100"}}
+  ```
+
+If you cannot deliver the handoff, record that failure yourself with the same
+`handoffId`, for example `network` when the webhook could not be reached or
+`no_access` when no webhook is available for this source:
+
+  ```json
+  {"tool": "record_source_check", "arguments": {"sourceId": "00000000-0000-4000-8000-000000000001", "handoffId": "00000000-0000-4000-8000-000000000001", "result": "failed", "reason": "network", "note": "Handoff delivery failed"}}
+  ```
+
+A handoff that is not answered by `answerBy` is recorded by the server as a
+`failed` attempt with reason `timeout` the next time you start a handoff for
+that source; then a new handoff starts when the source is due. Do not record
+the timeout yourself. `handoff_closed` means that handoff already has its
+result: drop the late answer. `handoff_required` or `handoff_outstanding` means
+a direct result was sent for a source that must not be checked directly now:
+do not retry it.
+
 ## Safe reasons
 
 An incomplete or failed attempt requires one `reason` category:
@@ -121,4 +171,5 @@ tokens, email addresses or message content in a note.
   deleted, and the dashboard shows it as a deleted source with its last known
   name.
 - Report per source what was recorded: result, reason and whether the last
-  complete success moved.
+  complete success moved. For a handoff source, report whether a handoff was
+  delivered or was already outstanding.
