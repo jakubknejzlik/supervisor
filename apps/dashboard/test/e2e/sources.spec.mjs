@@ -267,87 +267,102 @@ test('sources: a delayed hints save keeps text typed meanwhile and never closes 
     external.push(route.request().url()); return route.abort();
   });
   const stored = async id => (await (await mf.dispatchFetch(new URL('/api/data.json', base), { headers: { 'Cf-Access-Jwt-Assertion': token } })).json()).sourceCoverage.find(row => row.id === id).hints;
+  let page = null, gate = null, release = () => {};
+  const hold = () => { let done; gate = { held: new Promise(resolve => { done = resolve; }) }; release = () => { gate = null; done(); }; };
   try {
     await stub.setSourceNow(T0);
     const created = await mf.dispatchFetch(new URL('/api/sources', base), { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': token, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'slack', name: 'Delayed workspace', hints: HINTS }) });
     expect(created.status).toBe(201);
     const { id } = (await created.json()).source;
-    const page = await context.newPage();
+    page = await context.newPage();
     page.on('pageerror', error => errors.push(error.message));
-    // Each PATCH reaches the server at once, but its response is held until released.
+    // While a gate is held, each PATCH is recorded but reaches the server only on
+    // release, so the stored hints show whether a save is still in flight.
     const patches = [];
-    let gate = null;
     await page.route(url => url.pathname.startsWith('/api/sources/'), async route => {
       if (route.request().method() !== 'PATCH') return route.continue();
       patches.push(route.request().postDataJSON());
-      const response = await route.fetch();
       if (gate) await gate.held;
-      return route.fulfill({ response });
+      return route.continue();
     });
-    const hold = () => { let release; gate = { held: new Promise(done => { release = done; }) }; return () => { gate = null; release(); }; };
     await page.addInitScript(() => localStorage.setItem('supervisor.locale', 'en'));
     await page.goto(base);
     const section = page.getByRole('region', { name: 'Sources', exact: true });
     await section.getByRole('button', { name: 'Delayed workspace', exact: true }).click();
     const detail = page.getByRole('region', { name: 'Check history: Delayed workspace' });
     const shown = detail.locator('.source-hints-text'), editor = detail.getByLabel('Retrieval hints', { exact: true });
-    const save = detail.getByRole('button', { name: 'Save hints' });
-    // Release the held response and let the dashboard finish handling it, so an
-    // editor that is still open afterwards was not merely not closed yet.
-    const settle = async release => {
-      await section.getByRole('status').evaluate(node => { node.textContent = ''; });
+    const save = detail.getByRole('button', { name: 'Save hints' }), status = section.getByRole('status');
+    // Release the held save and let the dashboard finish handling its response, so
+    // an editor that is still open afterwards was not merely not closed yet.
+    const settle = async () => {
+      await status.evaluate(node => { node.textContent = ''; });
       release();
-      await expect(section.getByRole('status')).toHaveText('Hints saved');
+      await expect(status).toHaveText('Hints saved');
       await page.waitForTimeout(750);
     };
 
     // 1. Typing while the save is in flight: the typed text is kept and saved next.
     await detail.getByRole('button', { name: 'Edit hints: Delayed workspace' }).click();
     await editor.fill('First draft');
-    let release = hold();
+    hold();
     await save.click();
     await expect.poll(() => patches.length).toBe(1);
     await expect(save).toHaveAttribute('aria-disabled', 'true');
-    // The live refresh shows the stored text before the held response arrives.
-    await expect.poll(() => shown.evaluate(node => node.textContent)).toBe('First draft');
+    expect(await stored(id)).toBe(HINTS);
     await editor.press('End');
     await editor.pressSequentially(' plus more');
     // A second submit during the save sends nothing (forced: the button is aria-disabled).
     await save.click({ force: true });
     await page.waitForTimeout(250);
     expect(patches).toHaveLength(1);
-    await settle(release);
+    await settle();
+    expect(await stored(id)).toBe('First draft');
+    await expect.poll(() => shown.evaluate(node => node.textContent)).toBe('First draft');
     await expect(editor).toHaveValue('First draft plus more');
     await expect(save).not.toHaveAttribute('aria-disabled');
-    expect(await stored(id)).toBe('First draft');
     // The kept text is based on the hints just saved, so saving it is not a stale edit.
     await save.click();
     await expect(editor).toHaveCount(0);
     expect(patches[1]).toEqual({ hints: 'First draft plus more', expectedHints: 'First draft' });
     expect(await stored(id)).toBe('First draft plus more');
 
-    // 2. Cancel and reopen while the save is in flight: the stale response leaves the new editor open.
+    // 2. Cancel and reopen while the save is in flight: the stale response neither
+    // closes the new editor nor rebases it, so its save is checked against the
+    // hints it was opened with.
     await detail.getByRole('button', { name: 'Edit hints: Delayed workspace' }).click();
     await editor.fill('Second draft');
-    release = hold();
+    hold();
     await save.click();
     await expect.poll(() => patches.length).toBe(3);
-    await expect.poll(() => shown.evaluate(node => node.textContent)).toBe('Second draft');
     await detail.getByRole('button', { name: 'Cancel' }).click();
     await expect(editor).toHaveCount(0);
     await detail.getByRole('button', { name: 'Edit hints: Delayed workspace' }).click();
-    await expect(editor).toHaveValue('Second draft');
+    await expect(editor).toHaveValue('First draft plus more');
     await editor.press('End');
     await editor.pressSequentially(' reopened');
-    await settle(release);
-    await expect(editor).toHaveValue('Second draft reopened');
+    await settle();
+    expect(await stored(id)).toBe('Second draft');
+    await expect.poll(() => shown.evaluate(node => node.textContent)).toBe('Second draft');
+    await expect(editor).toHaveValue('First draft plus more reopened');
     await expect(editor).toBeFocused();
     await save.click();
+    await expect(status).toHaveText('The hints were changed elsewhere. Your text is kept; review the saved hints and save again to replace them.');
+    await expect(editor).toHaveValue('First draft plus more reopened');
+    expect(patches[3]).toEqual({ hints: 'First draft plus more reopened', expectedHints: 'First draft plus more' });
+    expect(await stored(id)).toBe('Second draft');
+    await save.click();
+    await expect(status).toHaveText('Hints saved');
     await expect(editor).toHaveCount(0);
-    expect(patches[3]).toEqual({ hints: 'Second draft reopened', expectedHints: 'Second draft' });
-    expect(await stored(id)).toBe('Second draft reopened');
-    expect(patches).toHaveLength(4);
+    expect(patches[4]).toEqual({ hints: 'First draft plus more reopened', expectedHints: 'Second draft' });
+    expect(await stored(id)).toBe('First draft plus more reopened');
+    expect(patches).toHaveLength(5);
     expect(errors).toEqual([]);
     expect(external).toEqual([]);
-  } finally { await context.close(); await mf.dispose(); }
+  } finally {
+    // A failed step must not leave a save held: the context close would then wait
+    // for it until the test timeout and hide the failing assertion.
+    release();
+    await page?.unrouteAll({ behavior: 'ignoreErrors' });
+    await context.close(); await mf.dispose();
+  }
 });
