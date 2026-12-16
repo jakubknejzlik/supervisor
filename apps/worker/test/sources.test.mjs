@@ -331,13 +331,51 @@ describe('source check interval', () => {
     expect((await call('list_sources', { includeDisabled: true })).value.sources.find(source => source.name === 'Paused')).toMatchObject({ enabled: false, due: false, nextCheckAt: minutes(60) });
   });
 
-  it('treats a run starting up to five minutes early as due so scheduler jitter does not skip an hourly source', async () => {
+  it('selects an hourly source only once the full hour has elapsed since its stored last attempt', async () => {
     const { add, check, at, call, store } = setup();
     const hourly = await add('slack', 'Hourly', { checkIntervalMinutes: 60 });
-    store.clock = T0 + 30000; await check(hourly.id, 'success');
-    const due = async () => (await call('list_sources', { includeNotDue: true })).value.sources[0];
-    at(54); expect(await due()).toMatchObject({ due: false, nextCheckAt: new Date(T0 + 30000 + 3600000).toISOString() });
-    at(56); expect((await due()).due).toBe(true);
+    at(0); await check(hourly.id, 'success');
+    const view = async () => (await call('list_sources', { includeNotDue: true })).value.sources[0];
+    const selected = async () => (await call('list_sources', {})).value.sources.map(source => source.id);
+    for (const ms of [59 * 60000, 60 * 60000 - 1]) {
+      store.clock = T0 + ms;
+      expect(await view(), String(ms)).toMatchObject({ lastAttempt: { at: minutes(0) }, nextCheckAt: minutes(60), due: false });
+      expect(await selected(), String(ms)).toEqual([]);
+    }
+    at(60);
+    expect(await view()).toMatchObject({ nextCheckAt: minutes(60), due: true });
+    expect(await selected()).toEqual([hourly.id]);
+  });
+
+  it('measures the next due time from the stored attempt time when a check takes longer than ten minutes', async () => {
+    const { add, check, at, call } = setup();
+    const hourly = await add('slack', 'Hourly', { checkIntervalMinutes: 60 });
+    const selected = async () => (await call('list_sources', {})).value.sources.map(source => source.id);
+    // The run starts at T and lists the source; its slow scan records the attempt at T+12 min.
+    at(0); expect(await selected()).toEqual([hourly.id]);
+    at(12); await check(hourly.id, 'success');
+    at(60);
+    expect((await call('list_sources', { includeNotDue: true })).value.sources[0]).toMatchObject({ lastAttempt: { at: minutes(12) }, nextCheckAt: minutes(72), due: false });
+    expect(await selected()).toEqual([]);
+    at(72); expect(await selected()).toEqual([hourly.id]);
+
+    // Hourly runs whose checks each take 12 minutes: no run selects the source before its interval elapsed.
+    const fresh = setup();
+    const source = await fresh.add('slack', 'Hourly', { checkIntervalMinutes: 60 });
+    const runs = [];
+    let lastAttempt = null;
+    for (let hour = 0; hour < 24; hour++) {
+      fresh.at(hour * 60);
+      const listed = (await fresh.call('list_sources', {})).value.sources.map(item => item.id);
+      if (!listed.length) continue;
+      expect(listed).toEqual([source.id]);
+      if (lastAttempt !== null) expect(hour * 60 - lastAttempt, `hour ${hour}`).toBeGreaterThanOrEqual(60);
+      runs.push(hour);
+      lastAttempt = hour * 60 + 12;
+      fresh.at(lastAttempt); await fresh.check(source.id, 'success');
+    }
+    expect(runs).toEqual([0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22]);
+    expect(fresh.rows('source_attempts')).toHaveLength(12);
   });
 
   it('keeps migrated sources without an interval on every check, so their selection frequency is unchanged', async () => {

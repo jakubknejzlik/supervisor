@@ -29,9 +29,6 @@ export const sourceCheckpoint = z.string().regex(/^[\x21-\x7e]+$/).max(SOURCE_CH
 // asks for due sources and scans only those.
 export const SOURCE_CHECK_INTERVALS = [0, 60, 180, 360, 720, 1440, 10080] as const;
 export const SOURCE_CHECK_INTERVAL_DEFAULT = 0;
-// A run that starts slightly early (scheduler jitter) still counts as due, so
-// an hourly source checked by an hourly run is not skipped every other hour.
-export const SOURCE_DUE_TOLERANCE_MINUTES = 5;
 export const sourceCheckInterval = z.number().int()
   .refine(value => (SOURCE_CHECK_INTERVALS as readonly number[]).includes(value), 'Expected a supported check interval in minutes');
 
@@ -69,14 +66,16 @@ export type SourceView = {
 };
 
 /**
- * When a source is next due, measured from its last attempt of any result. A
- * source with interval 0 ("every check") or without any attempt has no next
- * time and is due now. A disabled source is never due, whatever its interval.
+ * When a source is next due, measured from its stored last attempt of any
+ * result. A source with interval 0 ("every check") or without any attempt has
+ * no next time and is due now. Otherwise it is due only once the full interval
+ * has elapsed: `now >= lastAttemptAt + interval`, with no early tolerance. A
+ * disabled source is never due, whatever its interval.
  */
 export function sourceSchedule(source: { enabled: boolean; checkIntervalMinutes: number; lastAttemptAt: string | null }, now: number) {
   const last = source.lastAttemptAt === null ? NaN : Date.parse(source.lastAttemptAt);
   const next = source.checkIntervalMinutes > 0 && Number.isFinite(last) ? last + source.checkIntervalMinutes * 60000 : null;
-  const due = source.enabled && (next === null || now >= next - SOURCE_DUE_TOLERANCE_MINUTES * 60000);
+  const due = source.enabled && (next === null || now >= next);
   return { nextCheckAt: next === null ? null : new Date(next).toISOString(), due };
 }
 // A task's link to the registry, resolved at read time. A deleted source keeps

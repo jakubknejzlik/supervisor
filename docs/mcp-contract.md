@@ -501,12 +501,12 @@ adds disabled sources. Each source is:
 Each source stores `checkIntervalMinutes`: `0` (every check), `60`, `180`,
 `360`, `720`, `1440` (daily) or `10080` (weekly). There is no scheduler; the
 existing check reads the default list on every run. A source is due when it is
-enabled and either its interval is `0`, it has no attempt yet, or at least the
-interval has elapsed since its last attempt of any result. `nextCheckAt` is the
-last attempt time plus the interval, or `null` when the source is due on every
-check or has no attempt. A run that starts up to 5 minutes before
-`nextCheckAt` still counts as due, so scheduler jitter does not skip an hourly
-source on an hourly run. `due` is computed at read time and is always `false`
+enabled and either its interval is `0`, it has no attempt yet, or the full
+interval has elapsed since its stored last attempt of any result
+(`now >= lastAttempt.at + interval`). `nextCheckAt` is the stored last attempt
+time plus the interval, or `null` when the source is due on every check or has
+no attempt. A source is never selected before `nextCheckAt`. `due` is computed
+at read time and is always `false`
 for a disabled source. With an hourly check, a daily source is attempted once
 per 24 runs and an hourly source on every run.
 
