@@ -484,13 +484,27 @@ characters, no control characters). Each Slack workspace, email account and
 Jira instance is its own row with a server-generated UUID `id`. Rows carry no
 integration-specific fields, tokens or credentials.
 
+Each source has a check interval, `checkIntervalMinutes`: `0` (every check
+run), `60`, `180`, `360`, `720`, `1440` (daily) or `10080` (weekly). The existing
+check honours it; there is no separate scheduler. `0` is the default for a new
+source and the value given to sources created before intervals existed, so their
+effective frequency is unchanged until someone changes it. `nextDueAt` is the
+last attempt (any result) plus the interval, or `null` when the interval is `0`
+or the source was never attempted.
+
 `list_sources` (`supervisor:read`, read-only) accepts optional
-`includeDisabled` and returns `{"sources": [...]}` ordered by type, name and
-ID. Without `includeDisabled` it lists enabled sources only, so a check that
-reads the default list skips disabled sources. Each source is:
+`includeDisabled` and `includeNotDue` and returns `{"sources": [...]}` ordered
+by type, name and ID. The default list is the set the existing check scans:
+enabled sources that are due, meaning `nextDueAt` is `null` or at most 10 minutes
+away. The tolerance covers the scan time between listing a source and recording
+its attempt, so an hourly source stays on every hourly run. Sources not yet due
+are skipped without recording an attempt; disabled sources are skipped
+regardless of their interval. `includeNotDue` adds enabled sources that are not
+yet due; `includeDisabled` adds disabled sources. Both are for inspection, not
+for a check. Each source is:
 
 ```json
-{"id":"00000000-0000-4000-8000-000000000001","type":"slack","name":"Sample workspace","enabled":true,"createdAt":"2026-12-01T08:00:00.000Z","updatedAt":"2026-12-01T08:00:00.000Z","lastAttempt":{"at":"2026-12-01T08:20:00.000Z","result":"incomplete","reason":"rate_limit","note":"Stopped after 3 of 5 channels"},"lastCompleteSuccessAt":"2026-12-01T08:10:00.000Z","checkpoint":"1764576000.000100"}
+{"id":"00000000-0000-4000-8000-000000000001","type":"slack","name":"Sample workspace","enabled":true,"createdAt":"2026-12-01T08:00:00.000Z","updatedAt":"2026-12-01T08:00:00.000Z","lastAttempt":{"at":"2026-12-01T08:20:00.000Z","result":"incomplete","reason":"rate_limit","note":"Stopped after 3 of 5 channels"},"lastCompleteSuccessAt":"2026-12-01T08:10:00.000Z","checkpoint":"1764576000.000100","checkIntervalMinutes":60,"nextDueAt":"2026-12-01T09:20:00.000Z"}
 ```
 
 `record_source_check` (`supervisor:write`) records one attempt of the existing
@@ -511,24 +525,27 @@ is `{"source": {...}, "attempt": {"at", "result", "reason", "note"}}`. The last
 attempt and `lastCompleteSuccessAt` are stored on the source row, not derived
 from attempt history. The store keeps the latest 15 attempts per source for the
 dashboard source detail; older attempts are not shown. An attempt never changes
-tasks or the source configuration (`enabled`, `updatedAt`).
+tasks or the source configuration (`enabled`, `checkIntervalMinutes`,
+`updatedAt`); it only moves `nextDueAt`.
 
 Every source change and attempt appends an audit row with `recordId`
 `source:<id>` and tool `create_source`, `enable_source`, `disable_source`,
-`delete_source` or `record_source_check`; the note holds `type:name` or the
-result and reason. Each committed change bumps the store version and broadcasts
+`set_source_interval`, `delete_source` or `record_source_check`; the note holds
+`type:name` (`type:name:old->new` for an interval change) or the result and
+reason. Each committed change bumps the store version and broadcasts
 `{type: "changed", version, ids: []}`.
 
 ### Dashboard source settings
 
-Sources are added, disabled, re-enabled and deleted in the dashboard, not
+Sources are added, disabled, re-enabled, given a check interval and deleted in
+the dashboard, not
 through MCP. These authenticated JSON routes require `supervisor:write`, a JSON
 `Content-Type`, and reject a cross-site `Sec-Fetch-Site` or foreign `Origin`:
 
 | Route | Body | Success |
 | --- | --- | --- |
-| `POST /api/sources` | `{"type":"slack","name":"Sample workspace"}` | `201 {"source": {...}}` |
-| `PATCH /api/sources/{id}` | `{"enabled":false}` | `200 {"source": {...}}`; history, `lastCompleteSuccessAt` and checkpoint stay intact |
+| `POST /api/sources` | `{"type":"slack","name":"Sample workspace","checkIntervalMinutes":0}` | `201 {"source": {...}}`; `checkIntervalMinutes` is optional and defaults to `0` |
+| `PATCH /api/sources/{id}` | `{"enabled":false}`, `{"checkIntervalMinutes":1440}` or both | `200 {"source": {...}}`; history, last attempt, `lastCompleteSuccessAt` and checkpoint stay intact; a new interval applies from the last attempt |
 | `DELETE /api/sources/{id}` | `{"confirm":true}` | `200 {"deleted":true,"id":"..."}` |
 
 Errors are `400 invalid_arguments`, `403 insufficient_scope`, `404
@@ -538,7 +555,9 @@ The audit trail, existing tasks and their links remain.
 
 `/api/data.json` lists every source, including disabled ones, in
 `sourceCoverage` with its latest attempts (`attempts`, newest first, at most
-15). The dashboard hides disabled sources by default and shows them on request.
+15), `checkIntervalMinutes` and `nextDueAt`. The dashboard hides disabled
+sources by default and shows them on request; each row shows its check interval
+and next check time and, with `supervisor:write`, an interval selector.
 
 ### Task links
 

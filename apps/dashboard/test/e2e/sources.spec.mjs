@@ -90,6 +90,23 @@ test('sources: manual add, coverage, 15-attempt detail, disable and confirmed de
     await section.getByLabel('Show disabled sources').uncheck();
     await expect(item('Acme workspace').locator('.source-coverage .source-last-success time')).toHaveAttribute('datetime', minutes(1));
 
+    // Check interval: an explicit, visible default for new sources, editable per
+    // source in the settings and honoured by the existing check.
+    await expect(section.locator('#source-interval')).toHaveValue('0');
+    const jira = item('Acme Jira');
+    await expect(jira.locator('.source-interval dd')).toHaveText('Every check run');
+    await expect(jira.locator('.source-next-check dd')).toHaveText('Next check run');
+    await jira.getByLabel('Check interval: Acme Jira', { exact: true }).selectOption('1440');
+    await expect(section.getByRole('status')).toHaveText('Check interval saved');
+    await expect(item('Acme Jira').locator('.source-interval dd')).toHaveText('Daily');
+    await expect(item('Acme Jira').getByLabel('Check interval: Acme Jira', { exact: true })).toHaveValue('1440');
+    await tool('record_source_check', { sourceId: id('Acme Jira'), result: 'success' });
+    await expect(item('Acme Jira').locator('.source-next-check time')).toHaveAttribute('datetime', minutes(17 + 1440));
+    expect((await tool('list_sources', {})).sources.map(source => source.name)).not.toContain('Acme Jira');
+    await item('Acme Jira').getByLabel('Check interval: Acme Jira', { exact: true }).selectOption('60');
+    await expect(item('Acme Jira').locator('.source-next-check time')).toHaveAttribute('datetime', minutes(17 + 60));
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal overflow with interval controls').toBe(true);
+
     // Delete needs confirmation; linked tasks survive and show a deleted source.
     const email = id('Support inbox');
     for (const taskId of ['sources:task-a', 'sources:task-b']) await tool('upsert_record', { id: taskId, expectedRev: 0, patch: { name: taskId, sourceId: email, links: { other: [{ label: 'Thread', url: 'https://example.com/thread' }] } } });
