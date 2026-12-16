@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { groupCategories } from '@supervisor/core/category';
-import { SupervisorLive as policy, SupervisorTheme as theme, compareRecords, recordStateLabel, recordCheckDetails, matchesRecordFilters, followUpView, sourceHintsSaveOutcome, sourceHintsUpdate, sourceEditBase } from '../src/app.js';
+import { SupervisorLive as policy, SupervisorTheme as theme, compareRecords, recordStateLabel, recordCheckDetails, matchesRecordFilters, followUpView, sourceHintsSaveOutcome, sourceHintsUpdate, sourceEditBase, openBlockers } from '../src/app.js';
 it('client version gating ignores duplicates, stale and malformed changes', () => {
   for (const event of [{ type: 'changed', version: 4 }, { type: 'changed', version: 5 }, { type: 'other', version: 6 }, { type: 'changed', version: '6' }, { type: 'changed', version: NaN }, null]) expect(policy.needsRefresh(event, 5)).toBe(false);
   expect(policy.needsRefresh({ type: 'changed', version: 6, ids: [] }, 5)).toBe(true);
@@ -210,4 +210,25 @@ it('bases each Settings enable, disable and interval edit on the displayed sourc
   expect({ checkIntervalMinutes: 60, ...sourceEditBase({ rev: 1 }) }).toEqual({ checkIntervalMinutes: 60, expectedRev: 1 });
   // Snapshots from servers without revisions, or malformed ones, send none.
   for (const source of [{}, { rev: 0 }, { rev: '2' }, { rev: 1.5 }, null, undefined]) expect(sourceEditBase(source)).toEqual({});
+});
+
+it('derives open blockers only from blocks edges seen from the blocked task whose blocker is not done', () => {
+  const task = (id, state) => ({ id, name: 'Synthetic ' + id, state });
+  const edge = (perspective, other, type = perspective === 'relates_to' ? 'relates_to' : 'blocks') => ({ type, perspective, otherTask: other });
+  const open = task('sample:open', 'running'), second = task('sample:second', 'review'), done = task('sample:done', 'done');
+  // Open, multiple and done blockers keep snapshot order; relates_to and the blocking side never count.
+  expect(openBlockers({ relationships: [edge('is_blocked_by', open), edge('is_blocked_by', done), edge('relates_to', task('sample:related', 'running')),
+    edge('blocks', task('sample:downstream', 'running')), edge('is_blocked_by', second)] })).toEqual([open, second]);
+  expect(openBlockers({ relationships: [edge('is_blocked_by', done)] })).toEqual([]);
+  // A removed edge or a deleted blocker is simply absent from the next snapshot.
+  expect(openBlockers({ relationships: [] })).toEqual([]);
+  for (const record of [{}, null, undefined, { relationships: 'oops' }, { relationships: [null, {}, { type: 'blocks', perspective: 'is_blocked_by' }, { type: 'relates_to', perspective: 'is_blocked_by', otherTask: open }] }]) {
+    expect(openBlockers(record)).toEqual([]);
+  }
+  // The blocker view never reads or changes the waiting-on-you request or the assignee.
+  const blocked = { waitingOnYou: false, implementer: 'Sample agent', relationships: [edge('is_blocked_by', open)] };
+  const before = JSON.stringify(blocked);
+  expect(openBlockers(blocked)).toEqual([open]);
+  expect(matchesRecordFilters({ ...blocked, name: 'Blocked', state: 'running' }, { you: true })).toBe(false);
+  expect(JSON.stringify(blocked)).toBe(before);
 });
