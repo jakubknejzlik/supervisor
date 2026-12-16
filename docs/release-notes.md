@@ -31,8 +31,12 @@ relative to v0.5.1.
   `{id, name, state, rev, completed, origin}` in record ID order. `matches`
   (`via: "origin"` or `"repeat"`) mean the request is already handled.
   `candidates` (`same_item`, `same_thread` or `context_only`) only suggest the
-  same request and are never matches. Origins of another `type` or `account`
-  never appear. The lookup writes nothing: no audit, store version or broadcast.
+  same request and are never matches. A match via the main origin and every
+  candidate require the main origin's `type` and `account`. A verified entry
+  in `origin.repeats` is compared in its own `type` and `account`, so it
+  matches via `repeat` even when they differ from the main origin's, the same
+  way `request_already_tracked` checks it. The lookup writes nothing: no audit,
+  store version or broadcast.
 - Records without `origin` keep working unchanged; there is no migration.
 
 See [Task origins and handled requests](docs/mcp-contract.md#task-origins-and-handled-requests).
