@@ -28,7 +28,17 @@ export const sourceCheckpoint = z.string().regex(/^[\x21-\x7e]+$/).max(SOURCE_CH
 // grants no permission and is never executed.
 export const sourceHints = z.string().regex(/^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/).trim().min(1).max(SOURCE_HINTS_MAX);
 
-export const listSourcesArguments = z.object({ includeDisabled: z.boolean().optional() }).strict();
+// Check interval per source, in minutes. 0 means "every check": the source is
+// due on every run of the existing check, which is how every source behaved
+// before intervals existed. Existing rows migrate to 0 and a new source gets 0
+// unless another interval is chosen. There is no scheduler: the existing check
+// asks for due sources and scans only those.
+export const SOURCE_CHECK_INTERVALS = [0, 60, 180, 360, 720, 1440, 10080] as const;
+export const SOURCE_CHECK_INTERVAL_DEFAULT = 0;
+export const sourceCheckInterval = z.number().int()
+  .refine(value => (SOURCE_CHECK_INTERVALS as readonly number[]).includes(value), 'Expected a supported check interval in minutes');
+
+export const listSourcesArguments = z.object({ includeDisabled: z.boolean().optional(), includeNotDue: z.boolean().optional() }).strict();
 export const recordSourceCheckArguments = z.object({
   sourceId,
   result: z.enum(SOURCE_RESULTS),
@@ -37,16 +47,18 @@ export const recordSourceCheckArguments = z.object({
   checkpoint: sourceCheckpoint.optional(),
 }).strict();
 export type RecordSourceCheck = z.infer<typeof recordSourceCheckArguments>;
-export const createSourceArguments = z.object({ type: sourceType, name: sourceName, hints: sourceHints.optional() }).strict();
+export const createSourceArguments = z.object({ type: sourceType, name: sourceName, hints: sourceHints.optional(), checkIntervalMinutes: sourceCheckInterval.optional() }).strict();
 // `hints: null` clears; an omitted `hints` keeps the stored value. A hints edit
 // names the value it was based on (`expectedHints`, null for none), so a stale
-// edit is rejected instead of overwriting a newer one.
+// edit is rejected instead of overwriting a newer one; a rejected edit changes
+// nothing, including an interval sent with it.
 export const updateSourceArguments = z.object({
   enabled: z.boolean().optional(),
   hints: sourceHints.nullable().optional(),
   expectedHints: z.string().max(SOURCE_HINTS_MAX).nullable().optional(),
+  checkIntervalMinutes: sourceCheckInterval.optional(),
 }).strict()
-  .refine(update => update.enabled !== undefined || update.hints !== undefined, 'Expected enabled or hints')
+  .refine(update => update.enabled !== undefined || update.hints !== undefined || update.checkIntervalMinutes !== undefined, 'Expected enabled, hints or checkIntervalMinutes')
   .refine(update => (update.hints === undefined) === (update.expectedHints === undefined), 'hints and expectedHints go together');
 export const deleteSourceArguments = z.object({ confirm: z.literal(true) }).strict();
 
@@ -66,7 +78,22 @@ export type SourceAttempt = { at: string; result: SourceResult; reason: SourceRe
 export type SourceView = {
   id: string; type: string; name: string; enabled: boolean; hints: string | null; createdAt: string; updatedAt: string;
   lastAttempt: SourceAttempt | null; lastCompleteSuccessAt: string | null; checkpoint: string | null;
+  checkIntervalMinutes: number; nextCheckAt: string | null; due: boolean;
 };
+
+/**
+ * When a source is next due, measured from its stored last attempt of any
+ * result. A source with interval 0 ("every check") or without any attempt has
+ * no next time and is due now. Otherwise it is due only once the full interval
+ * has elapsed: `now >= lastAttemptAt + interval`, with no early tolerance. A
+ * disabled source is never due, whatever its interval.
+ */
+export function sourceSchedule(source: { enabled: boolean; checkIntervalMinutes: number; lastAttemptAt: string | null }, now: number) {
+  const last = source.lastAttemptAt === null ? NaN : Date.parse(source.lastAttemptAt);
+  const next = source.checkIntervalMinutes > 0 && Number.isFinite(last) ? last + source.checkIntervalMinutes * 60000 : null;
+  const due = source.enabled && (next === null || now >= next);
+  return { nextCheckAt: next === null ? null : new Date(next).toISOString(), due };
+}
 // A task's link to the registry, resolved at read time. A deleted source keeps
 // its last known name; the task and its stored `sourceId` are never rewritten.
 export type SourceLink = { id: string; type: string; name: string; state: 'enabled' | 'disabled' | 'deleted' };

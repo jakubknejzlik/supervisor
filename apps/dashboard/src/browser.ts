@@ -16,6 +16,7 @@ declare global {
     'source-type': HTMLInputElement;
     'source-name': HTMLInputElement;
     'source-hints': HTMLTextAreaElement;
+    'source-interval': HTMLSelectElement;
     'source-delete-dialog': HTMLDialogElement;
     'source-delete-confirm': HTMLButtonElement;
   }
