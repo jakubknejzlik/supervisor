@@ -2,9 +2,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dashboardData } from '../src/dashboard.ts';
-import { visibleSources, sourceLinkLabel } from '../../dashboard/src/app.js';
+import { visibleSources, sourceLinkLabel, sourceInterval, sourceIntervalLabel, SOURCE_CHECK_INTERVALS as DASHBOARD_INTERVALS, SOURCE_CHECK_INTERVAL_DEFAULT as DASHBOARD_DEFAULT } from '../../dashboard/src/app.js';
 import { schemas, isWrite } from '@supervisor/core/schema';
-import { SOURCE_ATTEMPTS_SHOWN, SOURCE_REASONS } from '@supervisor/core/sources';
+import { SOURCE_ATTEMPTS_SHOWN, SOURCE_REASONS, SOURCE_CHECK_INTERVALS, SOURCE_CHECK_INTERVAL_DEFAULT } from '@supervisor/core/sources';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } }));
 vi.stubGlobal('WebSocketRequestResponsePair', class {});
@@ -22,8 +22,9 @@ class ClockStore extends SupervisorStore {
   clock = T0;
   sourceNow() { return this.clock; }
 }
-function setup() {
+function setup({ before } = {}) {
   const db = new DatabaseSync(':memory:'); databases.push(db);
+  before?.(db);
   const exec = (query, ...bindings) => {
     if (!/^\s*(SELECT|PRAGMA)\b/i.test(query)) { bindings.length ? db.prepare(query).run(...bindings) : db.exec(query); return { rowsWritten: 1 }; }
     const rows = db.prepare(query).all(...bindings);
@@ -41,13 +42,36 @@ function setup() {
   };
   const call = async (tool, args, who = writer) => JSON.parse(await store.call(tool, args, who));
   const manage = async (action, id, body, who = writer) => JSON.parse(await store.manageSource(action, id, body, who));
-  const add = async (type, name) => (await manage('create', null, { type, name })).value.source;
+  const add = async (type, name, extra = {}) => (await manage('create', null, { type, name, ...extra })).value.source;
   const check = (sourceId, result, extra = {}) => call('record_source_check', { sourceId, result, ...extra });
   const at = n => { store.clock = T0 + n * 60000; };
   const snapshot = async () => dashboardData(await store.dashboard(), writer);
   const rows = (table, where = '') => db.prepare(`SELECT * FROM ${table} ${where}`).all();
-  return { store, db, call, manage, add, check, at, snapshot, rows, broadcasts };
+  // One run of the existing check: read the default list once, record one success per listed source.
+  const run = async () => {
+    const listed = (await call('list_sources', {})).value.sources;
+    for (const source of listed) await check(source.id, 'success');
+    return listed.map(source => source.name);
+  };
+  return { store, db, call, manage, add, check, at, snapshot, rows, broadcasts, run };
 }
+// Simulates hourly runs of the existing check on the fixed clock and counts attempts per source name.
+async function hourlyRuns({ at, run }, hours, start = 0) {
+  const attempts = {};
+  for (let hour = 0; hour < hours; hour++) {
+    at(start + hour * 60);
+    for (const name of await run()) attempts[name] = (attempts[name] ?? 0) + 1;
+  }
+  return attempts;
+}
+// The source table exactly as it shipped before check intervals existed.
+const legacySchema = db => db.exec(`CREATE TABLE sources (
+  id TEXT PRIMARY KEY, type TEXT NOT NULL, name TEXT NOT NULL,
+  enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  last_attempt_at TEXT, last_attempt_result TEXT CHECK(last_attempt_result IN ('success','incomplete','failed')),
+  last_attempt_reason TEXT, last_attempt_note TEXT,
+  last_complete_success_at TEXT, checkpoint TEXT);`);
 
 describe('source registry', () => {
   it('keeps two Slack workspaces, one email account and one Jira instance as separate manually added rows', async () => {
@@ -246,12 +270,181 @@ describe('source registry', () => {
   });
 });
 
+describe('source check interval', () => {
+  it('gives a new source an explicit, visible default and accepts only supported intervals', async () => {
+    const { add, manage, call, rows, snapshot } = setup();
+    expect(SOURCE_CHECK_INTERVAL_DEFAULT).toBe(0);
+    const plain = await add('slack', 'Acme workspace'), daily = await add('email', 'Support inbox', { checkIntervalMinutes: 1440 });
+    expect(plain).toMatchObject({ checkIntervalMinutes: 0, nextCheckAt: null, due: true });
+    expect(daily).toMatchObject({ checkIntervalMinutes: 1440, nextCheckAt: null, due: true });
+    expect(rows('sources', 'ORDER BY name').map(row => [row.name, row.check_interval_minutes])).toEqual([['Acme workspace', 0], ['Support inbox', 1440]]);
+    expect((await snapshot()).sourceCoverage.map(source => [source.name, source.checkIntervalMinutes])).toEqual([['Support inbox', 1440], ['Acme workspace', 0]]);
+    expect(sourceIntervalLabel(sourceInterval(plain), 'en')).toBe('Every check');
+    expect(sourceIntervalLabel(sourceInterval(daily), 'cs')).toBe('Denně');
+    for (const checkIntervalMinutes of [30, -60, 1.5, '60', null, 1440 * 365]) {
+      expect((await manage('create', null, { type: 'jira', name: 'Bad', checkIntervalMinutes })).error, String(checkIntervalMinutes)).toEqual({ error: 'invalid_arguments' });
+      expect((await manage('update', plain.id, { checkIntervalMinutes })).error, String(checkIntervalMinutes)).toEqual({ error: 'invalid_arguments' });
+    }
+    expect((await manage('update', plain.id, {})).error).toEqual({ error: 'invalid_arguments' });
+    expect(rows('sources')).toHaveLength(2);
+    expect((await call('list_sources', {})).value.sources.map(source => source.checkIntervalMinutes)).toEqual([1440, 0]);
+  });
+
+  it('checks an hourly source on each of 24 hourly runs and a daily source once, recording nothing for skipped runs', async () => {
+    const fixture = setup();
+    const { add, manage, rows, call } = fixture;
+    await add('slack', 'Hourly', { checkIntervalMinutes: 60 });
+    await add('email', 'Daily', { checkIntervalMinutes: 1440 });
+    await add('jira', 'Every check');
+    const disabledDaily = await add('slack', 'Disabled daily', { checkIntervalMinutes: 1440 });
+    const disabledHourly = await add('slack', 'Disabled hourly', { checkIntervalMinutes: 60 });
+    await manage('update', disabledDaily.id, { enabled: false });
+    await manage('update', disabledHourly.id, { enabled: false });
+    const auditBefore = (await call('get_audit', {})).value.length;
+    expect(await hourlyRuns(fixture, 24)).toEqual({ Hourly: 24, Daily: 1, 'Every check': 24 });
+    // Only real attempts are recorded: 24 + 1 + 24, nothing for skipped or disabled sources.
+    expect(rows('source_attempts').length).toBe(SOURCE_ATTEMPTS_SHOWN * 2 + 1);
+    expect((await call('get_audit', {})).value.length - auditBefore).toBe(49);
+    expect(rows('sources', 'WHERE enabled = 0').map(row => row.last_attempt_at)).toEqual([null, null]);
+    // The daily source is due again on the 25th run, a day after its last attempt.
+    const listed = (await call('list_sources', { includeNotDue: true, includeDisabled: true })).value.sources;
+    expect(listed.find(source => source.name === 'Daily')).toMatchObject({ lastAttempt: { at: minutes(0) }, nextCheckAt: minutes(1440), due: false });
+    expect(listed.find(source => source.name === 'Disabled daily')).toMatchObject({ enabled: false, due: false });
+    expect(await hourlyRuns(fixture, 1, 1440)).toEqual({ Hourly: 1, Daily: 1, 'Every check': 1 });
+  });
+
+  it('lists not-yet-due and disabled sources only on request and keeps disabled sources skipped once their interval elapsed', async () => {
+    const { add, manage, check, at, call } = setup();
+    const daily = await add('email', 'Support inbox', { checkIntervalMinutes: 1440 });
+    const paused = await add('slack', 'Paused', { checkIntervalMinutes: 60 });
+    at(0); await check(daily.id, 'failed', { reason: 'network' }); await check(paused.id, 'success');
+    await manage('update', paused.id, { enabled: false });
+    at(120);
+    const names = async args => (await call('list_sources', args)).value.sources.map(source => source.name);
+    // Any attempt result counts: a failed attempt also waits for the interval.
+    expect(await names({})).toEqual([]);
+    expect(await names({ includeNotDue: true })).toEqual(['Support inbox']);
+    expect(await names({ includeDisabled: true })).toEqual(['Paused']);
+    expect(await names({ includeDisabled: true, includeNotDue: true })).toEqual(['Support inbox', 'Paused']);
+    at(10 * 1440);
+    expect(await names({})).toEqual(['Support inbox']);
+    expect((await call('list_sources', { includeDisabled: true })).value.sources.find(source => source.name === 'Paused')).toMatchObject({ enabled: false, due: false, nextCheckAt: minutes(60) });
+  });
+
+  it('selects an hourly source only once the full hour has elapsed since its stored last attempt', async () => {
+    const { add, check, at, call, store } = setup();
+    const hourly = await add('slack', 'Hourly', { checkIntervalMinutes: 60 });
+    at(0); await check(hourly.id, 'success');
+    const view = async () => (await call('list_sources', { includeNotDue: true })).value.sources[0];
+    const selected = async () => (await call('list_sources', {})).value.sources.map(source => source.id);
+    for (const ms of [59 * 60000, 60 * 60000 - 1]) {
+      store.clock = T0 + ms;
+      expect(await view(), String(ms)).toMatchObject({ lastAttempt: { at: minutes(0) }, nextCheckAt: minutes(60), due: false });
+      expect(await selected(), String(ms)).toEqual([]);
+    }
+    at(60);
+    expect(await view()).toMatchObject({ nextCheckAt: minutes(60), due: true });
+    expect(await selected()).toEqual([hourly.id]);
+  });
+
+  it('measures the next due time from the stored attempt time when a check takes longer than ten minutes', async () => {
+    const { add, check, at, call } = setup();
+    const hourly = await add('slack', 'Hourly', { checkIntervalMinutes: 60 });
+    const selected = async () => (await call('list_sources', {})).value.sources.map(source => source.id);
+    // The run starts at T and lists the source; its slow scan records the attempt at T+12 min.
+    at(0); expect(await selected()).toEqual([hourly.id]);
+    at(12); await check(hourly.id, 'success');
+    at(60);
+    expect((await call('list_sources', { includeNotDue: true })).value.sources[0]).toMatchObject({ lastAttempt: { at: minutes(12) }, nextCheckAt: minutes(72), due: false });
+    expect(await selected()).toEqual([]);
+    at(72); expect(await selected()).toEqual([hourly.id]);
+
+    // Hourly runs whose checks each take 12 minutes: no run selects the source before its interval elapsed.
+    const fresh = setup();
+    const source = await fresh.add('slack', 'Hourly', { checkIntervalMinutes: 60 });
+    const runs = [];
+    let lastAttempt = null;
+    for (let hour = 0; hour < 24; hour++) {
+      fresh.at(hour * 60);
+      const listed = (await fresh.call('list_sources', {})).value.sources.map(item => item.id);
+      if (!listed.length) continue;
+      expect(listed).toEqual([source.id]);
+      if (lastAttempt !== null) expect(hour * 60 - lastAttempt, `hour ${hour}`).toBeGreaterThanOrEqual(60);
+      runs.push(hour);
+      lastAttempt = hour * 60 + 12;
+      fresh.at(lastAttempt); await fresh.check(source.id, 'success');
+    }
+    expect(runs).toEqual([0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22]);
+    expect(fresh.rows('source_attempts')).toHaveLength(12);
+  });
+
+  it('keeps migrated sources without an interval on every check, so their selection frequency is unchanged', async () => {
+    const ids = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+    const fixture = setup({ before: db => {
+      legacySchema(db);
+      db.prepare("INSERT INTO sources (id, type, name, enabled, created_at, updated_at, last_attempt_at, last_attempt_result, last_complete_success_at, checkpoint) VALUES (?, 'slack', 'Legacy workspace', 1, ?, ?, ?, 'success', ?, 'ts-1')").run(ids[0], minutes(-600), minutes(-600), minutes(-30), minutes(-30));
+      db.prepare("INSERT INTO sources (id, type, name, enabled, created_at, updated_at) VALUES (?, 'email', 'Legacy inbox', 1, ?, ?)").run(ids[1], minutes(-600), minutes(-600));
+      db.prepare("INSERT INTO sources (id, type, name, enabled, created_at, updated_at) VALUES (?, 'jira', 'Legacy disabled', 0, ?, ?)").run(ids[2], minutes(-600), minutes(-600));
+    } });
+    const { rows, call } = fixture;
+    expect(rows('sources', 'ORDER BY name').map(row => [row.name, row.check_interval_minutes, row.checkpoint])).toEqual([
+      ['Legacy disabled', 0, null], ['Legacy inbox', 0, null], ['Legacy workspace', 0, 'ts-1'],
+    ]);
+    expect((await call('list_sources', {})).value.sources.map(source => [source.name, source.checkIntervalMinutes, source.nextCheckAt, source.due])).toEqual([
+      ['Legacy inbox', 0, null, true], ['Legacy workspace', 0, null, true],
+    ]);
+    // Before intervals the check scanned every enabled source on every run; it still does.
+    expect(await hourlyRuns(fixture, 24)).toEqual({ 'Legacy inbox': 24, 'Legacy workspace': 24 });
+    // Reopening the store does not migrate again or touch the stored values.
+    new ClockStore({ storage: { sql: fixture.store.ctx.storage.sql }, setWebSocketAutoResponse() {}, getWebSockets: () => [] }, {});
+    expect(rows('sources', 'ORDER BY name').map(row => row.check_interval_minutes)).toEqual([0, 0, 0]);
+  });
+
+  it('moves the next due time with a changed interval, keeps the history and audits the change', async () => {
+    const { add, manage, check, at, call, snapshot, broadcasts } = setup();
+    const source = await add('slack', 'Acme workspace', { checkIntervalMinutes: 1440 });
+    at(10); await check(source.id, 'success', { checkpoint: 'ts-10' });
+    const listed = async () => (await call('list_sources', { includeNotDue: true })).value.sources[0];
+    expect(await listed()).toMatchObject({ checkIntervalMinutes: 1440, nextCheckAt: minutes(1450), due: false });
+
+    at(40);
+    const hourly = (await manage('update', source.id, { checkIntervalMinutes: 60 })).value.source;
+    expect(hourly).toMatchObject({ checkIntervalMinutes: 60, nextCheckAt: minutes(70), due: false, updatedAt: minutes(40), enabled: true,
+      lastAttempt: { at: minutes(10), result: 'success' }, lastCompleteSuccessAt: minutes(10), checkpoint: 'ts-10' });
+    at(70); expect((await call('list_sources', {})).value.sources.map(source => source.id)).toEqual([source.id]);
+
+    const versions = broadcasts.length;
+    expect((await manage('update', source.id, { checkIntervalMinutes: 60 })).value.source.checkIntervalMinutes).toBe(60);
+    expect(broadcasts).toHaveLength(versions); // unchanged interval: no write
+    at(80);
+    expect((await manage('update', source.id, { checkIntervalMinutes: 0, enabled: false })).value.source).toMatchObject({ checkIntervalMinutes: 0, nextCheckAt: null, enabled: false, due: false });
+    expect((await snapshot()).sourceCoverage[0]).toMatchObject({ checkIntervalMinutes: 0, nextCheckAt: null });
+    const audit = (await call('get_audit', { recordId: `source:${source.id}` })).value;
+    expect(audit.map(row => [row.tool, row.changedFields, row.note])).toEqual([
+      ['set_source_interval', ['checkIntervalMinutes'], '60->0'], ['disable_source', ['enabled'], 'slack:Acme workspace'],
+      ['set_source_interval', ['checkIntervalMinutes'], '1440->60'], ['record_source_check', ['lastAttempt', 'lastCompleteSuccessAt', 'checkpoint'], 'success'],
+      ['create_source', ['type', 'name', 'enabled', 'checkIntervalMinutes'], 'slack:Acme workspace'],
+    ]);
+  });
+
+  it('labels every supported interval in both locales and mirrors the core interval list in the dashboard', () => {
+    expect(DASHBOARD_INTERVALS).toEqual([...SOURCE_CHECK_INTERVALS]);
+    expect(DASHBOARD_DEFAULT).toBe(SOURCE_CHECK_INTERVAL_DEFAULT);
+    expect(SOURCE_CHECK_INTERVALS.map(minutes => sourceIntervalLabel(minutes, 'en'))).toEqual(['Every check', 'Every hour', 'Every 3 hours', 'Every 6 hours', 'Every 12 hours', 'Daily', 'Weekly']);
+    for (const minutes of SOURCE_CHECK_INTERVALS) expect(sourceIntervalLabel(minutes, 'cs')).not.toMatch(/sourceInterval/);
+    expect(sourceIntervalLabel(90, 'en')).toBe('Every 90 min');
+    for (const legacy of [{}, { checkIntervalMinutes: null }, { checkIntervalMinutes: -1 }, null]) expect(sourceInterval(legacy)).toBe(0);
+  });
+});
+
 describe('source MCP contract and skill', () => {
   it('exposes a read-only list and a write-only check result tool with strict schemas', () => {
     expect(isWrite('list_sources')).toBe(false);
     expect(isWrite('record_source_check')).toBe(true);
     expect(Object.keys(schemas.record_source_check.shape).sort()).toEqual(['checkpoint', 'note', 'reason', 'result', 'sourceId']);
     expect(schemas.list_sources.safeParse({ includeDisabled: true, extra: 1 }).success).toBe(false);
+    expect(schemas.list_sources.safeParse({ includeDisabled: true, includeNotDue: true }).success).toBe(true);
+    expect(schemas.list_sources.safeParse({ includeNotDue: 'yes' }).success).toBe(false);
   });
 
   it('ships the source coverage workflow with the skill and documents the contract', () => {
@@ -263,11 +456,14 @@ describe('source MCP contract and skill', () => {
     }
     const skill = readFileSync('skills/supervisor/SKILL.md', 'utf8'), workflow = readFileSync('skills/supervisor/sources.md', 'utf8');
     expect(skill).toContain('(sources.md)');
-    for (const text of ['list_sources', 'record_source_check', 'incomplete', ...SOURCE_REASONS]) expect(workflow).toContain(text);
+    for (const text of ['list_sources', 'record_source_check', 'incomplete', 'checkIntervalMinutes', 'includeNotDue', ...SOURCE_REASONS]) expect(workflow).toContain(text);
     const examples = [...workflow.matchAll(/```json\n([\s\S]*?)\n```/g)].map(match => JSON.parse(match[1]));
     expect(examples.length).toBeGreaterThan(0);
     for (const { tool, arguments: args } of examples) expect(schemas[tool].safeParse(args).success, JSON.stringify(args)).toBe(true);
     const contract = readFileSync('docs/mcp-contract.md', 'utf8');
-    for (const text of ['## Source registry', 'list_sources', 'record_source_check', 'lastCompleteSuccessAt', 'source_deleted']) expect(contract).toContain(text);
+    for (const text of ['## Source registry', 'list_sources', 'record_source_check', 'lastCompleteSuccessAt', 'source_deleted', '### Check interval', 'includeNotDue', 'set_source_interval']) expect(contract).toContain(text);
+    const listed = JSON.parse(contract.split('## Source registry')[1].match(/```json\n(\{"id"[^\n]*)\n```/)[1]);
+    expect(listed).toMatchObject({ checkIntervalMinutes: 1440, due: false });
+    expect(Date.parse(listed.nextCheckAt) - Date.parse(listed.lastAttempt.at)).toBe(1440 * 60000);
   });
 });

@@ -35,7 +35,8 @@ it('lists the source tools with read-only and non-idempotent write annotations',
   const list = tools.find(t => t.name === 'list_sources'), record = tools.find(t => t.name === 'record_source_check');
   expect(list.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
   expect(record.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
-  expect(Object.keys(list.inputSchema.properties)).toEqual(['includeDisabled']);
+  expect(Object.keys(list.inputSchema.properties)).toEqual(['includeDisabled', 'includeNotDue']);
+  expect(list.description).toContain('checkIntervalMinutes');
   expect(record.inputSchema.required.sort()).toEqual(['result', 'sourceId']);
   expect(record.inputSchema.properties.reason.enum).toEqual(['auth', 'permission', 'rate_limit', 'network', 'no_access', 'timeout', 'other']);
   expect(record.inputSchema.properties.note.maxLength).toBe(200);
@@ -86,6 +87,30 @@ it('adds, disables, re-enables and deletes sources through the dashboard API and
   expect(snapshot.records.find(record => record.id === task.id).sourceLink).toEqual({ id: email.id, type: 'email', name: 'Support inbox', state: 'deleted' });
   expect(snapshot.sourceCoverage.find(source => source.id === slack.id).attempts.map(attempt => attempt.result)).toEqual(['incomplete', 'success']);
   expect((await tool('get_audit', { recordId: `source:${email.id}` })).value.map(row => row.tool)).toEqual(['delete_source', 'create_source']);
+});
+
+it('sets a check interval in the dashboard API and lists a source for the check only when it is due', async () => {
+  await at(0);
+  const created = await api('POST', '/api/sources', { type: 'jira', name: 'Daily Jira', checkIntervalMinutes: 1440 });
+  expect(created.status).toBe(201);
+  const daily = (await created.json()).source;
+  expect(daily).toMatchObject({ checkIntervalMinutes: 1440, nextCheckAt: null, due: true });
+  expect((await api('POST', '/api/sources', { type: 'jira', name: 'Bad', checkIntervalMinutes: 45 })).status).toBe(400);
+  const due = async () => (await tool('list_sources', {})).value.sources.map(source => source.id);
+  expect(await due()).toContain(daily.id);
+  expect((await tool('record_source_check', { sourceId: daily.id, result: 'success' })).value.source).toMatchObject({ nextCheckAt: minutes(1440), due: false });
+  await at(60);
+  expect(await due()).not.toContain(daily.id);
+  expect((await tool('list_sources', { includeNotDue: true })).value.sources.find(source => source.id === daily.id)).toMatchObject({ due: false, nextCheckAt: minutes(1440) });
+  expect((await data()).sourceCoverage.find(source => source.id === daily.id)).toMatchObject({ checkIntervalMinutes: 1440, nextCheckAt: minutes(1440), due: false });
+
+  const hourly = await api('PATCH', `/api/sources/${daily.id}`, { checkIntervalMinutes: 60 });
+  expect(hourly.status).toBe(200);
+  expect((await hourly.json()).source).toMatchObject({ checkIntervalMinutes: 60, nextCheckAt: minutes(60), due: true, lastAttempt: { at: minutes(0) } });
+  expect(await due()).toContain(daily.id);
+  expect((await api('PATCH', `/api/sources/${daily.id}`, { checkIntervalMinutes: 61 })).status).toBe(400);
+  expect((await api('PATCH', `/api/sources/${daily.id}`, {})).status).toBe(400);
+  expect((await api('DELETE', `/api/sources/${daily.id}`, { confirm: true })).status).toBe(200);
 });
 
 it('rejects reader writes, cross-site requests, non-JSON bodies, malformed IDs and other methods without mutation', async () => {

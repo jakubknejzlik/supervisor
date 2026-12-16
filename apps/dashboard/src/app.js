@@ -98,6 +98,15 @@ export function sourceLinkLabel(link, locale) {
   if (link.state === 'disabled') return translate(locale, 'disabledSource', { name: link.name });
   return link.name;
 }
+// Supported per-source check intervals in minutes, mirrored from the core
+// registry (kept out of the bundle with its schema dependency). 0 = every check.
+export const SOURCE_CHECK_INTERVALS = Object.freeze([0, 60, 180, 360, 720, 1440, 10080]);
+export const SOURCE_CHECK_INTERVAL_DEFAULT = 0;
+// A snapshot without an interval predates the setting: those sources run on every check.
+export const sourceInterval = source => Number.isSafeInteger(source?.checkIntervalMinutes) && source.checkIntervalMinutes >= 0 ? source.checkIntervalMinutes : 0;
+export function sourceIntervalLabel(minutes, locale) {
+  return SOURCE_CHECK_INTERVALS.includes(minutes) ? translate(locale, 'sourceInterval_' + minutes) : translate(locale, 'sourceIntervalMinutes', { count: minutes });
+}
 
 // Pure policy functions shared with the Node unit tests.
 export const SupervisorLive = Object.freeze({
@@ -726,7 +735,7 @@ if (typeof document !== 'undefined') {
     updateStates();
   }
   function setStatus(node, key) { node.dataset.i18n = key; node.textContent = t(key); }
-  // Source settings: manual add, enable/disable and confirmed delete. Writes go
+  // Source settings: manual add, enable/disable, check interval and confirmed delete. Writes go
   // through the authenticated JSON API; the live snapshot then re-renders.
   const sourceList = $('source-list'), showDisabledSources = $('show-disabled-sources');
   const sourceForm = $('source-form'), sourceStatus = $('source-status');
@@ -771,6 +780,18 @@ if (typeof document !== 'undefined') {
     box.append(last);
     return box;
   }
+  // Options are relabelled on locale changes; the chosen value is kept.
+  function intervalOptions(select, selected) {
+    const known = SOURCE_CHECK_INTERVALS.includes(selected) ? SOURCE_CHECK_INTERVALS : [...SOURCE_CHECK_INTERVALS, selected];
+    select.replaceChildren(...known.map(minutes => {
+      const option = el('option', sourceIntervalLabel(minutes, locale)); option.value = String(minutes); option.selected = minutes === selected; return option;
+    }));
+  }
+  function nextCheckNodes(source) {
+    if (source.enabled === false) return [el('span', t('sourceDisabled'), 'missing')];
+    if (source.due !== false || typeof source.nextCheckAt !== 'string') return [el('span', t('sourceDueNow'))];
+    return [timeNode(source.nextCheckAt)];
+  }
   function sourceItem(source) {
     const disabled = source.enabled === false, expanded = expandedSources.has(source.id);
     const item = el('li', undefined, 'source-item' + (disabled ? ' disabled' : '')); item.dataset.sourceId = source.id;
@@ -785,9 +806,16 @@ if (typeof document !== 'undefined') {
     const entry = (label, cls, ...values) => { const row = el('div', undefined, cls), value = el('dd'); value.append(...values); row.append(el('dt', label), value); coverage.append(row); };
     entry(t('sourceLastAttempt'), 'source-last-attempt', ...attemptNodes(source.lastAttempt));
     entry(t('sourceLastSuccess'), 'source-last-success', source.lastCompleteSuccessAt ? timeNode(source.lastCompleteSuccessAt) : el('span', t('sourceNever'), 'missing'));
+    entry(t('sourceInterval'), 'source-interval', sourceIntervalLabel(sourceInterval(source), locale));
+    entry(t('sourceNextCheck'), 'source-next-check', ...nextCheckNodes(source));
     item.append(main, coverage);
     if (sourceWrites) {
       const actions = el('div', undefined, 'source-actions');
+      const interval = el('select', undefined, 'source-interval-select'); interval.dataset.sourceFocus = source.id + ':interval';
+      interval.setAttribute('aria-label', t('sourceIntervalFor', { name: source.name }));
+      intervalOptions(interval, sourceInterval(source));
+      interval.addEventListener('change', () => sourceRequest('PATCH', source.id, { checkIntervalMinutes: Number(interval.value) }, 'sourceIntervalSaved'));
+      actions.append(interval);
       const enable = el('button', t(disabled ? 'enableSource' : 'disableSource'), 'source-button'); enable.type = 'button';
       enable.setAttribute('aria-label', t(disabled ? 'enableSource' : 'disableSource') + ': ' + source.name); enable.dataset.sourceFocus = source.id + ':enabled';
       enable.addEventListener('click', () => sourceRequest('PATCH', source.id, { enabled: disabled }, disabled ? 'sourceEnabled' : 'sourceDisabledStatus'));
@@ -801,6 +829,8 @@ if (typeof document !== 'undefined') {
   }
   function renderSources() {
     const all = visibleSources(data.sourceCoverage, true), shown = visibleSources(all, showDisabledSources.checked);
+    const formInterval = $('source-interval');
+    intervalOptions(formInterval, formInterval.value === '' ? SOURCE_CHECK_INTERVAL_DEFAULT : Number(formInterval.value));
     // Snapshot refreshes replace the nodes; keep keyboard focus on the same control.
     const focus = sourceList.contains(document.activeElement) ? document.activeElement.getAttribute('data-source-focus') : null;
     sourceList.replaceChildren(...shown.map(sourceItem));
@@ -837,8 +867,8 @@ if (typeof document !== 'undefined') {
   sourceForm.addEventListener('submit', async event => {
     event.preventDefault();
     if (!sourceForm.reportValidity()) return;
-    const type = $('source-type'), name = $('source-name');
-    if (await sourceRequest('POST', null, { type: type.value.trim(), name: name.value.trim() }, 'sourceAdded')) name.value = '';
+    const type = $('source-type'), name = $('source-name'), interval = $('source-interval');
+    if (await sourceRequest('POST', null, { type: type.value.trim(), name: name.value.trim(), checkIntervalMinutes: Number(interval.value) }, 'sourceAdded')) name.value = '';
   });
   let refreshing = false, refreshAgain = false;
   let currentVersion = Number.isSafeInteger(data.version) ? data.version : 0;

@@ -6,17 +6,19 @@ import { validateNextAction } from '@supervisor/core/next-action';
 import { displayTimezone } from '@supervisor/core/i18n';
 import { supervisionItem, encodeSupervisionCursor, decodeSupervisionCursor, SUPERVISION_PAGE_DEFAULT, SUPERVISION_SCAN_MAX, type SupervisionItem } from '@supervisor/core/supervision';
 import { schemas, isWrite, StoreError, taskSummary, type Tool, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
-import { SOURCE_ATTEMPTS_SHOWN, sourceCheckProblem, createSourceArguments, updateSourceArguments, deleteSourceArguments, sourceId, type RecordSourceCheck, type SourceAttempt, type SourceView } from '@supervisor/core/sources';
+import { SOURCE_ATTEMPTS_SHOWN, SOURCE_CHECK_INTERVAL_DEFAULT, sourceSchedule, sourceCheckProblem, createSourceArguments, updateSourceArguments, deleteSourceArguments, sourceId, type RecordSourceCheck, type SourceAttempt, type SourceView } from '@supervisor/core/sources';
 
 type Row = { id: string; data: string; rev: number; checkedAt: string | null; updatedAt: string };
 type Audit = { seq: number; at: string; actor: string; clientId: string | null; source: string | null; tool: string; recordId: string; fromRev: number; toRev: number; changedFields: string; note: string | null };
 const decode = ({ id, data, rev, checkedAt, updatedAt }: Row): RecordValue => ({ id, data: JSON.parse(data), rev, checkedAt, updatedAt });
-type SourceRow = { id: string; type: string; name: string; enabled: number; created_at: string; updated_at: string; last_attempt_at: string | null; last_attempt_result: SourceAttempt['result'] | null; last_attempt_reason: SourceAttempt['reason']; last_attempt_note: string | null; last_complete_success_at: string | null; checkpoint: string | null };
+type SourceRow = { id: string; type: string; name: string; enabled: number; created_at: string; updated_at: string; last_attempt_at: string | null; last_attempt_result: SourceAttempt['result'] | null; last_attempt_reason: SourceAttempt['reason']; last_attempt_note: string | null; last_complete_success_at: string | null; checkpoint: string | null; check_interval_minutes: number };
 type AttemptRow = { source_id: string; at: string; result: SourceAttempt['result']; reason: SourceAttempt['reason']; note: string | null };
-const sourceView = (row: SourceRow): SourceView => ({
+// `now` only derives the read-time schedule (`nextCheckAt`, `due`); nothing is stored.
+const sourceView = (row: SourceRow, now: number): SourceView => ({
   id: row.id, type: row.type, name: row.name, enabled: row.enabled === 1, createdAt: row.created_at, updatedAt: row.updated_at,
   lastAttempt: row.last_attempt_at && row.last_attempt_result ? { at: row.last_attempt_at, result: row.last_attempt_result, reason: row.last_attempt_reason, note: row.last_attempt_note } : null,
-  lastCompleteSuccessAt: row.last_complete_success_at, checkpoint: row.checkpoint,
+  lastCompleteSuccessAt: row.last_complete_success_at, checkpoint: row.checkpoint, checkIntervalMinutes: row.check_interval_minutes,
+  ...sourceSchedule({ enabled: row.enabled === 1, checkIntervalMinutes: row.check_interval_minutes, lastAttemptAt: row.last_attempt_at }, now),
 });
 const attemptView = (row: AttemptRow): SourceAttempt => ({ at: row.at, result: row.result, reason: row.reason, note: row.note });
 export type SourceAction = 'create' | 'update' | 'delete';
@@ -123,7 +125,8 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
       last_attempt_at TEXT, last_attempt_result TEXT CHECK(last_attempt_result IN ('success','incomplete','failed')),
       last_attempt_reason TEXT, last_attempt_note TEXT,
-      last_complete_success_at TEXT, checkpoint TEXT);
+      last_complete_success_at TEXT, checkpoint TEXT,
+      check_interval_minutes INTEGER NOT NULL DEFAULT 0 CHECK(check_interval_minutes >= 0));
       CREATE TABLE IF NOT EXISTS source_attempts (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, source_id TEXT NOT NULL, at TEXT NOT NULL,
       result TEXT NOT NULL CHECK(result IN ('success','incomplete','failed')),
@@ -131,6 +134,11 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       CREATE INDEX IF NOT EXISTS source_attempts_source ON source_attempts(source_id, seq);
       CREATE TABLE IF NOT EXISTS deleted_sources (
       id TEXT PRIMARY KEY, type TEXT NOT NULL, name TEXT NOT NULL, deleted_at TEXT NOT NULL);`);
+    // Rows created before check intervals existed get 0 ("every check"), so
+    // their effective frequency is unchanged until someone edits it.
+    if (!ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(sources)').toArray().some(column => column.name === 'check_interval_minutes')) {
+      ctx.storage.sql.exec('ALTER TABLE sources ADD COLUMN check_interval_minutes INTEGER NOT NULL DEFAULT 0 CHECK(check_interval_minutes >= 0)');
+    }
     // Old read-only unit fixtures omit storage transactions; real DO storage always supplies them.
     if (ctx.storage.transactionSync) ctx.blockConcurrencyWhile(async () => {
       const existing = await ctx.storage.getAlarm();
@@ -711,8 +719,13 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
   private sourceRow(id: string) {
     return this.ctx.storage.sql.exec<SourceRow>('SELECT * FROM sources WHERE id = ?', id).toArray()[0];
   }
-  private sourceRows(includeDisabled: boolean) {
-    return this.ctx.storage.sql.exec<SourceRow>('SELECT * FROM sources WHERE ? OR enabled = 1 ORDER BY type, name, id', includeDisabled ? 1 : 0).toArray();
+  // The default list is what the existing check scans now: enabled sources whose
+  // interval has elapsed since their last attempt. Listing records nothing.
+  private listSources(includeDisabled: boolean, includeNotDue: boolean) {
+    const now = this.sourceNow();
+    return this.ctx.storage.sql.exec<SourceRow>('SELECT * FROM sources ORDER BY type, name, id').toArray()
+      .map(row => sourceView(row, now))
+      .filter(source => source.enabled ? source.due || includeNotDue : includeDisabled);
   }
   // A missing row is never recreated; a deleted one is reported as such.
   private missingSource(id: string): never {
@@ -738,31 +751,41 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
     sql.exec('UPDATE sources SET last_attempt_at = ?, last_attempt_result = ?, last_attempt_reason = ?, last_attempt_note = ?, last_complete_success_at = ?, checkpoint = ? WHERE id = ?', at, check.result, reason, note, lastCompleteSuccessAt, checkpoint, row.id);
     const changed = ['lastAttempt', ...(success ? ['lastCompleteSuccessAt'] : []), ...(checkpoint !== row.checkpoint ? ['checkpoint'] : [])];
     this.sourceAudit('record_source_check', row.id, identity, at, changed, reason ? `${check.result}:${reason}` : check.result);
-    return { value: { source: sourceView(this.sourceRow(row.id)!), attempt: { at, result: check.result, reason, note } }, version: this.bump() };
+    return { value: { source: sourceView(this.sourceRow(row.id)!, this.sourceNow()), attempt: { at, result: check.result, reason, note } }, version: this.bump() };
   }
-  // Dashboard settings: manual add, enable/disable and confirmed delete.
+  // Dashboard settings: manual add, enable/disable, check interval and confirmed delete.
   async manageSource(action: SourceAction, id: string | null, raw: unknown, identity: Identity): Promise<string> {
     return this.serialized(async () => {
       if (!identity.capabilities.includes('supervisor:write')) throw new StoreError('insufficient_scope');
       const sql = this.ctx.storage.sql;
       const result = this.ctx.storage.transactionSync(() => {
-        const at = new Date(this.sourceNow()).toISOString();
+        const now = this.sourceNow(), at = new Date(now).toISOString();
         if (action === 'create') {
-          const { type, name } = createSourceArguments.parse(raw);
+          // A new source always stores an explicit interval, shown in the dashboard.
+          const { type, name, checkIntervalMinutes = SOURCE_CHECK_INTERVAL_DEFAULT } = createSourceArguments.parse(raw);
           const created = crypto.randomUUID();
-          sql.exec('INSERT INTO sources (id, type, name, enabled, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)', created, type, name, at, at);
-          this.sourceAudit('create_source', created, identity, at, ['type', 'name', 'enabled'], `${type}:${name}`);
-          return { value: { source: sourceView(this.sourceRow(created)!) }, version: this.bump() };
+          sql.exec('INSERT INTO sources (id, type, name, enabled, created_at, updated_at, check_interval_minutes) VALUES (?, ?, ?, 1, ?, ?, ?)', created, type, name, at, at, checkIntervalMinutes);
+          this.sourceAudit('create_source', created, identity, at, ['type', 'name', 'enabled', 'checkIntervalMinutes'], `${type}:${name}`);
+          return { value: { source: sourceView(this.sourceRow(created)!, now) }, version: this.bump() };
         }
         const key = sourceId.parse(id);
         if (action === 'update') {
-          const { enabled } = updateSourceArguments.parse(raw);
+          const { enabled, checkIntervalMinutes } = updateSourceArguments.parse(raw);
           const row = this.sourceRow(key) ?? this.missingSource(key);
-          if ((row.enabled === 1) === enabled) return { value: { source: sourceView(row) } };
-          // History, last complete success and checkpoint stay on the row.
-          sql.exec('UPDATE sources SET enabled = ?, updated_at = ? WHERE id = ?', enabled ? 1 : 0, at, key);
-          this.sourceAudit(enabled ? 'enable_source' : 'disable_source', key, identity, at, ['enabled'], `${row.type}:${row.name}`);
-          return { value: { source: sourceView(this.sourceRow(key)!) }, version: this.bump() };
+          const toggle = enabled !== undefined && (row.enabled === 1) !== enabled;
+          const interval = checkIntervalMinutes !== undefined && row.check_interval_minutes !== checkIntervalMinutes;
+          if (!toggle && !interval) return { value: { source: sourceView(row, now) } };
+          // History, last attempt, last complete success and checkpoint stay on
+          // the row; the next due time follows the new interval from the last attempt.
+          if (toggle) {
+            sql.exec('UPDATE sources SET enabled = ?, updated_at = ? WHERE id = ?', enabled ? 1 : 0, at, key);
+            this.sourceAudit(enabled ? 'enable_source' : 'disable_source', key, identity, at, ['enabled'], `${row.type}:${row.name}`);
+          }
+          if (interval) {
+            sql.exec('UPDATE sources SET check_interval_minutes = ?, updated_at = ? WHERE id = ?', checkIntervalMinutes, at, key);
+            this.sourceAudit('set_source_interval', key, identity, at, ['checkIntervalMinutes'], `${row.check_interval_minutes}->${checkIntervalMinutes}`);
+          }
+          return { value: { source: sourceView(this.sourceRow(key)!, now) }, version: this.bump() };
         }
         deleteSourceArguments.parse(raw);
         const row = this.sourceRow(key) ?? this.missingSource(key);
@@ -849,8 +872,8 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       return { asOf: new Date(position.asOf).toISOString(), items, nextCursor };
     }
     if (tool === 'list_sources') {
-      const { includeDisabled = false } = args as { includeDisabled?: boolean };
-      return { sources: this.sourceRows(includeDisabled).map(sourceView) };
+      const { includeDisabled = false, includeNotDue = false } = args as { includeDisabled?: boolean; includeNotDue?: boolean };
+      return { sources: this.listSources(includeDisabled, includeNotDue) };
     }
     if (tool === 'record_source_check') {
       const check = args as RecordSourceCheck;
@@ -940,8 +963,9 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
         to.relationships.push(relationshipView(edge, to.id, from));
       }
     }
+    const now = this.sourceNow();
     const sources = this.ctx.storage.sql.exec<SourceRow>('SELECT * FROM sources ORDER BY type, name, id').toArray()
-      .map(row => ({ ...sourceView(row), attempts: [] as SourceAttempt[] }));
+      .map(row => ({ ...sourceView(row, now), attempts: [] as SourceAttempt[] }));
     const sourcesById = new Map(sources.map(source => [source.id, source]));
     for (const row of this.ctx.storage.sql.exec<AttemptRow>('SELECT source_id, at, result, reason, note FROM source_attempts ORDER BY seq DESC')) {
       const source = sourcesById.get(row.source_id);

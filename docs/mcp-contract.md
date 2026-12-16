@@ -485,13 +485,36 @@ Jira instance is its own row with a server-generated UUID `id`. Rows carry no
 integration-specific fields, tokens or credentials.
 
 `list_sources` (`supervisor:read`, read-only) accepts optional
-`includeDisabled` and returns `{"sources": [...]}` ordered by type, name and
-ID. Without `includeDisabled` it lists enabled sources only, so a check that
-reads the default list skips disabled sources. Each source is:
+`includeDisabled` and `includeNotDue` and returns `{"sources": [...]}` ordered
+by type, name and ID. The default list holds only enabled sources that are due,
+so a check that reads it scans exactly those and skips disabled sources and
+sources whose interval has not elapsed. Listing records nothing.
+`includeNotDue` adds enabled sources that are not due yet; `includeDisabled`
+adds disabled sources. Each source is:
 
 ```json
-{"id":"00000000-0000-4000-8000-000000000001","type":"slack","name":"Sample workspace","enabled":true,"createdAt":"2026-12-01T08:00:00.000Z","updatedAt":"2026-12-01T08:00:00.000Z","lastAttempt":{"at":"2026-12-01T08:20:00.000Z","result":"incomplete","reason":"rate_limit","note":"Stopped after 3 of 5 channels"},"lastCompleteSuccessAt":"2026-12-01T08:10:00.000Z","checkpoint":"1764576000.000100"}
+{"id":"00000000-0000-4000-8000-000000000001","type":"slack","name":"Sample workspace","enabled":true,"createdAt":"2026-12-01T08:00:00.000Z","updatedAt":"2026-12-01T08:00:00.000Z","lastAttempt":{"at":"2026-12-01T08:20:00.000Z","result":"incomplete","reason":"rate_limit","note":"Stopped after 3 of 5 channels"},"lastCompleteSuccessAt":"2026-12-01T08:10:00.000Z","checkpoint":"1764576000.000100","checkIntervalMinutes":1440,"nextCheckAt":"2026-12-02T08:20:00.000Z","due":false}
 ```
+
+### Check interval
+
+Each source stores `checkIntervalMinutes`: `0` (every check), `60`, `180`,
+`360`, `720`, `1440` (daily) or `10080` (weekly). There is no scheduler; the
+existing check reads the default list on every run. A source is due when it is
+enabled and either its interval is `0`, it has no attempt yet, or the full
+interval has elapsed since its stored last attempt of any result
+(`now >= lastAttempt.at + interval`). `nextCheckAt` is the stored last attempt
+time plus the interval, or `null` when the source is due on every check or has
+no attempt. A source is never selected before `nextCheckAt`. `due` is computed
+at read time and is always `false`
+for a disabled source. With an hourly check, a daily source is attempted once
+per 24 runs and an hourly source on every run.
+
+Sources created before intervals existed migrate to `0`, so they keep being
+checked on every run until someone changes the interval. A new source stores an
+explicit interval: the value chosen when it is added, otherwise `0`. Changing
+the interval keeps the last attempt, so the next due time follows the new value
+from that attempt.
 
 `record_source_check` (`supervisor:write`) records one attempt of the existing
 check with strict input `sourceId`, `result` (`success`, `incomplete` or
@@ -515,20 +538,21 @@ tasks or the source configuration (`enabled`, `updatedAt`).
 
 Every source change and attempt appends an audit row with `recordId`
 `source:<id>` and tool `create_source`, `enable_source`, `disable_source`,
-`delete_source` or `record_source_check`; the note holds `type:name` or the
-result and reason. Each committed change bumps the store version and broadcasts
+`set_source_interval`, `delete_source` or `record_source_check`; the note holds
+`type:name`, the old and new interval (`0->1440`) or the result and reason.
+Each committed change bumps the store version and broadcasts
 `{type: "changed", version, ids: []}`.
 
 ### Dashboard source settings
 
-Sources are added, disabled, re-enabled and deleted in the dashboard, not
+Sources are added, disabled, re-enabled, given a check interval and deleted in the dashboard, not
 through MCP. These authenticated JSON routes require `supervisor:write`, a JSON
 `Content-Type`, and reject a cross-site `Sec-Fetch-Site` or foreign `Origin`:
 
 | Route | Body | Success |
 | --- | --- | --- |
-| `POST /api/sources` | `{"type":"slack","name":"Sample workspace"}` | `201 {"source": {...}}` |
-| `PATCH /api/sources/{id}` | `{"enabled":false}` | `200 {"source": {...}}`; history, `lastCompleteSuccessAt` and checkpoint stay intact |
+| `POST /api/sources` | `{"type":"slack","name":"Sample workspace","checkIntervalMinutes":0}` (interval optional, default `0`) | `201 {"source": {...}}` |
+| `PATCH /api/sources/{id}` | `{"enabled":false}`, `{"checkIntervalMinutes":1440}` or both | `200 {"source": {...}}`; history, last attempt, `lastCompleteSuccessAt` and checkpoint stay intact |
 | `DELETE /api/sources/{id}` | `{"confirm":true}` | `200 {"deleted":true,"id":"..."}` |
 
 Errors are `400 invalid_arguments`, `403 insufficient_scope`, `404
