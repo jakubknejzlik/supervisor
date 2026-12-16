@@ -640,3 +640,141 @@ test('sources: an agent creates, retries, edits, disables and re-enables a sourc
     await context.close().catch(() => {}); await client.close(); await mf.dispose();
   }
 });
+
+test('sources: linked task count and filtered task list for an enabled, a disabled and a deleted source, and tasks without a source link, in English and Czech', async ({ browser }) => {
+  const keys = await fixture(), token = await keys.token(), external = [];
+  const mf = await runtime(keys.jwks, { extraBindings: { TEST_LOCAL_ASSERTION: JSON.stringify({ dashboard: token, mcp: token }) }, outboundService: request => {
+    external.push(request.url); return new Response(null, { status: 503 });
+  } });
+  const base = String(await mf.ready);
+  const ns = await mf.getDurableObjectNamespace('STORE'), stub = ns.get(ns.idFromName('supervisor-store-v1'));
+  const client = new Client({ name: 'sources-tasks-browser-test', version: '1' });
+  await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', base), { requestInit: { headers: { 'Cf-Access-Jwt-Assertion': token } } }));
+  const tool = async (name, args) => {
+    const result = await client.callTool({ name, arguments: args });
+    expect(result.isError, JSON.stringify(args)).not.toBe(true);
+    return JSON.parse(result.content[0].text);
+  };
+  const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token, 'Accept-Language': 'en' } });
+  const errors = [];
+  await context.route('**/*', route => {
+    if (new URL(route.request().url()).origin === new URL(base).origin) return route.continue();
+    external.push(route.request().url()); return route.abort();
+  });
+  try {
+    await stub.setSourceNow(T0);
+    const alpha = (await tool('create_source', { type: 'slack', name: 'Alpha workspace', key: 'alpha-workspace-key' })).source;
+    const beta = (await tool('create_source', { type: 'email', name: 'Beta inbox', key: 'beta-inbox-key' })).source;
+    const task = async (id, patch) => (await tool('upsert_record', { id, expectedRev: 0, patch: { name: id, ...patch } }));
+    const origin = n => ({ type: 'slack', name: 'Alpha workspace', account: 'example:account', item: `example:item-${n}`, url: `https://example.invalid/items/${n}` });
+    const linked = [
+      await task('coverage:alpha-open', { state: 'running', sourceId: alpha.id, origin: origin(1) }),
+      await task('coverage:alpha-done', { state: 'done', sourceId: alpha.id, origin: origin(2) }),
+      await task('coverage:beta-open', { state: 'review', sourceId: beta.id }),
+      await task('coverage:beta-done', { state: 'done', sourceId: beta.id }),
+    ];
+    // Tasks without a link, like tasks created before the registry.
+    await task('coverage:legacy-open', { state: 'running' });
+    await task('coverage:legacy-done', { state: 'done' });
+
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => localStorage.setItem('supervisor.locale', 'en'));
+    await page.goto(base);
+    const rows = page.locator('#rows tr');
+    const shown = () => rows.evaluateAll(nodes => nodes.map(node => node.dataset.recordId).sort());
+    const noOverflow = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal overflow').toBe(true);
+    const settings = page.locator('.top-bar').getByRole('button', { name: 'Settings', exact: true });
+    const drawer = page.getByRole('dialog', { name: 'Settings', exact: true });
+    const section = drawer.getByRole('region', { name: 'Sources', exact: true });
+    const item = name => section.locator('.source-item').filter({ has: page.getByRole('button', { name, exact: true }) });
+    const withoutSource = page.getByLabel('Without source link');
+    const sourceFilter = page.getByRole('group', { name: 'Filter by source' });
+    await expect(rows).toHaveCount(3);
+
+    // Tasks without a source link: counted under the current filters and filtered to.
+    await expect(page.locator('#without-source-count')).toHaveText('1');
+    await withoutSource.check();
+    await expect.poll(shown).toEqual(['coverage:legacy-open']);
+    expect(new URL(page.url()).searchParams.get('source')).toBe('none');
+    await page.locator('#include-done').check();
+    await expect(page.locator('#without-source-count')).toHaveText('2');
+    await expect.poll(shown).toEqual(['coverage:legacy-done', 'coverage:legacy-open']);
+    await noOverflow();
+    await screenshot(page, { path: test.info().outputPath('without-source-link.png'), fullPage: true });
+    await withoutSource.uncheck();
+    await page.locator('#include-done').uncheck();
+    await expect(rows).toHaveCount(3);
+    expect(new URL(page.url()).searchParams.has('source')).toBe(false);
+
+    // Enabled source: the detail shows its linked task count and opens the filtered list (open and completed).
+    await settings.click();
+    await item('Alpha workspace').getByRole('button', { name: 'Alpha workspace', exact: true }).click();
+    const alphaDetail = section.getByRole('region', { name: 'Check history: Alpha workspace' });
+    await expect(alphaDetail.locator('.source-task-summary')).toHaveText('Linked tasks: 2');
+    await alphaDetail.getByRole('button', { name: 'Show tasks: Alpha workspace', exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await expect.poll(shown).toEqual(['coverage:alpha-done', 'coverage:alpha-open']);
+    await expect(sourceFilter).toBeVisible();
+    await expect(sourceFilter.locator('#source-filter-active')).toHaveText('Source: Alpha workspace');
+    await expect(page.locator('#records')).toBeFocused();
+    expect(new URL(page.url()).searchParams.get('source')).toBe(alpha.id);
+    await expect(withoutSource).not.toBeChecked();
+    await noOverflow();
+    await screenshot(page, { path: test.info().outputPath('source-tasks.png'), fullPage: true });
+    await sourceFilter.getByRole('button', { name: 'Show all tasks', exact: true }).click();
+    await expect(sourceFilter).toBeHidden();
+    await expect(rows).toHaveCount(6);
+
+    // Disabled source: the detail and its filtered list stay; no task changes.
+    await tool('update_source', { sourceId: beta.id, expectedRev: beta.rev, enabled: false });
+    await settings.click();
+    await section.getByLabel('Show disabled sources').check();
+    await item('Beta inbox').getByRole('button', { name: 'Beta inbox', exact: true }).click();
+    const betaDetail = section.getByRole('region', { name: 'Check history: Beta inbox' });
+    await expect(betaDetail.locator('.source-task-summary')).toHaveText('Linked tasks: 2');
+    await betaDetail.getByRole('button', { name: 'Show tasks: Beta inbox', exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await expect.poll(shown).toEqual(['coverage:beta-done', 'coverage:beta-open']);
+    await expect(sourceFilter.locator('#source-filter-active')).toHaveText('Source: Beta inbox (disabled)');
+
+    // Deleted source: the filtered list stays, and Settings keeps its count and the way to it.
+    const removed = await mf.dispatchFetch(new URL(`/api/sources/${beta.id}`, base), { method: 'DELETE', headers: { 'Cf-Access-Jwt-Assertion': token, 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true }) });
+    expect(removed.status).toBe(200);
+    await expect(sourceFilter.locator('#source-filter-active')).toHaveText('Source: Deleted source: Beta inbox');
+    await expect.poll(shown).toEqual(['coverage:beta-done', 'coverage:beta-open']);
+    for (const before of linked) expect(await tool('get_record', { id: before.id })).toEqual(before);
+    expect((await tool('list_records', { sourceId: beta.id })).map(record => record.id)).toEqual(['coverage:beta-done', 'coverage:beta-open']);
+    await sourceFilter.getByRole('button', { name: 'Show all tasks', exact: true }).click();
+    await settings.click();
+    await expect(item('Beta inbox')).toHaveCount(0);
+    const deleted = section.getByRole('group', { name: 'Deleted source: Beta inbox', exact: true });
+    await expect(deleted).toContainText('Deleted');
+    await expect(deleted.locator('.source-task-summary')).toHaveText('Linked tasks: 2');
+    expect(await drawer.evaluate(node => node.scrollWidth <= node.clientWidth), 'drawer has no horizontal overflow').toBe(true);
+    await deleted.getByRole('button', { name: 'Show tasks: Beta inbox', exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await expect.poll(shown).toEqual(['coverage:beta-done', 'coverage:beta-open']);
+
+    // The filter survives a reload; then the Czech labels.
+    await page.reload();
+    await expect.poll(shown).toEqual(['coverage:beta-done', 'coverage:beta-open']);
+    await page.locator('#locale').selectOption('cs');
+    await expect(page.getByLabel('Bez vazby na zdroj')).toBeVisible();
+    const csFilter = page.getByRole('group', { name: 'Filtr podle zdroje' });
+    await expect(csFilter.locator('#source-filter-active')).toHaveText('Zdroj: Smazaný zdroj: Beta inbox');
+    await expect(csFilter.getByRole('button', { name: 'Zobrazit všechny úkoly', exact: true })).toBeVisible();
+    await noOverflow();
+    await page.locator('.top-bar').getByRole('button', { name: 'Nastavení', exact: true }).click();
+    const csSection = page.getByRole('dialog', { name: 'Nastavení', exact: true }).getByRole('region', { name: 'Zdroje', exact: true });
+    const csDeleted = csSection.getByRole('group', { name: 'Smazaný zdroj: Beta inbox', exact: true });
+    await expect(csDeleted.locator('.source-task-summary')).toHaveText('Navázané úkoly: 2');
+    await expect(csSection.getByText('Smazané zdroje s navázanými úkoly')).toBeVisible();
+    await csDeleted.getByRole('button', { name: 'Zobrazit úkoly: Beta inbox', exact: true }).click();
+    await expect.poll(shown).toEqual(['coverage:beta-done', 'coverage:beta-open']);
+    await csFilter.getByRole('button', { name: 'Zobrazit všechny úkoly', exact: true }).click();
+    await expect(page.locator('#without-source-count')).toHaveText('2');
+    expect(errors).toEqual([]);
+    expect(external).toEqual([]);
+  } finally { await context.close(); await client.close(); await mf.dispose(); }
+});

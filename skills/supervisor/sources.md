@@ -66,6 +66,25 @@ Hints are retrieval guidance only:
   hints during a check. Set hints only as the dashboard owner asks, when
   maintaining the registry.
 
+## List pinned items completely
+
+When a source's items are pinned messages (as its hints may say), read a
+complete, read-only listing of the current pins: the platform's pin list for
+each configured channel. Search results are not a valid listing: they can
+return removed pins and leave out current ones. Never record `success` for pins
+found through search.
+
+If a complete pin listing is not available for a channel, or you cannot confirm
+that the listing you read is complete, the attempt is `incomplete`: send a safe
+reason (`no_access` or `permission` when the pin list cannot be read, otherwise
+`other`), an optional short note such as "Pin list not confirmed complete", and
+no checkpoint. The last complete success and the checkpoint then stay where
+they were.
+
+  ```json
+  {"tool": "record_source_check", "arguments": {"sourceId": "00000000-0000-4000-8000-000000000001", "result": "incomplete", "reason": "other", "note": "Pin list not confirmed complete"}}
+  ```
+
 ## Create tasks only for new requests
 
 Before creating a task from an item found in a source, look the request up with
@@ -256,6 +275,17 @@ tokens, email addresses or message content in a note.
   `upsert_record.patch.sourceId`. Tasks keep this link when the source is later
   deleted, and the dashboard shows it as a deleted source with its last known
   name.
+- A source item that disappeared, for example a removed pin or an archived
+  message, does not complete, close or change the state of its task, and never
+  clears or changes the task's `sourceId` or origin. Mention it in the result
+  `note` at most ("1 pinned item no longer listed"). Change a task only by an
+  explicit `upsert_record` when its work is actually finished or the owner asks.
+- Disabling or deleting a source never changes its tasks. To see the tasks of a
+  source, call `list_records` with its `sourceId`, also for a disabled or
+  deleted source; `withoutSource: true` lists tasks without a link. Tasks
+  created before the registry have no link: leave them as they are and link one
+  with `upsert_record.patch.sourceId` only when you know its source. Never link,
+  close or change tasks in bulk.
 - Report per source what was recorded: result, reason and whether the last
   complete success moved. For a handoff source, report whether a handoff was
   delivered or was already outstanding.

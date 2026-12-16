@@ -29,7 +29,16 @@ it('flag-off preserves captured S4 tools and schemas alongside delete_record, li
   const body = await r.json();
   const added = ['delete_record', 'list_supervision_items', 'list_sources', 'record_source_check', 'start_source_handoff', 'create_source', 'update_source', 'match_request'];
   for (const name of added) expect(body.result.tools.filter(t => t.name === name)).toHaveLength(1);
-  expect({ ...body, result: { ...body.result, tools: body.result.tools.filter(t => !added.includes(t.name)) } }).toEqual(baseline.tools);
+  // list_records gained only the optional source filters and their description;
+  // every captured S4 property, constraint and annotation is kept unchanged.
+  const listRecords = body.result.tools.find(t => t.name === 'list_records');
+  const captured = baseline.tools.result.tools.find(t => t.name === 'list_records');
+  const { sourceId, withoutSource, ...properties } = listRecords.inputSchema.properties;
+  expect(sourceId).toEqual({ type: 'string', format: 'uuid' });
+  expect(withoutSource).toEqual({ type: 'boolean' });
+  expect(listRecords.description.startsWith(captured.description + ' Optional sourceId lists the tasks linked to one registry source')).toBe(true);
+  const restored = { ...listRecords, description: captured.description, inputSchema: { ...listRecords.inputSchema, properties } };
+  expect({ ...body, result: { ...body.result, tools: body.result.tools.filter(t => !added.includes(t.name)).map(t => t.name === 'list_records' ? restored : t) } }).toEqual(baseline.tools);
 });
 it('flag-on adds document CSP only to dashboard HTML and preserves locale injection',async()=>{
   const keys=await fixture(); const enabled=await runtime(keys.jwks,{audiences:{'127.0.0.1':{dashboard:['baseline-d'],mcp:['baseline-m']}},extraBindings:{ATTACHMENTS_ENABLED:'true'}});

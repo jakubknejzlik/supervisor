@@ -60,6 +60,8 @@
         <label><span data-i18n="sort"></span><select id="sort"><option value="checked-desc" data-i18n="sortNewest"></option><option value="checked-asc" data-i18n="sortOldest"></option><option value="name" data-i18n="sortName"></option><option value="due-asc" data-i18n="dueDate"></option></select></label>
         <label class="checkbox-label"><input id="waiting-you" type="checkbox"><span data-i18n="waitingYou"></span></label>
         <label class="checkbox-label"><input id="include-done" type="checkbox"><span data-i18n="includeDone"></span></label>
+        <label class="checkbox-label"><input id="without-source" type="checkbox"><span data-i18n="withoutSourceLink"></span> <span id="without-source-count" class="source-filter-count"></span></label>
+        <div id="source-filter" class="source-filter" role="group" aria-label="" data-i18n-aria-label="sourceFilter" hidden><span id="source-filter-active" class="source-filter-active"></span><button type="button" class="text-button" id="source-filter-clear" data-i18n="clearSourceFilter"></button></div>
       </form>
       <div class="agent-tabs" role="group" aria-label="" data-i18n-aria-label="categoryFilter">
         <button type="button" data-category="" aria-pressed="true" data-i18n="allCategories"><span></span></button>
@@ -88,6 +90,7 @@
         </div>
         <ul id="source-list" class="source-list"></ul>
         <p id="sources-empty" class="sources-empty" hidden></p>
+        <div id="deleted-sources" class="deleted-sources" hidden><h4 data-i18n="deletedSourcesHeading"></h4><ul id="deleted-source-list" class="source-list"></ul></div>
         <form id="source-form" class="source-form">
           <label><span data-i18n="sourceType"></span><input id="source-type" list="source-types" required pattern="[a-z][a-z0-9_\-]{0,31}" maxlength="32" autocomplete="off" spellcheck="false"></label>
           <datalist id="source-types"><option value="slack"></option><option value="email"></option><option value="jira"></option><option value="github"></option></datalist>

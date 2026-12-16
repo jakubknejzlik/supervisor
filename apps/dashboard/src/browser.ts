@@ -9,6 +9,7 @@ declare global {
     sort: HTMLSelectElement;
     'include-done': HTMLInputElement;
     'waiting-you': HTMLInputElement;
+    'without-source': HTMLInputElement;
     published: HTMLTimeElement;
     'record-dialog': HTMLDialogElement;
     'settings-dialog': HTMLDialogElement;

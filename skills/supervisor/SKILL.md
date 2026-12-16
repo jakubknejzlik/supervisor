@@ -17,6 +17,9 @@ server's tool schemas and say that the contract was not read.
 
 - `list_records`: list records by literal `prefix`, optional effective `category`,
   and `limit`. Results are ordered by ID; a limited result is not a full snapshot.
+  Optional `sourceId` lists the open and completed tasks linked to one registry
+  source (also a disabled or deleted one); `withoutSource: true` lists tasks
+  without a source link, such as tasks created before the registry.
 - `get_record`: read an exact `id` and its current `rev` before changing it.
 - `upsert_record`: send `id`, `expectedRev` and a shallow `patch`. Use
   `expectedRev: 0` only for a new record. Omitted fields stay unchanged; nested

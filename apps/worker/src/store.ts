@@ -998,11 +998,18 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       return result.value;
     }
     if (tool === 'list_records') {
-      const { prefix = '', category, limit = 100 } = args as { prefix?: string; category?: string; limit?: number };
+      const { prefix = '', category, sourceId: linkedTo, withoutSource = false, limit = 100 } = args as { prefix?: string; category?: string; sourceId?: string; withoutSource?: boolean; limit?: number };
+      if (linkedTo !== undefined && withoutSource) throw new StoreError('invalid_arguments');
+      // The stored link only: a disabled or deleted source keeps its tasks, and
+      // a task without a string `sourceId` (legacy, never linked or cleared) has
+      // no link. Open and completed tasks alike; nothing is resolved or rewritten.
+      const link = linkedTo !== undefined ? " AND json_type(data, '$.sourceId') = 'text' AND json_extract(data, '$.sourceId') = ?"
+        : withoutSource ? " AND json_type(data, '$.sourceId') IS NOT 'text'" : '';
+      const bindings = linkedTo !== undefined ? [prefix, linkedTo] : [prefix];
       // instr treats %/_ literally and handles Unicode prefixes without JS length.
       if (category !== undefined) {
         const matches: RecordValue[] = [];
-        for (const row of sql.exec<Row>('SELECT * FROM records WHERE instr(id, ?) = 1 ORDER BY id', prefix)) {
+        for (const row of sql.exec<Row>(`SELECT * FROM records WHERE instr(id, ?) = 1${link} ORDER BY id`, ...bindings)) {
           const record = decode(row);
           if (!matchesCategory(record.data, category)) continue;
           matches.push(record);
@@ -1010,7 +1017,7 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
         }
         return matches;
       }
-      return sql.exec<Row>('SELECT * FROM records WHERE instr(id, ?) = 1 ORDER BY id LIMIT ?', prefix, limit).toArray().map(decode);
+      return sql.exec<Row>(`SELECT * FROM records WHERE instr(id, ?) = 1${link} ORDER BY id LIMIT ?`, ...bindings, limit).toArray().map(decode);
     }
     if (tool === 'list_supervision_items') {
       const { limit = SUPERVISION_PAGE_DEFAULT, cursor } = args as { limit?: number; cursor?: string };

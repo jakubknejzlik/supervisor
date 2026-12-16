@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { parseDueDate } from './due-date';
 import { usableLink } from './links';
 import { CATEGORY_CHARACTERS, CATEGORY_MAX_LENGTH } from './category';
-import { listSourcesArguments, recordSourceCheckArguments, startSourceHandoffArguments, createSourceToolArguments, updateSourceToolArguments } from './sources';
+import { sourceId, listSourcesArguments, recordSourceCheckArguments, startSourceHandoffArguments, createSourceToolArguments, updateSourceToolArguments } from './sources';
 import { matchRequestArguments } from './origin';
 
 const id = z.string().min(1).max(200);
@@ -28,7 +28,10 @@ export const schemas = {
   list_task_relationships: z.object({ taskId: id }).strict(),
   add_task_relationship: relationship,
   remove_task_relationship: relationship,
-  list_records: z.object({ prefix: z.string().max(200).optional(), category: category.optional(), limit }).strict(),
+  // `sourceId` lists the tasks linked to one registry source (enabled, disabled
+  // or deleted); `withoutSource: true` lists tasks without a registry link. Both
+  // include open and completed tasks and cannot be combined.
+  list_records: z.object({ prefix: z.string().max(200).optional(), category: category.optional(), sourceId: sourceId.optional(), withoutSource: z.boolean().optional(), limit }).strict(),
   get_record: z.object({ id }).strict(),
   upsert_record: z.object({ id, expectedRev, patch: recordPatch }).strict(),
   delete_record: z.object({ id, expectedRev }).strict(),

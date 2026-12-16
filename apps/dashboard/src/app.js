@@ -25,9 +25,9 @@ export function compareRecords(a, b, sort, locale) {
 }
 
 const fold = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-export function matchesRecordFilters(record, { query = '', state = null, done = false, you = false }, categoryLabel = effectiveCategory(record)) {
+export function matchesRecordFilters(record, { query = '', state = null, done = false, you = false, source = null }, categoryLabel = effectiveCategory(record)) {
   query = fold(query.trim());
-  return (state === null || record.state === state) &&
+  return matchesSourceFilter(record, source) && (state === null || record.state === state) &&
     (done || record.state !== 'done' || state === 'done') &&
     (!you || needsYou(record)) &&
     (!query || fold([record.nextAction ? record.nextAction.label : '', record.implementer, record.jiraAssignee, record.name, record.goal, categoryLabel, record.agent, record.owner, record.status, record.nextStep, record.waitingOn, record.recordId].join(' ')).includes(query));
@@ -90,6 +90,27 @@ export function followUpView(record, now = Date.now()) {
 export function visibleSources(sources, showDisabled = false) {
   return (Array.isArray(sources) ? sources : []).filter(source => source && typeof source === 'object'
     && typeof source.id === 'string' && (showDisabled || source.enabled !== false));
+}
+// Task list filter by registry link: `null` shows every task, UNLINKED_SOURCE
+// the tasks without a link, any other value the tasks whose stored `sourceId` is
+// that ID, whether the source is enabled, disabled or deleted. Only the stored
+// link counts, so legacy tasks without `sourceId` are "without source link".
+export const UNLINKED_SOURCE = 'none';
+export const hasSourceLink = record => typeof record?.sourceId === 'string';
+export function matchesSourceFilter(record, source) {
+  if (source === null || source === undefined) return true;
+  return source === UNLINKED_SOURCE ? !hasSourceLink(record) : hasSourceLink(record) && record.sourceId === source;
+}
+// Linked tasks of one source, open and completed.
+export const sourceTaskCount = (records, id) => (Array.isArray(records) ? records : []).filter(record => matchesSourceFilter(record, id)).length;
+// Deleted sources still linked by a task, from the tasks' projected links.
+export function deletedSourceLinks(records) {
+  const links = new Map();
+  for (const record of Array.isArray(records) ? records : []) {
+    const link = record?.sourceLink;
+    if (hasSourceLink(record) && link && link.state === 'deleted' && link.id === record.sourceId && typeof link.name === 'string' && link.name) links.set(link.id, link);
+  }
+  return [...links.values()].sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1));
 }
 // A deleted source keeps its last known name instead of an empty or broken link.
 export function sourceLinkLabel(link, locale) {
@@ -255,6 +276,8 @@ if (typeof document !== 'undefined') {
   const controls = { search: $('search'), state: $('state'), sort: $('sort'), done: $('include-done'), you: $('waiting-you') };
   const params = new URLSearchParams(location.search);
   let category = params.get('category');
+  // `source` in the URL: a registry ID or UNLINKED_SOURCE.
+  let sourceFilter = params.get('source') || null;
   const formatDate = value => formatTimestamp(value, locale, data.timezone || 'UTC');
   const stateLabel = record => recordStateLabel(record, locale);
   const kindLabel = record => record.generatedLabels?.kind ? t(record.generatedLabels.kind) : record.kind;
@@ -581,13 +604,33 @@ if (typeof document !== 'undefined') {
     tr.append(name, status, checked, links, action);
     return tr;
   }
+  // Label of the selected source: its registry name, or the last known name a
+  // task keeps for a deleted source.
+  function sourceFilterLabel(id) {
+    const source = visibleSources(data.sourceCoverage, true).find(item => item.id === id);
+    if (source) return sourceLinkLabel({ name: source.name, state: source.enabled === false ? 'disabled' : 'enabled' }, locale) ?? id;
+    const link = records.find(record => record.sourceLink?.id === id)?.sourceLink;
+    return sourceLinkLabel(link, locale) ?? id;
+  }
+  // Count of tasks without a source link under the other filters, a toggle to
+  // filter to them, and the selected source with a control to clear it.
+  function renderSourceFilter(unlinked) {
+    $('without-source').checked = sourceFilter === UNLINKED_SOURCE;
+    $('without-source-count').textContent = String(unlinked);
+    const linked = sourceFilter !== null && sourceFilter !== UNLINKED_SOURCE;
+    $('source-filter').hidden = !linked;
+    $('source-filter-active').textContent = linked ? t('sourceFilterActive', { name: sourceFilterLabel(sourceFilter) }) : '';
+  }
+  $('without-source').addEventListener('change', () => { sourceFilter = $('without-source').checked ? UNLINKED_SOURCE : null; render(); });
+  $('source-filter-clear').addEventListener('click', () => { sourceFilter = null; render(); $('without-source').focus(); });
   function render() {
     const state = selectedState();
-    const filters = { query: controls.search.value, state, done: controls.done.checked, you: controls.you.checked };
+    const filters = { query: controls.search.value, state, done: controls.done.checked, you: controls.you.checked, source: sourceFilter };
     const matching = records.filter(record => matchesRecordFilters(record, filters, categoryOf(record)));
     updateCategories(matching);
     const inCategory = record => category === null || categoryOf(record) === category;
     const filtered = matching.filter(inCategory);
+    renderSourceFilter(records.filter(record => inCategory(record) && matchesRecordFilters(record, { ...filters, source: UNLINKED_SOURCE }, categoryOf(record))).length);
     const hiddenCompleted = filtered.length || filters.done ? 0 : records.filter(record =>
       record.state === 'done' && inCategory(record) && matchesRecordFilters(record, { ...filters, done: true }, categoryOf(record))
     ).length;
@@ -596,9 +639,10 @@ if (typeof document !== 'undefined') {
     $('empty').hidden = filtered.length > 0;
     $('empty-help').textContent = hiddenCompleted ? t('hiddenCompleted', { count: hiddenCompleted }) : t('emptyHelp');
     $('show-completed').hidden = hiddenCompleted === 0;
-    $('reset').parentElement.hidden = !filters.query && state === null && controls.sort.value === 'checked-desc' && !filters.done && !filters.you;
+    $('reset').parentElement.hidden = !filters.query && state === null && controls.sort.value === 'checked-desc' && !filters.done && !filters.you && sourceFilter === null;
     const nextParams = new URLSearchParams();
     if (category !== null) nextParams.set('category', category);
+    if (sourceFilter !== null) nextParams.set('source', sourceFilter);
     if (controls.search.value.trim()) nextParams.set('q', controls.search.value.trim());
     if (state !== null) nextParams.set('state', state);
     if (controls.done.checked) nextParams.set('done', '1');
@@ -753,7 +797,7 @@ if (typeof document !== 'undefined') {
   controls.search.addEventListener('input', render);
   [controls.state, controls.sort, controls.done, controls.you].forEach(control => control.addEventListener('change', render));
   $('reset').addEventListener('click', () => {
-    controls.search.value = ''; controls.state.selectedIndex = 0; controls.sort.value = 'checked-desc'; controls.done.checked = false; controls.you.checked = false; render();
+    controls.search.value = ''; controls.state.selectedIndex = 0; controls.sort.value = 'checked-desc'; controls.done.checked = false; controls.you.checked = false; sourceFilter = null; render();
   });
   $('show-completed').addEventListener('click', () => { controls.done.checked = true; render(); });
   function updateTab() {
@@ -859,9 +903,14 @@ if (typeof document !== 'undefined') {
     $('settings-close').focus({ preventScroll: true });
   });
   const closeSettings = () => { if (settingsDialog.open) settingsDialog.close(); };
+  // Focus target after the drawer closes; the header entry unless a source's
+  // task list was opened from it.
+  let settingsReturn = null;
   settingsDialog.addEventListener('close', () => {
     document.body.classList.remove('settings-open');
-    settingsOpen.focus({ preventScroll: true });
+    if (settingsReturn) { settingsReturn.focus({ preventScroll: true }); settingsReturn.scrollIntoView({ block: 'start' }); }
+    else settingsOpen.focus({ preventScroll: true });
+    settingsReturn = null;
   });
   $('settings-close').addEventListener('click', closeSettings);
   let settingsBackdrop = false;
@@ -909,7 +958,7 @@ if (typeof document !== 'undefined') {
     if (attempt.note) nodes.push(' ', el('span', attempt.note, 'source-note'));
     return nodes;
   }
-  const focusSource = key => /** @type {HTMLElement[]} */ ([...sourceList.querySelectorAll('[data-source-focus]')]).find(node => node.dataset.sourceFocus === key)?.focus({ preventScroll: true });
+  const focusSource = key => /** @type {HTMLElement[]} */ ([...$('sources').querySelectorAll('[data-source-focus]')]).find(node => node.dataset.sourceFocus === key)?.focus({ preventScroll: true });
   async function saveSourceHints(id) {
     const edit = editingHints.get(id);
     // One save per edit session at a time.
@@ -963,9 +1012,39 @@ if (typeof document !== 'undefined') {
     wrap.append(form);
     return wrap;
   }
+  // Opens the task list filtered to one source with every linked task shown:
+  // open and completed, in any category, without other filters.
+  function showSourceTasks(id) {
+    controls.search.value = ''; controls.state.selectedIndex = 0; controls.you.checked = false; controls.done.checked = true;
+    category = null; sourceFilter = id;
+    render();
+    settingsReturn = $('records');
+    closeSettings();
+  }
+  // The count of tasks linked to a source and the way to their filtered list;
+  // kept for disabled and deleted sources.
+  function sourceTasks(source) {
+    const wrap = el('div', undefined, 'source-tasks');
+    const count = el('p', t('sourceLinkedTasks') + ': ', 'source-task-summary');
+    count.append(el('span', String(sourceTaskCount(records, source.id)), 'source-task-count'));
+    const open = el('button', t('showSourceTasks'), 'source-button'); open.type = 'button';
+    open.setAttribute('aria-label', t('showSourceTasksFor', { name: source.name })); open.dataset.sourceFocus = source.id + ':tasks';
+    open.addEventListener('click', () => showSourceTasks(source.id));
+    wrap.append(count, open);
+    return wrap;
+  }
+  function deletedSourceItem(link) {
+    const item = el('li', undefined, 'deleted-source-item'); item.dataset.sourceId = link.id;
+    item.setAttribute('role', 'group'); item.setAttribute('aria-label', t('deletedSource', { name: link.name }));
+    const main = el('div', undefined, 'source-main');
+    main.append(el('span', link.name, 'source-name-text'), el('span', link.type, 'badge source-type'), el('span', t('sourceDeletedBadge'), 'badge source-disabled'));
+    item.append(main, sourceTasks(link));
+    return item;
+  }
   function sourceDetail(source, id) {
     const box = el('div', undefined, 'source-detail'); box.id = id;
     box.setAttribute('role', 'region'); box.setAttribute('aria-label', t('sourceDetailFor', { name: source.name }));
+    box.append(sourceTasks(source));
     box.append(sourceHintsSection(source));
     box.append(el('h4', t('sourceAttempts')));
     const attempts = Array.isArray(source.attempts) ? source.attempts.slice(0, SOURCE_ATTEMPTS_SHOWN) : [];
@@ -1032,12 +1111,16 @@ if (typeof document !== 'undefined') {
     const formInterval = $('source-interval');
     intervalOptions(formInterval, formInterval.value === '' ? SOURCE_CHECK_INTERVAL_DEFAULT : Number(formInterval.value));
     // Snapshot refreshes replace the nodes; keep keyboard focus on the same control.
-    const active = sourceList.contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement) : null;
+    const active = sourceList.contains(document.activeElement) || $('deleted-source-list').contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement) : null;
     const focus = active?.getAttribute('data-source-focus') ?? null;
     const selection = active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] : null;
     // Editors of sources that no longer exist are dropped.
     for (const id of editingHints.keys()) if (!all.some(source => source.id === id)) editingHints.delete(id);
     sourceList.replaceChildren(...shown.map(sourceItem));
+    // Deleted sources stay reachable while a task still links to them.
+    const deleted = deletedSourceLinks(records);
+    $('deleted-sources').hidden = deleted.length === 0;
+    $('deleted-source-list').replaceChildren(...deleted.map(deletedSourceItem));
     const empty = $('sources-empty');
     empty.hidden = shown.length > 0;
     empty.textContent = all.length ? t('sourcesAllDisabled') : t('sourcesEmpty');

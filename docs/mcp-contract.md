@@ -142,7 +142,8 @@ This fallback runs only on reads: no migration, backfill or record rewrite occur
 or null category values; neither injects a derived category into `data`.
 
 `list_records` accepts an optional `category` string with the same validation
-and trimming rules (no null). Explicit categories match exactly. Fallback records
+and trimming rules (no null); the source link filters are described under
+[Task links](#task-links). Explicit categories match exactly. Fallback records
 match when their folded key equals the folded filter. The optional literal ID
 `prefix` and category filters are combined before applying `limit`; results remain
 ordered by ID.
@@ -824,6 +825,44 @@ to a deleted source is accepted. The stored `sourceId` is never rewritten.
 `/api/data.json` projects `sourceLink: {id, type, name, state}` with `state`
 `enabled`, `disabled` or `deleted`; a deleted source keeps its last known name.
 Records without a resolvable link omit `sourceLink`.
+
+A link is stable. Disabling a source, deleting it, or the source item
+disappearing (for example a removed pin or an archived message) never rewrites,
+clears or reassigns a task's `sourceId` or its `origin`; neither changes the
+task's revision. Only an explicit `upsert_record` changes either field.
+
+`list_records` lists the tasks of one source with the optional `sourceId` filter
+(a registry UUID, also for a disabled or deleted source), or the tasks without a
+link with `withoutSource: true`. A task has no link when its stored `sourceId`
+is missing, `null` or not a string. Both filters return open and completed
+tasks, compare the stored value only, combine with `prefix` and `category`
+before `limit`, and keep ID order. Sending `sourceId` together with
+`withoutSource: true` returns `invalid_arguments`.
+
+```json
+{"tool": "list_records", "arguments": {"sourceId": "00000000-0000-4000-8000-000000000001", "limit": 100}}
+```
+
+Tasks created before the registry have no `sourceId`. They load and render
+unchanged without a migration, count as "without source link" and can be
+linked later with `upsert_record.patch.sourceId`. Nothing links, closes or
+changes a task automatically.
+
+The dashboard source detail in Settings shows the number of linked tasks and
+opens the task list filtered to that source (open and completed tasks); a
+disabled source keeps its detail and a deleted source that tasks still link to
+stays listed under deleted sources with the same view. The task list shows the
+number of tasks without a source link under the current filters and filters to
+them. The selected filter is kept in the `source` URL parameter: the source ID,
+or `none` for tasks without a link.
+
+### Items that disappeared
+
+A source item that disappeared since an earlier check, for example a removed
+pin or an archived message, does not complete, close or change the state of its
+task. `record_source_check` never changes tasks: the check may mention the
+disappearance in the result `note` at most, and any task change stays an
+explicit `upsert_record`.
 
 ## Dedicated OAuth uploader
 

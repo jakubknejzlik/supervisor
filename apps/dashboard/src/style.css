@@ -257,6 +257,10 @@ label{gap:4px;font-size:.8125rem}
 .source-button:hover{background:var(--hover)}.source-button.danger{color:var(--dependency-ink);border-color:var(--dependency-ink)}
 .source-detail{grid-column:1/-1;padding:12px 14px;border-radius:9px;background:var(--head);font-size:.8125rem}
 .source-detail h4{margin:0 0 8px;font-size:.875rem}.source-detail p{margin:8px 0 0}
+.source-tasks{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-bottom:12px}.source-detail .source-tasks p,.source-tasks p{margin:0}.source-task-count{font-weight:650;font-variant-numeric:tabular-nums}
+.deleted-sources{margin-top:16px}.deleted-sources h4{margin:0;font-size:.875rem}
+.deleted-source-item{display:flex;flex-direction:column;gap:10px;padding:14px 0;border-top:1px solid var(--line);font-size:.8125rem}.deleted-source-item .source-tasks{margin:0}
+.source-name-text{font-weight:650;font-size:.94rem;overflow-wrap:anywhere}
 .source-attempts{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:5px;overflow-wrap:anywhere}
 .sources-empty{color:var(--muted);font-size:.875rem;margin:14px 0 0}
 .source-form{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}
@@ -306,3 +310,10 @@ textarea:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
 .origin-open,.origin-note{display:inline-block;margin-top:12px;font-weight:600}.origin-context{white-space:pre-wrap}
 .origin-repeats{margin:0;padding-left:20px;font-size:.875rem}
 @media(max-width:650px){.origin-details{grid-template-columns:minmax(0,1fr)}}
+
+/* Task list filter by source link: tasks without one, or the tasks of one source. */
+.filters{flex-wrap:wrap}
+.source-filter-count{margin-left:2px;font-size:.75rem;font-weight:550;padding:2px 6px;background:var(--neutral-bg);border-radius:5px;color:var(--neutral-ink);font-variant-numeric:tabular-nums}
+.source-filter{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;min-height:44px;font-size:.875rem;min-width:0}
+.source-filter-active{font-weight:600;overflow-wrap:anywhere;min-width:0}
+@media(max-width:650px){.source-filter{flex-basis:100%;min-height:28px}}

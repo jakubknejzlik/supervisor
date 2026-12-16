@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dashboardData } from '../src/dashboard.ts';
-import { visibleSources, sourceLinkLabel, sourceHintsUpdate, sourceInterval, sourceIntervalLabel, SOURCE_CHECK_INTERVALS as DASHBOARD_INTERVALS, SOURCE_CHECK_INTERVAL_DEFAULT as DASHBOARD_DEFAULT } from '../../dashboard/src/app.js';
+import { visibleSources, sourceLinkLabel, matchesRecordFilters, matchesSourceFilter, sourceTaskCount, deletedSourceLinks, UNLINKED_SOURCE, sourceHintsUpdate, sourceInterval, sourceIntervalLabel, SOURCE_CHECK_INTERVALS as DASHBOARD_INTERVALS, SOURCE_CHECK_INTERVAL_DEFAULT as DASHBOARD_DEFAULT } from '../../dashboard/src/app.js';
 import { schemas, isWrite } from '@supervisor/core/schema';
 import { SOURCE_ATTEMPTS_SHOWN, SOURCE_REASONS, SOURCE_HINTS_MAX, SOURCE_CHECK_INTERVALS, SOURCE_CHECK_INTERVAL_DEFAULT, SOURCE_CHECK_MODES, SOURCE_CHECK_MODE_DEFAULT, SOURCE_HANDOFF_ANSWER_MINUTES, SOURCE_HANDOFF_UNANSWERED_NOTE } from '@supervisor/core/sources';
 import { dictionaries } from '@supervisor/core/i18n';
@@ -1132,3 +1132,188 @@ describe('source registry maintenance through MCP', () => {
     for (const { tool, arguments: args } of examples) expect(schemas[tool].safeParse(args).success, JSON.stringify(args)).toBe(true);
   });
 });
+
+// Synthetic references only: example.invalid hosts, example: item IDs and
+// registry IDs generated at runtime.
+describe('tasks per source', () => {
+  const origin = n => ({ type: 'slack', name: 'Example workspace', account: 'example:account', item: `example:item-${n}`, url: `https://example.invalid/items/${n}` });
+  // Two sources, each with linked open and completed tasks, plus unlinked tasks
+  // (never linked, and cleared with null).
+  async function fixture() {
+    const fixture = setup();
+    const { add, call } = fixture;
+    const alpha = await add('slack', 'Alpha workspace'), beta = await add('email', 'Beta inbox');
+    const write = async (id, patch) => (await call('upsert_record', { id, expectedRev: 0, patch: { name: id, ...patch } })).value;
+    const tasks = {
+      alphaOpen: await write('task:alpha-open', { state: 'running', sourceId: alpha.id, origin: origin(1), category: 'Ops' }),
+      alphaDone: await write('task:alpha-done', { state: 'done', sourceId: alpha.id, origin: origin(2) }),
+      betaOpen: await write('task:beta-open', { state: 'review', sourceId: beta.id, origin: origin(3), category: 'Ops' }),
+      betaDone: await write('task:beta-done', { state: 'done', sourceId: beta.id }),
+      plain: await write('task:plain', { state: 'running', category: 'Ops' }),
+      plainDone: await write('task:plain-done', { state: 'done' }),
+    };
+    const cleared = (await call('upsert_record', { id: 'task:cleared', expectedRev: 0, patch: { name: 'task:cleared', sourceId: beta.id } })).value;
+    tasks.cleared = (await call('upsert_record', { id: cleared.id, expectedRev: cleared.rev, patch: { sourceId: null } })).value;
+    const list = async args => (await call('list_records', args)).value;
+    const ids = async args => (await list(args)).map(record => record.id);
+    return { ...fixture, alpha, beta, tasks, list, ids };
+  }
+
+  it('lists exactly the open and completed tasks of an enabled, a disabled and a deleted source, and exactly the unlinked tasks', async () => {
+    const { alpha, beta, tasks, manage, ids, list, call } = await fixture();
+    const alphaIds = ['task:alpha-done', 'task:alpha-open'], betaIds = ['task:beta-done', 'task:beta-open'];
+    const unlinked = ['task:cleared', 'task:plain', 'task:plain-done'];
+    expect(await ids({ sourceId: alpha.id })).toEqual(alphaIds);
+    expect(await ids({ sourceId: beta.id })).toEqual(betaIds);
+    expect(await ids({ withoutSource: true })).toEqual(unlinked);
+    // withoutSource: false is no filter; an ID no task links to lists nothing.
+    expect(await ids({ withoutSource: false })).toHaveLength(7);
+    expect(await ids({ sourceId: crypto.randomUUID() })).toEqual([]);
+    // Full stored records, the same values get_record returns.
+    expect(await list({ sourceId: alpha.id })).toEqual([tasks.alphaDone, tasks.alphaOpen]);
+
+    await manage('update', alpha.id, { enabled: false });
+    await manage('delete', beta.id, { confirm: true });
+    expect(await ids({ sourceId: alpha.id })).toEqual(alphaIds);
+    expect(await ids({ sourceId: beta.id })).toEqual(betaIds);
+    expect(await ids({ withoutSource: true })).toEqual(unlinked);
+
+    // Composes with prefix, category and limit.
+    expect(await ids({ sourceId: alpha.id, prefix: 'task:alpha-o' })).toEqual(['task:alpha-open']);
+    expect(await ids({ sourceId: beta.id, category: 'Ops' })).toEqual(['task:beta-open']);
+    expect(await ids({ withoutSource: true, category: 'Ops' })).toEqual(['task:plain']);
+    expect(await ids({ sourceId: alpha.id, limit: 1 })).toEqual(['task:alpha-done']);
+    expect(await ids({ withoutSource: true, prefix: 'task:plain', limit: 1 })).toEqual(['task:plain']);
+
+    // Both filters together, or an invalid ID, are rejected.
+    expect((await call('list_records', { sourceId: alpha.id, withoutSource: true })).error).toEqual({ error: 'invalid_arguments' });
+    for (const sourceId of ['not-a-uuid', null, '']) expect((await call('list_records', { sourceId })).error).toEqual({ error: 'invalid_arguments' });
+    expect((await call('list_records', { withoutSource: 'yes' })).error).toEqual({ error: 'invalid_arguments' });
+    // Read-only for any reader.
+    expect((await call('list_records', { sourceId: alpha.id }, reader)).value.map(record => record.id)).toEqual(alphaIds);
+  });
+
+  it('keeps every linked task, its sourceId, origin and revision when its source is disabled or deleted', async () => {
+    const { alpha, beta, tasks, manage, call, ids } = await fixture();
+    const linked = [tasks.alphaOpen, tasks.alphaDone, tasks.betaOpen, tasks.betaDone];
+    const audits = async id => (await call('get_audit', { recordId: id })).value.length;
+    const before = await Promise.all(linked.map(task => audits(task.id)));
+    await manage('update', alpha.id, { enabled: false });
+    await manage('delete', beta.id, { confirm: true });
+    for (const [n, task] of linked.entries()) {
+      const read = (await call('get_record', { id: task.id })).value;
+      expect(read).toEqual(task);
+      expect(read.data.sourceId).toBe(task.id.startsWith('task:alpha') ? alpha.id : beta.id);
+      expect(await audits(task.id)).toBe(before[n]);
+    }
+    expect(tasks.alphaOpen.data.origin).toEqual(origin(1));
+    expect(await ids({ sourceId: alpha.id })).toEqual(['task:alpha-done', 'task:alpha-open']);
+    expect(await ids({ sourceId: beta.id })).toEqual(['task:beta-done', 'task:beta-open']);
+    // Re-enabling the source changes no task either.
+    await manage('update', alpha.id, { enabled: true });
+    expect((await call('get_record', { id: tasks.alphaDone.id })).value).toEqual(tasks.alphaDone);
+  });
+
+  it('records a check that reports a disappeared item without changing the linked task state or revision', async () => {
+    const { alpha, tasks, check, call, at } = await fixture();
+    at(5);
+    const recorded = await check(alpha.id, 'success', { checkpoint: 'pins-2' });
+    expect(recorded.error).toBeUndefined();
+    at(10);
+    // The pinned item behind task:alpha-open was removed: the attempt mentions it at most.
+    const disappeared = await check(alpha.id, 'incomplete', { reason: 'other', note: '1 pinned item no longer listed' });
+    expect(disappeared.value.attempt).toEqual({ at: minutes(10), result: 'incomplete', reason: 'other', note: '1 pinned item no longer listed' });
+    for (const task of [tasks.alphaOpen, tasks.alphaDone]) {
+      const read = (await call('get_record', { id: task.id })).value;
+      expect(read).toEqual(task);
+      expect(read.rev).toBe(1);
+      expect((await call('get_audit', { recordId: task.id })).value).toHaveLength(1);
+    }
+    expect((await call('get_record', { id: tasks.alphaOpen.id })).value.data.state).toBe('running');
+    // A complete success afterwards does not change it either.
+    at(15);
+    await check(alpha.id, 'success', { checkpoint: 'pins-3' });
+    expect((await call('get_record', { id: tasks.alphaOpen.id })).value).toEqual(tasks.alphaOpen);
+  });
+
+  it('loads, renders and counts legacy records without sourceId without changing any record', async () => {
+    const legacy = db => db.exec(`CREATE TABLE records (
+      id TEXT PRIMARY KEY, data JSON NOT NULL, rev INTEGER NOT NULL,
+      checkedAt TEXT NULL, updatedAt TEXT NOT NULL);
+      INSERT INTO records VALUES ('legacy:open', '{"name":"Legacy open","state":"running"}', 3, NULL, '2025-01-01T00:00:00.000Z'),
+        ('legacy:done', '{"name":"Legacy done","state":"done","category":"Ops"}', 7, '2025-01-02T00:00:00.000Z', '2025-01-02T00:00:00.000Z'),
+        ('legacy:bare', '{}', 1, NULL, '2025-01-03T00:00:00.000Z');`);
+    const fixture = setup({ before: legacy });
+    const { call, add, db, snapshot } = fixture;
+    const stored = () => db.prepare('SELECT * FROM records ORDER BY id').all();
+    const before = stored();
+    const listed = (await call('list_records', { withoutSource: true })).value;
+    expect(listed.map(record => [record.id, record.rev])).toEqual([['legacy:bare', 1], ['legacy:done', 7], ['legacy:open', 3]]);
+    expect((await call('list_records', { withoutSource: true, category: 'Ops' })).value.map(record => record.id)).toEqual(['legacy:done']);
+    const data = await snapshot();
+    expect(data.records.map(record => [record.recordId, record.name, Object.hasOwn(record, 'sourceLink')])).toEqual([['legacy:bare', 'legacy:bare', false], ['legacy:done', 'Legacy done', false], ['legacy:open', 'Legacy open', false]]);
+    expect(sourceTaskCount(data.records, UNLINKED_SOURCE)).toBe(3);
+    expect(data.records.filter(record => matchesRecordFilters(record, { done: true, source: UNLINKED_SOURCE }))).toHaveLength(3);
+    // Nothing was migrated, linked, closed or audited.
+    expect(stored()).toEqual(before);
+    expect((await call('get_audit', {})).value).toEqual([]);
+    // A legacy task can be linked later, explicitly.
+    const source = await add('slack', 'Example workspace');
+    const linked = (await call('upsert_record', { id: 'legacy:open', expectedRev: 3, patch: { sourceId: source.id } })).value;
+    expect(linked).toMatchObject({ rev: 4, data: { name: 'Legacy open', state: 'running', sourceId: source.id } });
+    expect((await call('list_records', { sourceId: source.id })).value).toEqual([linked]);
+    expect((await call('list_records', { withoutSource: true })).value.map(record => record.id)).toEqual(['legacy:bare', 'legacy:done']);
+    expect(stored().filter(row => row.id !== 'legacy:open')).toEqual(before.filter(row => row.id !== 'legacy:open'));
+  });
+
+  it('records an incomplete attempt when a complete pin listing is not available, leaving the last complete success and checkpoint', async () => {
+    const { add, check, call, at } = setup();
+    const source = await add('slack', 'Example workspace', { hints: 'Inspect every pinned message in #project-updates.' });
+    at(5);
+    await check(source.id, 'success', { checkpoint: 'pins-1' });
+    at(65);
+    // Only search results were available: not a complete listing of the current pins.
+    expect((await check(source.id, 'incomplete', { reason: 'other', note: 'Pin list not confirmed complete', checkpoint: 'pins-2' })).error).toEqual({ error: 'invalid_arguments' });
+    const recorded = (await check(source.id, 'incomplete', { reason: 'other', note: 'Pin list not confirmed complete' })).value;
+    expect(recorded.attempt).toEqual({ at: minutes(65), result: 'incomplete', reason: 'other', note: 'Pin list not confirmed complete' });
+    const [listed] = (await call('list_sources', { includeNotDue: true })).value.sources;
+    expect(listed).toMatchObject({ lastCompleteSuccessAt: minutes(5), checkpoint: 'pins-1', lastAttempt: { at: minutes(65), result: 'incomplete', reason: 'other' } });
+  });
+
+  it('filters the dashboard task list by source link and counts linked and unlinked tasks', async () => {
+    const { alpha, beta, manage, snapshot } = await fixture();
+    await manage('update', alpha.id, { enabled: false });
+    await manage('delete', beta.id, { confirm: true });
+    const { records } = await snapshot();
+    const shown = filters => records.filter(record => matchesRecordFilters(record, filters)).map(record => record.recordId).sort();
+    expect(shown({ done: true, source: alpha.id })).toEqual(['task:alpha-done', 'task:alpha-open']);
+    expect(shown({ done: true, source: beta.id })).toEqual(['task:beta-done', 'task:beta-open']);
+    expect(shown({ done: true, source: UNLINKED_SOURCE })).toEqual(['task:cleared', 'task:plain', 'task:plain-done']);
+    // Other filters still apply: completed tasks stay hidden unless included.
+    expect(shown({ source: alpha.id })).toEqual(['task:alpha-open']);
+    expect(shown({ done: true })).toHaveLength(7);
+    expect([alpha.id, beta.id, UNLINKED_SOURCE].map(id => sourceTaskCount(records, id))).toEqual([2, 2, 3]);
+    expect(deletedSourceLinks(records)).toEqual([{ id: beta.id, type: 'email', name: 'Beta inbox', state: 'deleted' }]);
+    expect(matchesSourceFilter({ sourceId: 42 }, UNLINKED_SOURCE)).toBe(true);
+    expect(matchesSourceFilter({}, alpha.id)).toBe(false);
+  });
+
+  it('localizes the source task count and filter in English and Czech', () => {
+    for (const key of ['sourceLinkedTasks', 'showSourceTasks', 'showSourceTasksFor', 'deletedSourcesHeading', 'sourceDeletedBadge', 'sourceFilter', 'withoutSourceLink', 'sourceFilterActive', 'clearSourceFilter']) {
+      expect(dictionaries.en[key], key).toBeTruthy();
+      expect(dictionaries.cs[key], key).toBeTruthy();
+      expect(dictionaries.cs[key], key).not.toBe(dictionaries.en[key]);
+    }
+    expect(dictionaries.en.withoutSourceLink).toBe('Without source link');
+    expect(dictionaries.cs.withoutSourceLink).toBe('Bez vazby na zdroj');
+  });
+
+  it('documents the source filters, link stability, disappearance and the complete pin listing rule', () => {
+    const contract = flatText(readFileSync('docs/mcp-contract.md', 'utf8')), workflow = flatText(readFileSync('skills/supervisor/sources.md', 'utf8'));
+    const skill = flatText(readFileSync('skills/supervisor/SKILL.md', 'utf8'));
+    for (const text of ['`withoutSource: true`', 'never rewrites, clears or reassigns', 'does not complete, close or change the state of its task', 'Tasks created before the registry have no `sourceId`']) expect(contract).toContain(text);
+    for (const text of ['## List pinned items completely', 'complete, read-only listing of the current pins', 'Search results are not a valid listing', 'the attempt is `incomplete`', 'The last complete success and the checkpoint then stay where they were', 'does not complete, close or change the state of its task', '`withoutSource: true`']) expect(workflow).toContain(text);
+    expect(skill).toContain('`withoutSource: true`');
+  });
+});
+const flatText = text => text.replace(/\s+/g, ' ');
