@@ -304,9 +304,16 @@ objects and all reachable tree blobs; no boundary rule is relaxed for releases.
 ### Before pushing the tag
 
 Use a fresh full clone of the public repository, with local refs containing exactly
-origin's heads and tags plus the one new local tag: no `refs/remotes/*`, stash or
-other refs. Fetch all public heads into `refs/heads/*` and tags into `refs/tags/*`
-in this disposable checkout, without creating remote-tracking refs. Set `TAG`,
+origin's `main`, origin's tags and the one new local tag: no other branches,
+`refs/remotes/*`, stash or other refs. Fetch `refs/heads/main` and tags into
+`refs/tags/*` in this disposable checkout, without creating remote-tracking refs.
+This is the release scope: the tagged revision, its complete history (every commit
+the release publishes or has published) and the tag metadata. Other public branches
+are not part of the release; their candidate history is gated by `public-boundary`
+on their pull request. Run the full all-heads audit separately as branch hygiene:
+record a finding there in a tracking issue (object/category only, never content)
+and resolve it without rewriting or deleting public history. It does not block a
+release whose own scope is clean. Set `TAG`,
 `SCRATCH` and `POLICY` (the protected policy must stay outside the repository).
 Do not change refs or tag contents between these checks, scans and push.
 
@@ -330,8 +337,8 @@ Do not change refs or tag contents between these checks, scans and push.
    ```
 
 3. **Mandatory ref inventory comparison, after both scans and before push.**
-   Compare both reports with a fresh origin heads/tags inventory plus the new
-   local tag object (unpeeled). This rejects a tag already present on origin,
+   Compare both reports with a fresh origin inventory of `main` and tags plus the
+   new local tag object (unpeeled). This rejects a tag already present on origin,
    missing or extra refs, duplicate report entries and changed object IDs.
    Run this complete snippet; it prints counts only and fails closed on errors:
 
@@ -347,7 +354,8 @@ Do not change refs or tag contents between these checks, scans and push.
      const tagRef = `refs/tags/${process.env.TAG}`;
      const rows = git("ls-remote", "--heads", "--tags", "origin")
        .split("\n").filter(Boolean).map(row => row.split(/\s+/))
-       .filter(([, name]) => !name.endsWith("^{}"));
+       .filter(([, name]) => !name.endsWith("^{}"))
+       .filter(([, name]) => name === "refs/heads/main" || name.startsWith("refs/tags/"));
      const conflicts = rows.filter(([, name]) => name === tagRef).length;
      const heads = rows.filter(([, name]) => name.startsWith("refs/heads/")).length;
      const tags = rows.length - heads;

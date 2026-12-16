@@ -33,8 +33,9 @@ snapshots, independently of application build version and Git commit.
    audited main commit. Before pushing, complete the mandatory tag target check,
    both all-ref scans and the mandatory ref inventory comparison in
    [Before pushing the tag](export.md#before-pushing-the-tag), with this exact
-   tag present in a fresh full clone containing only origin's heads/tags plus
-   the new local tag.
+   tag present in a fresh full clone containing only origin's `main` and tags
+   plus the new local tag (the release scope; other public branches are audited
+   separately and do not block the release).
    Both scans must pass: the ref name, annotated tag message, tagger name/email
    and notes text face the same checks as commits and source. Use a reviewed
    reserved identity, not a private identity. Never publish tags from private
