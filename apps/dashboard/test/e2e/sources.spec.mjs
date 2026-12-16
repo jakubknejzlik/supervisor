@@ -1,4 +1,4 @@
-import { test, expect, newContext, screenshot } from './proof.mjs';
+import { test, expect, newContext, screenshot, expectSettingsGear } from './proof.mjs';
 import { fixture } from '../../../worker/test/fixture.mjs';
 import { runtime } from '../../../worker/test/runtime.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -427,7 +427,8 @@ test('settings drawer: header entry replaces the dashboard registry; keyboard, E
 
     // The main dashboard no longer shows the registry; Settings is a visible header entry.
     await expect(settings).toBeVisible();
-    await expect(settings).toHaveText('Settings');
+    // Icon-only gear: no visible label; the localized name comes from aria-label and title.
+    await expectSettingsGear(page, 'Settings');
     await expect(settings).toHaveAttribute('aria-haspopup', 'dialog');
     await expect(drawer).toBeHidden();
     await expect(page.locator('main #sources, main .source-list, main .source-form')).toHaveCount(0);
@@ -508,8 +509,7 @@ test('settings drawer: header entry replaces the dashboard registry; keyboard, E
 
     // Czech labels: the existing source labels plus the Settings entry and its close control.
     await page.locator('#locale').selectOption('cs');
-    const nastaveni = page.locator('.top-bar').getByRole('button', { name: 'Nastavení', exact: true });
-    await expect(nastaveni).toHaveText('Nastavení');
+    const nastaveni = await expectSettingsGear(page, 'Nastavení');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal overflow').toBe(true);
     await nastaveni.click();
     const csDrawer = page.getByRole('dialog', { name: 'Nastavení', exact: true });

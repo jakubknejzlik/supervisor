@@ -1,4 +1,4 @@
-import { test, expect, newContext, screenshot } from './proof.mjs';
+import { test, expect, newContext, screenshot, expectSettingsGear } from './proof.mjs';
 import { readFileSync } from 'node:fs';
 import { fixture } from '../../../worker/test/fixture.mjs';
 import { runtime } from '../../../worker/test/runtime.mjs';
@@ -194,6 +194,8 @@ for (const width of [390, 1440]) {
           expect(target.width).toBeGreaterThanOrEqual(44);
           expect(target.height).toBeGreaterThanOrEqual(44);
           await expectHeaderRow(page, width);
+          // Beside the update notice, Settings stays the icon-only 44 × 44 gear with its localized name.
+          await expectSettingsGear(page, locale === 'en' ? 'Settings' : 'Nastavení');
           await screenshot(page, { path: test.info().outputPath(`release-indicator-${width}-${locale}-${theme}.png`), clip: await headerClip(page, width) });
 
           // Keyboard: the indicator is reached from the skip link and toggles the release links.
@@ -218,6 +220,20 @@ for (const width of [390, 1440]) {
           await page.keyboard.press('Space');
           await expect(panel).toBeHidden();
         }
+        // With the notice present, the gear opens the drawer by keyboard and pointer and focus returns to it.
+        const gear = await expectSettingsGear(page, locale === 'en' ? 'Settings' : 'Nastavení');
+        const drawer = page.getByRole('dialog', { name: locale === 'en' ? 'Settings' : 'Nastavení', exact: true });
+        await gear.focus();
+        await page.keyboard.press('Enter');
+        await expect(drawer).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(drawer).toBeHidden();
+        await expect(gear).toBeFocused();
+        await gear.click();
+        await expect(drawer).toBeVisible();
+        await drawer.getByRole('button', { name: locale === 'en' ? 'Close settings' : 'Zavřít nastavení', exact: true }).click();
+        await expect(drawer).toBeHidden();
+        await expect(gear).toBeFocused();
       }
     } finally { await context.close(); await mf.dispose(); }
   });

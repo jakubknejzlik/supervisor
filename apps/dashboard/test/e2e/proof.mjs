@@ -48,6 +48,36 @@ export function assertFunctionalCSP() {
   expect(proof.violations).toEqual([]);
 }
 
+// The header Settings entry is an icon-only, bordered 44 × 44 square with a centered
+// 18 × 18 gear hidden from assistive technology; its name and tooltip are localized.
+export async function expectSettingsGear(page, name) {
+  const gear = page.locator('.top-bar').getByRole('button', { name, exact: true });
+  await expect(gear).toBeInViewport({ ratio: 1 });
+  await expect(gear).toHaveAttribute('aria-label', name);
+  await expect(gear).toHaveAttribute('title', name);
+  await expect(gear).toHaveText('');
+  const shape = await gear.evaluate(button => {
+    const box = node => { const { x, y, width, height } = node.getBoundingClientRect(); return { x, y, width, height }; };
+    const style = getComputedStyle(button), icon = button.querySelector('svg');
+    return {
+      button: box(button), icon: box(icon), iconHidden: icon.getAttribute('aria-hidden'),
+      children: [...button.children].map(child => child.localName), text: button.innerText.trim(),
+      border: ['Top', 'Right', 'Bottom', 'Left'].map(side => [style[`border${side}Style`], parseFloat(style[`border${side}Width`])]),
+    };
+  });
+  expect(shape.children).toEqual(['svg']);
+  expect(shape.text).toBe('');
+  expect(shape.iconHidden).toBe('true');
+  for (const [style, width] of shape.border) { expect(style).toBe('solid'); expect(width).toBeGreaterThanOrEqual(1); }
+  expect(shape.button.width).toBeCloseTo(44, 0);
+  expect(shape.button.height).toBeCloseTo(44, 0);
+  expect(shape.icon.width).toBeCloseTo(18, 0);
+  expect(shape.icon.height).toBeCloseTo(18, 0);
+  expect(Math.abs(shape.icon.x + shape.icon.width / 2 - (shape.button.x + shape.button.width / 2))).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(shape.icon.y + shape.icon.height / 2 - (shape.button.y + shape.button.height / 2))).toBeLessThanOrEqual(0.5);
+  return gear;
+}
+
 // Map remote monotonic clocks to the runner using the shortest of three RPCs.
 // Half the round trip bounds calibration uncertainty; no wall clocks are mixed.
 export async function calibrateClock(read) {

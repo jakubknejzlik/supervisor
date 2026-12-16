@@ -278,7 +278,8 @@ textarea:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
 .header-actions{display:flex;align-items:center;gap:10px;min-width:0}
 /* Only the update indicator gives way (it ellipsizes) when the row is tight. */
 .header-actions .preferences{flex-shrink:1;min-width:0}
-.settings-button{display:inline-flex;flex-shrink:0;align-items:center;gap:7px;height:44px;padding:0 12px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--ink);font-size:.8125rem;font-weight:600;white-space:nowrap}
+/* Icon-only gear: a square 44 × 44 target; the name and tooltip come from aria-label and title. */
+.settings-button{display:inline-flex;flex-shrink:0;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--ink)}
 .settings-button svg{width:18px;height:18px;flex-shrink:0}
 .settings-button:hover{background:var(--hover)}
 .settings-open{overflow:hidden}
@@ -291,11 +292,8 @@ textarea:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
 .settings-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:20px 24px 32px}
 @media(max-width:650px){
 .header-actions{gap:6px}
-.settings-button{gap:5px;padding:0 9px;font-size:.75rem}
 .settings-drawer{width:100%;border:0}
 .settings-header{padding:calc(12px + env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) 12px max(16px,env(safe-area-inset-left))}
 .settings-header h2{font-size:1.0625rem}
 .settings-body{padding:16px max(16px,env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
 }
-/* Narrow header with an update indicator: Settings keeps its icon, accessible name and tooltip. */
-@media(max-width:480px){.header-actions:has(.release-indicator) .settings-button{width:44px;justify-content:center;padding:0}.header-actions:has(.release-indicator) .settings-button span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}}
