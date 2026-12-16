@@ -99,19 +99,22 @@ export function sourceLinkLabel(link, locale) {
   return link.name;
 }
 // A task's origin as the list and detail show it. Only an origin with a verified
-// item ID scoped to its account is resolved; a record without an origin (legacy
-// records keep working as stored) or with context only shows "Add source".
-// The direct link is used only for a resolved origin and a safe HTTPS URL.
+// item ID scoped to its account is resolved, and a meeting note (type `meeting`,
+// mirrored from the core origin rule) also needs its action reference; a record
+// without an origin (legacy records keep working as stored), with context only or
+// with a note-only reference shows "Add source". The direct link is used only for
+// a resolved origin and a safe HTTPS URL; an unresolved note keeps its URL as the
+// supporting `noteUrl` of the source section.
 export function originView(record) {
   const stored = record?.origin;
   const origin = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
   const text = value => typeof value === 'string' && value.trim() ? value : null;
-  const type = text(origin.type), account = text(origin.account), item = text(origin.item);
-  const resolved = Boolean(type && account && item);
-  const url = resolved && usableLink({ label: 'url', url: origin.url }) ? origin.url : null;
+  const type = text(origin.type), account = text(origin.account), item = text(origin.item), action = text(origin.action);
+  const resolved = Boolean(type && account && item && (type !== 'meeting' || action));
+  const safeUrl = item && usableLink({ label: 'url', url: origin.url }) ? origin.url : null;
   const references = Array.isArray(origin.repeats) ? origin.repeats : [];
   return {
-    resolved, url, type, account, item, action: text(origin.action), thread: text(origin.thread),
+    resolved, url: resolved ? safeUrl : null, noteUrl: resolved ? null : safeUrl, type, account, item, action, thread: text(origin.thread),
     name: text(origin.name) ?? text(record?.sourceLink?.name) ?? type,
     context: text(origin.context),
     links: Array.isArray(origin.links) ? origin.links.filter(usableLink) : [],
@@ -444,6 +447,11 @@ if (typeof document !== 'undefined') {
     if (view.url) {
       const open = safeLink({ label: t('originOpen'), url: view.url });
       if (open) { open.className = 'origin-open'; const line = el('p'); line.append(open); box.append(line); }
+    }
+    // A note-only reference keeps its link to the whole note as supporting context.
+    if (view.noteUrl) {
+      const note = safeLink({ label: t('originNote'), url: view.noteUrl });
+      if (note) { note.className = 'origin-note'; const line = el('p'); line.append(note); box.append(line); }
     }
     if (view.context) box.append(el('h4', t('originContext')), el('p', view.context, 'origin-context'));
     if (view.links.length) { box.append(el('h4', t('originLinks'))); linkList(box, view.links); }

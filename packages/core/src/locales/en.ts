@@ -211,6 +211,7 @@ const en = {
   "originThread": "Thread or meeting",
   "originItem": "Item ID",
   "originAction": "Action",
+  "originNote": "Open the whole note",
   "originContext": "Context",
   "originLinks": "Supporting links",
   "originRepeats": "Handled repeats and reminders",

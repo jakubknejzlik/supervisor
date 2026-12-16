@@ -12,6 +12,9 @@ const ITEM_URL = 'https://example.invalid/archives/C0001/p1764576000000200';
 const NOTE_URL = 'https://example.invalid/notes/2026-12-01';
 const verified = { type: 'slack', name: 'Example workspace', account: 'example:T0001', thread: 'example:C0001/1764576000.000100', item: 'example:C0001/1764576000.000200', url: ITEM_URL };
 const meeting = { type: 'meeting', name: 'Weekly sync notes', account: 'example:workspace', thread: 'example:meeting-2026-12-01', context: 'Alex will send the rollout plan.', links: [{ label: 'Meeting note', url: NOTE_URL }] };
+// The note ID is known but the action ID is not: still unresolved.
+const NOTE_ID = 'example:note-2026-12-01';
+const noteOnly = { type: 'meeting', name: 'Weekly sync notes', account: 'example:workspace', thread: 'example:meeting-2026-12-01', item: NOTE_ID, url: NOTE_URL, context: 'Sam will review the rollout plan.' };
 let mf, base, token, client;
 test.beforeAll(async () => {
   const keys = await fixture(); token = await keys.token();
@@ -23,12 +26,23 @@ test.beforeAll(async () => {
     // An older task with only a link to a list, written before origins existed.
     ['legacy', { name: 'Legacy list task', links: { other: [{ label: 'Task list', url: 'https://example.invalid/lists/1' }] } }],
     ['meeting', { name: 'Meeting note action', origin: meeting }],
+    ['note', { name: 'Meeting note without action', origin: noteOnly }],
   ]) {
     const write = await client.callTool({ name: 'upsert_record', arguments: { id: `origin:${id}`, expectedRev: 0, patch: { agent: 'Agent A', state: 'running', ...patch } } });
     expect(write.isError, id).toBeFalsy();
   }
 });
 test.afterAll(async () => { await client?.close(); await mf?.dispose(); });
+
+test('MCP: a meeting note ID without an action reference is a candidate, never a match', async () => {
+  for (const args of [{ type: 'meeting', account: 'example:workspace', item: NOTE_ID }, { type: 'meeting', account: 'example:workspace', item: NOTE_ID, action: 'example:action-1' }]) {
+    const result = await client.callTool({ name: 'match_request', arguments: args });
+    expect(result.isError).toBeFalsy();
+    const found = JSON.parse(result.content[0].text);
+    expect(found.matches, JSON.stringify(args)).toEqual([]);
+    expect(found.candidates.map(task => [task.id, task.reason])).toEqual([['origin:note', 'context_only']]);
+  }
+});
 
 for (const locale of ['en', 'cs']) test(`${locale}: verified origins open the exact item; unresolved ones show Add source and open the source section`, async ({ browser }) => {
   const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token, 'Accept-Language': locale } });
@@ -60,7 +74,8 @@ for (const locale of ['en', 'cs']) test(`${locale}: verified origins open the ex
     mkdirSync(screenshots, { recursive: true });
     const prefix = join(screenshots, `${locale}-${test.info().project.name}`);
     await screenshot(page, { path: `${prefix}-table.png`, fullPage: true });
-    for (const [id, name] of [['legacy', 'Legacy list task'], ['meeting', 'Meeting note action']]) {
+    const whole = locale === 'en' ? 'Open the whole note' : 'Otevřít celý zápis';
+    for (const [id, name] of [['legacy', 'Legacy list task'], ['meeting', 'Meeting note action'], ['note', 'Meeting note without action']]) {
       const row = page.locator(`[data-record-id="origin:${id}"]`);
       const link = row.getByRole('link', { name: add, exact: true });
       await expect(link).toBeVisible();
@@ -80,6 +95,14 @@ for (const locale of ['en', 'cs']) test(`${locale}: verified origins open the ex
         await expect(section.getByRole('link', { name: 'Meeting note', exact: true })).toHaveAttribute('href', NOTE_URL);
         await expect(section.locator('.origin-open')).toHaveCount(0);
         await screenshot(dialog, { path: `${prefix}-meeting-source.png` });
+      }
+      if (id === 'note') {
+        // The note ID and its link stay as context; nothing claims the exact action.
+        await expect(row.getByRole('link', { name: 'Weekly sync notes', exact: true })).toHaveCount(0);
+        await expect(section).toContainText(NOTE_ID);
+        await expect(section).toContainText('Sam will review the rollout plan.');
+        await expect(section.getByRole('link', { name: whole, exact: true })).toHaveAttribute('href', NOTE_URL);
+        await expect(section.locator('.origin-open')).toHaveCount(0);
       }
       await page.locator('#record-modal-close').click();
       await expect(dialog).toBeHidden();

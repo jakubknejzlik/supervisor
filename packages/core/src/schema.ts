@@ -57,9 +57,11 @@ export type StoreErrorCode = 'unknown_tool' | 'insufficient_scope' | 'invalid_ar
   | 'self_relationship' | 'record_has_relationships'
   | 'record_has_attachments' | 'record_has_pending_uploads'
   | 'source_not_found' | 'source_deleted' | 'source_conflict' | 'source_key_conflict'
-  | 'handoff_not_configured' | 'handoff_required' | 'handoff_outstanding' | 'handoff_not_found' | 'handoff_closed';
+  | 'handoff_not_configured' | 'handoff_required' | 'handoff_outstanding' | 'handoff_not_found' | 'handoff_closed'
+  | 'request_already_tracked';
 export class StoreError extends Error {
-  constructor(public code: StoreErrorCode, public currentRev?: number) { super(code); }
+  // taskId names the task that already tracks a verified request.
+  constructor(public code: StoreErrorCode, public currentRev?: number, public taskId?: string) { super(code); }
 }
 export type RecordValue = { id: string; data: Record<string, unknown>; rev: number; checkedAt: string | null; updatedAt: string };
 // Display defaults only; never rewrite the stored data returned by MCP.

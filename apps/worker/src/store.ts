@@ -6,7 +6,7 @@ import { validateNextAction } from '@supervisor/core/next-action';
 import { displayTimezone } from '@supervisor/core/i18n';
 import { supervisionItem, encodeSupervisionCursor, decodeSupervisionCursor, SUPERVISION_PAGE_DEFAULT, SUPERVISION_SCAN_MAX, type SupervisionItem } from '@supervisor/core/supervision';
 import { schemas, isWrite, StoreError, taskSummary, type Tool, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
-import { validateOrigin, matchRequestProblem, requestRelation, type MatchRequest } from '@supervisor/core/origin';
+import { validateOrigin, matchRequestProblem, requestRelation, requestKeys, type MatchRequest } from '@supervisor/core/origin';
 import { SOURCE_ATTEMPTS_SHOWN, SOURCE_CHECK_INTERVAL_DEFAULT, SOURCE_CHECK_MODE_DEFAULT, SOURCE_HANDOFF_ANSWER_MINUTES, SOURCE_HANDOFF_UNANSWERED_NOTE, sourceSchedule, sourceCheckProblem, createSourceArguments, updateSourceArguments, deleteSourceArguments, sourceId, type RecordSourceCheck, type SourceAttempt, type SourceCheckMode, type SourceHandoff, type SourceView } from '@supervisor/core/sources';
 
 type Row = { id: string; data: string; rev: number; checkedAt: string | null; updatedAt: string };
@@ -745,7 +745,7 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
   private async serialized(run: () => Promise<unknown>): Promise<string> {
     try { return JSON.stringify({ value: await run() }); }
     catch (error) {
-      if (error instanceof StoreError) return JSON.stringify({ error: { error: error.code, ...(error.currentRev !== undefined ? { currentRev: error.currentRev } : {}) } });
+      if (error instanceof StoreError) return JSON.stringify({ error: { error: error.code, ...(error.currentRev !== undefined ? { currentRev: error.currentRev } : {}), ...(error.taskId !== undefined ? { taskId: error.taskId } : {}) } });
       if (error instanceof Error && error.name === 'ZodError') return JSON.stringify({ error: { error: 'invalid_arguments' } });
       throw error;
     }
@@ -945,6 +945,18 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
     }
     return { matches, candidates };
   }
+  // Called inside the upsert transaction: a verified request (origin or repeat)
+  // newly recorded on a task must not already be tracked by another task, so two
+  // scanners that both found no match cannot both record it. Identities the task
+  // already had stay valid, so existing records keep working unchanged.
+  private claimRequests(id: string, before: unknown, after: unknown) {
+    const kept = new Set(requestKeys(before)), added = requestKeys(after).filter(key => !kept.has(key));
+    if (!added.length) return;
+    for (const row of this.ctx.storage.sql.exec<{ id: string; origin: string }>("SELECT id, json_extract(data, '$.origin') AS origin FROM records WHERE id <> ? AND json_type(data, '$.origin') = 'object' ORDER BY id", id)) {
+      const held = new Set(requestKeys(JSON.parse(row.origin)));
+      if (added.some(key => held.has(key))) throw new StoreError('request_already_tracked', undefined, row.id);
+    }
+  }
   // Only the authenticated Worker can invoke RPC or forward a WS upgrade.
   async execute(tool: Tool, raw: unknown, identity: Identity) {
     if (!Object.hasOwn(schemas, tool)) throw new StoreError('unknown_tool');
@@ -1094,6 +1106,7 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
         },
       };
       const merged = { ...data, ...patch };
+      if (tool === 'upsert_record' && Object.hasOwn(patch, 'origin')) this.claimRequests(id, data.origin, merged.origin);
       const checkedAt = tool === 'check_record' ? at : old?.checkedAt ?? null;
       const changedFields = Object.keys(patch).filter(key => JSON.stringify(data[key]) !== JSON.stringify(merged[key])).map(key => `data.${key}`).sort();
       if (tool === 'check_record') changedFields.push('checkedAt');

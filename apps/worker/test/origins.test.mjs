@@ -204,6 +204,136 @@ describe('handled requests', () => {
   });
 });
 
+describe('one task per verified request', () => {
+  it('rejects the second of two scans that both found no match, without mutation or audit', async () => {
+    const { call, tasks, audits, version, db } = setup();
+    const request = { type: 'slack', account: ACCOUNT, item: ITEM, thread: THREAD };
+    // Both scanners read an empty lookup before either writes.
+    const [one, two] = await Promise.all([call('match_request', request), call('match_request', request)]);
+    expect([one.value, two.value]).toEqual([{ matches: [], candidates: [] }, { matches: [], candidates: [] }]);
+    expect((await call('upsert_record', { id: 'example:scan-a', expectedRev: 0, patch: { name: 'Scan A', origin: slack(ITEM) } })).value.rev).toBe(1);
+    const before = [audits(), version()];
+    expect(await call('upsert_record', { id: 'example:scan-b', expectedRev: 0, patch: { name: 'Scan B', origin: slack(ITEM) } }))
+      .toEqual({ error: { error: 'request_already_tracked', taskId: 'example:scan-a' } });
+    expect([tasks(), audits(), version()]).toEqual([['example:scan-a'], ...before]);
+    // The same request recorded as a repeat on another task, or under another
+    // existing task's origin, is rejected the same way.
+    await call('upsert_record', { id: 'example:other', expectedRev: 0, patch: { name: 'Other', origin: slack(OTHER_ITEM) } });
+    expect(await call('upsert_record', { id: 'example:other', expectedRev: 1, patch: { origin: slack(OTHER_ITEM, { repeats: [{ account: ACCOUNT, item: ITEM }] }) } }))
+      .toEqual({ error: { error: 'request_already_tracked', taskId: 'example:scan-a' } });
+    expect(await call('upsert_record', { id: 'example:other', expectedRev: 1, patch: { origin: slack(ITEM) } }))
+      .toEqual({ error: { error: 'request_already_tracked', taskId: 'example:scan-a' } });
+    expect(JSON.parse(db.prepare("SELECT data FROM records WHERE id = 'example:other'").get().data).origin).toEqual(slack(OTHER_ITEM));
+    // A revision conflict is still reported first.
+    expect(await call('upsert_record', { id: 'example:other', expectedRev: 0, patch: { origin: slack(ITEM) } })).toEqual({ error: { error: 'rev_conflict', currentRev: 1 } });
+    // The holder itself can rewrite its origin, and a cleared request is free again.
+    expect((await call('upsert_record', { id: 'example:scan-a', expectedRev: 1, patch: { origin: slack(ITEM, { name: 'Renamed' }) } })).value.rev).toBe(2);
+    expect((await call('upsert_record', { id: 'example:scan-a', expectedRev: 2, patch: { origin: null } })).value.rev).toBe(3);
+    expect((await call('upsert_record', { id: 'example:scan-b', expectedRev: 0, patch: { name: 'Scan B', origin: slack(ITEM) } })).value.rev).toBe(1);
+  });
+
+  it('keeps distinct actions of one thread or meeting independent', async () => {
+    const { call, tasks } = setup();
+    const note = { type: 'meeting', account: 'example:workspace', thread: 'example:meeting-2026-12-01', item: 'example:note-2026-12-01' };
+    for (const [id, origin] of [['example:a1', slack(ITEM, { action: 'example:action-1' })], ['example:a2', slack(ITEM, { action: 'example:action-2' })],
+      ['example:m1', { ...note, action: 'example:action-1' }], ['example:m2', { ...note, action: 'example:action-2' }]]) {
+      expect((await call('upsert_record', { id, expectedRev: 0, patch: { name: id, origin } })).value?.rev, id).toBe(1);
+    }
+    expect(await call('upsert_record', { id: 'example:m3', expectedRev: 0, patch: { name: 'Same action', origin: { ...note, action: 'example:action-2' } } }))
+      .toEqual({ error: { error: 'request_already_tracked', taskId: 'example:m2' } });
+    // A note-only reference identifies no single request, so it never conflicts.
+    expect((await call('upsert_record', { id: 'example:n1', expectedRev: 0, patch: { name: 'Note only', origin: note } })).value.rev).toBe(1);
+    expect((await call('upsert_record', { id: 'example:n2', expectedRev: 0, patch: { name: 'Note only again', origin: note } })).value.rev).toBe(1);
+    expect(tasks()).toEqual(['example:a1', 'example:a2', 'example:m1', 'example:m2', 'example:n1', 'example:n2']);
+  });
+
+  it('preserves existing records that already share a request', async () => {
+    const { call, db } = setup();
+    for (const id of ['example:legacy-a', 'example:legacy-b']) {
+      db.prepare('INSERT INTO records (id, data, rev, checkedAt, updatedAt) VALUES (?, ?, 1, NULL, ?)').run(id, JSON.stringify({ name: id, origin: slack(ITEM) }), '2026-12-01T08:00:00.000Z');
+    }
+    expect((await call('match_request', { type: 'slack', account: ACCOUNT, item: ITEM })).value.matches.map(task => task.id)).toEqual(['example:legacy-a', 'example:legacy-b']);
+    // Unrelated writes and rewrites of the references a task already held keep working.
+    expect((await call('upsert_record', { id: 'example:legacy-a', expectedRev: 1, patch: { state: 'done' } })).value.rev).toBe(2);
+    expect((await call('upsert_record', { id: 'example:legacy-b', expectedRev: 1, patch: { origin: slack(ITEM, { context: 'Kept as stored.' }) } })).value.rev).toBe(2);
+    // Newly added references are still checked.
+    expect(await call('upsert_record', { id: 'example:legacy-b', expectedRev: 2, patch: { origin: slack(OTHER_ITEM) } })).toMatchObject({ value: { rev: 3 } });
+    expect(await call('upsert_record', { id: 'example:legacy-b', expectedRev: 3, patch: { origin: slack(ITEM) } })).toEqual({ error: { error: 'request_already_tracked', taskId: 'example:legacy-a' } });
+  });
+});
+
+describe('meeting-note identity', () => {
+  const NOTE = 'example:note-2026-12-01', NOTE_URL = 'https://example.invalid/notes/2026-12-01';
+  const noteOnly = { ...meeting, item: NOTE, url: NOTE_URL };
+  it('keeps a note ID without an action reference a review candidate, never a match', async () => {
+    const { call, intake, tasks } = setup();
+    const request = { type: 'meeting', account: 'example:workspace', item: NOTE, thread: meeting.thread };
+    const first = await intake(request, noteOnly);
+    expect(first.created).toBe(true);
+    for (const args of [request, { ...request, action: 'example:action-1' }, { type: 'meeting', account: 'example:workspace', item: NOTE }]) {
+      expect((await call('match_request', args)).value, JSON.stringify(args)).toEqual({ matches: [], candidates: [expect.objectContaining({ id: first.id, reason: 'context_only', origin: noteOnly })] });
+    }
+    // Reviewed as the same note: no second task.
+    expect((await intake(request, noteOnly, candidate => candidate.id === first.id)).created).toBe(false);
+    expect(tasks()).toEqual([first.id]);
+    // Once the action is verified the exact action matches, and the note alone stays a candidate.
+    await call('upsert_record', { id: first.id, expectedRev: 1, patch: { origin: { ...noteOnly, action: 'example:action-1' } } });
+    expect((await call('match_request', { ...request, action: 'example:action-1' })).value).toMatchObject({ matches: [{ id: first.id, via: 'origin' }], candidates: [] });
+    expect((await call('match_request', request)).value).toMatchObject({ matches: [], candidates: [{ id: first.id, reason: 'same_item' }] });
+  });
+
+  it('shows Add source for a note-only origin and keeps the note link as supporting context', () => {
+    expect(originView({ origin: noteOnly })).toMatchObject({ resolved: false, url: null, noteUrl: NOTE_URL, item: NOTE, links: meeting.links });
+    expect(originView({ origin: { ...noteOnly, action: 'example:action-1' } })).toMatchObject({ resolved: true, url: NOTE_URL, noteUrl: null, action: 'example:action-1' });
+    expect(originView({ origin: { ...noteOnly, url: 'javascript:alert(1)' } })).toMatchObject({ resolved: false, url: null, noteUrl: null });
+    expect(requestRelation({ ...slack(ITEM), repeats: [{ type: 'meeting', account: ACCOUNT, item: NOTE }] }, { type: 'meeting', account: ACCOUNT, item: NOTE })).toBeNull();
+    const verifiedMeeting = { type: 'meeting', account: 'example:workspace', item: NOTE, action: 'example:action-1', repeats: [{ account: 'example:workspace', item: 'example:note-2' }] };
+    expect(requestRelation(verifiedMeeting, { type: 'meeting', account: 'example:workspace', item: 'example:note-2' })).toEqual({ kind: 'candidate', reason: 'same_item' });
+    expect(requestRelation(verifiedMeeting, { type: 'meeting', account: 'example:workspace', item: NOTE })).toEqual({ kind: 'candidate', reason: 'same_item' });
+  });
+});
+
+describe('explicit reopening', () => {
+  it('reopens the confirmed candidate in one revision-checked update and keeps it completed on replay', async () => {
+    const { call, intake, tasks, db } = setup();
+    const SECOND = 'example:C0001/1764576000.000500', REOPEN = 'example:C0001/1764576000.000600', REOPEN_OTHER = 'example:C0001/1764576000.000700';
+    const first = await intake({ type: 'slack', account: ACCOUNT, item: ITEM, thread: THREAD }, slack(ITEM));
+    const second = await intake({ type: 'slack', account: ACCOUNT, item: SECOND, thread: THREAD }, slack(SECOND), () => false);
+    for (const id of [first.id, second.id]) await call('upsert_record', { id, expectedRev: 1, patch: { state: 'done' } });
+    // A new message in the thread explicitly reopens the first task: it is not a
+    // match, and both completed tasks of the thread are candidates.
+    const reopen = { type: 'slack', account: ACCOUNT, item: REOPEN, thread: THREAD };
+    const found = (await call('match_request', reopen)).value;
+    expect(found).toEqual({ matches: [], candidates: [
+      expect.objectContaining({ id: first.id, reason: 'same_thread', completed: true, rev: 2 }),
+      expect.objectContaining({ id: second.id, reason: 'same_thread', completed: true, rev: 2 }),
+    ] });
+    // The agent confirms the first task, then saves the reference and the reopened
+    // state together; a stale revision applies neither.
+    const confirmed = found.candidates.find(candidate => candidate.id === first.id);
+    const patch = { state: 'running', origin: { ...confirmed.origin, repeats: [{ account: ACCOUNT, item: REOPEN }] } };
+    expect(await call('upsert_record', { id: first.id, expectedRev: 1, patch })).toEqual({ error: { error: 'rev_conflict', currentRev: 2 } });
+    expect((await call('upsert_record', { id: first.id, expectedRev: confirmed.rev, patch })).value).toMatchObject({ rev: 3, data: { state: 'running', origin: patch.origin } });
+    expect((await call('get_audit', { recordId: first.id, limit: 1 })).value[0]).toMatchObject({ fromRev: 2, toRev: 3, changedFields: ['data.origin', 'data.state', 'rev', 'updatedAt'] });
+    // The same reopen message cannot also be recorded on the other candidate.
+    expect(await call('upsert_record', { id: second.id, expectedRev: 2, patch: { state: 'running', origin: slack(SECOND, { repeats: [{ account: ACCOUNT, item: REOPEN }] }) } }))
+      .toEqual({ error: { error: 'request_already_tracked', taskId: first.id } });
+    // Completed again, a replay of the reopen message matches and leaves it completed.
+    await call('upsert_record', { id: first.id, expectedRev: 3, patch: { state: 'done' } });
+    const replay = await intake(reopen, slack(REOPEN));
+    expect(replay).toMatchObject({ created: false, found: { matches: [{ id: first.id, via: 'repeat', completed: true, rev: 4 }], candidates: [{ id: second.id, reason: 'same_thread' }] } });
+    expect((await call('get_record', { id: first.id })).value).toMatchObject({ rev: 4, data: { state: 'done' } });
+    // A distinct reopen message for the second task reopens only that task.
+    const other = (await call('match_request', { type: 'slack', account: ACCOUNT, item: REOPEN_OTHER, thread: THREAD })).value;
+    expect(other.matches).toEqual([]);
+    expect(other.candidates.map(candidate => candidate.id)).toEqual([first.id, second.id]);
+    const target = other.candidates.find(candidate => candidate.id === second.id);
+    expect((await call('upsert_record', { id: second.id, expectedRev: target.rev, patch: { state: 'running', origin: slack(SECOND, { repeats: [{ account: ACCOUNT, item: REOPEN_OTHER }] }) } })).value.rev).toBe(3);
+    expect(db.prepare('SELECT id, json_extract(data, \'$.state\') AS state FROM records ORDER BY id').all().map(row => [row.id, row.state])).toEqual([[first.id, 'done'], [second.id, 'running']]);
+    expect(tasks()).toEqual([first.id, second.id]);
+  });
+});
+
 describe('origin relation rules', () => {
   it('matches only equal verified references; absent action equals only absent action', () => {
     const origin = slack(ITEM);
@@ -255,5 +385,10 @@ describe('documentation', () => {
     expect(taskOrigin.safeParse(examples[1].arguments.patch.origin).success).toBe(true);
     expect(section).toMatch(/Before creating a task from a scanned email, Slack message or meeting note/);
     expect(workflow).toContain('(SKILL.md#task-origins-and-handled-requests)');
+  });
+  it('documents one task per verified request, the meeting-note rule and the explicit reopen flow', () => {
+    const section = skill.split('## Task origins and handled requests')[1].split('\n## ')[0];
+    for (const text of ['request_already_tracked', 'explicitly reopens earlier work', 'Confirm which task it refers to', 'do not guess', 'even after it is completed', 'meeting note without an action']) expect(section).toContain(text);
+    for (const text of ['request_already_tracked', '`type: "meeting"`', 'Confirm which task it refers to', 'completed again leaves the task completed']) expect(contract).toContain(text);
   });
 });

@@ -356,7 +356,10 @@ test('mobile sheet and rows fit 375px with reachable touch controls', async ({ b
     await page.goto(`${base}?q=Mobilní`);
     expect(await page.evaluate(() => document.scrollingElement.scrollWidth <= innerWidth)).toBe(true);
     const row = page.locator(`[data-record-id="${id}"]`), copy = row.getByRole('button', { name: 'Kopírovat odkaz: ' + name, exact: true });
-    await row.scrollIntoViewIfNeeded(); await expect(copy).toBeInViewport();
+    // The initial WebSocket refresh can replace the row; scroll a freshly resolved
+    // node in one page-side step instead of holding a handle that may detach.
+    await page.locator(`[data-record-id="${id}"]`).evaluate(node => node.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+    await expect(copy).toBeInViewport();
     const copyBounds = await copy.boundingBox();
     expect(copyBounds.width).toBeGreaterThanOrEqual(44); expect(copyBounds.height).toBeGreaterThanOrEqual(44);
     const title = row.getByRole('button', { name, exact: true });

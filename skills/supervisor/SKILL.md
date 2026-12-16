@@ -75,11 +75,13 @@ it. When several actions come from one thread or meeting, `action` is the
 reference of the specific action and `thread` the thread or meeting. `url` is a
 direct HTTPS link to the exact item; `context`, supporting `links` and `repeats`
 are optional. Put only verified IDs in `item`, `action` and `repeats`; never
-guess one. When an action cannot be linked to an item by ID, for example one
-inferred from a meeting note, leave out `item` (and `url`): keep the meeting in
-`thread`, the available `context` and a link to the whole note in `links`. The
-dashboard then shows "Add source" ("Zdroj k doplnění") until a verified source is
-attached with the task's current `rev`.
+guess one. A meeting note holds several actions, so a `meeting` origin is
+verified only with the `action` reference; the note ID alone stays unresolved.
+When an action cannot be linked to an item by ID, for example one inferred from
+a meeting note, keep the meeting in `thread`, the available `context` and a link
+to the whole note in `links` (or the note ID in `item` with the note's `url`,
+without `action`). The dashboard then shows "Add source" ("Zdroj k doplnění")
+until a verified source is attached with the task's current `rev`.
 
 Before creating a task from a scanned email, Slack message or meeting note, look
 the request up against open and completed tasks:
@@ -89,17 +91,26 @@ the request up against open and completed tasks:
 ```
 
 - **`matches`** is not empty: the request is already handled. Never create
-  another task. A completed match stays completed on a repeat scan or a
-  reminder. Reopen it (`upsert_record` with its `rev`, for example
-  `"state": "running"`) only when the request explicitly reopens that work.
+  another task and never change its state: a completed match stays completed
+  on a repeat scan, a reminder or a reopening message recorded earlier.
 - **Only `candidates`**: the context suggests the same request but does not
   prove it (`same_item` with another action, `same_thread`, or `context_only`
-  for an origin without a verified item). Review each one. For a reminder or
-  repeat of the same request, add its reference to that task's
-  `origin.repeats` with the task's `rev` and leave its state unchanged, so the
-  next scan matches it. A genuinely new request in the same thread gets its own
-  task.
-- **Neither**: create the task with its origin.
+  for an unresolved origin, including a meeting note without an action). Review
+  each one. For a reminder or repeat of the same request, add its reference to
+  that task's `origin.repeats` with the task's `rev` and leave its state
+  unchanged, so the next scan matches it. A genuinely new request in the same
+  thread gets its own task.
+- **A new message explicitly reopens earlier work**: it is not a match, so the
+  task usually appears among the candidates. Confirm which task it refers to;
+  when several candidates fit and the message does not say which, do not guess.
+  Then, in one `upsert_record` with that task's `rev`, add the message's
+  reference to `origin.repeats` and set the reopened state (for example
+  `"state": "running"`). Never create a duplicate. A later scan of the same
+  message is a match and leaves the task as it is, even after it is completed
+  again.
+- **Neither**: create the task with its origin. When the write returns
+  `request_already_tracked`, another scan recorded the same request first: read
+  the task named in `taskId` instead of creating one.
 
 ```json
 {"tool": "upsert_record", "arguments": {"id": "example:task-1", "expectedRev": 0, "patch": {"name": "Send the rollout plan", "state": "running", "origin": {"type": "slack", "name": "Example workspace", "account": "example:T0001", "thread": "example:C0001/1764576000.000100", "item": "example:C0001/1764576000.000200", "url": "https://example.invalid/archives/C0001/p1764576000000200"}}}}

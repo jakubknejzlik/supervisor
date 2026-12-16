@@ -212,6 +212,7 @@ const cs = {
   "originThread": "Vlákno nebo schůzka",
   "originItem": "ID položky",
   "originAction": "Akce",
+  "originNote": "Otevřít celý zápis",
   "originContext": "Kontext",
   "originLinks": "Podpůrné odkazy",
   "originRepeats": "Vyřízená opakování a připomínky",

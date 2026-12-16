@@ -487,6 +487,15 @@ migration, and the dashboard shows them as unresolved. The advertised
 `upsert_record` input schema is unchanged; the store validates `origin` on
 write and returns `invalid_arguments` for an invalid value.
 
+Each verified request is tracked by one task. In the same transaction as the
+revision check, a write that adds a verified reference (the origin's own or one
+in `repeats`) already held by another task's origin is rejected with
+`{"error":"request_already_tracked","taskId":"<that task>"}`, without mutation or
+audit. So two scanners that both found no match cannot both record the same
+request; the second reads that task instead. Distinct actions of one thread or
+meeting are distinct requests and stay independent. References a task already
+held before the write stay valid, so existing records keep working unchanged.
+
 `origin` is a strict object:
 
 | Field | Meaning |
@@ -496,16 +505,19 @@ write and returns `invalid_arguments` for an invalid value.
 | `account` | Source account or workspace that scopes the IDs below. |
 | `thread` | Thread, conversation or meeting the request belongs to. |
 | `item` | Verified ID of the exact item (message, email, note) within `account`. Requires `account`. |
-| `action` | Reference of the specific action when several come from one thread or meeting. Requires `item`. |
-| `url` | Direct absolute HTTPS link to the exact item, without credentials. Requires `item`. |
+| `action` | Reference of the specific action when several come from one thread or meeting. Requires `item`; a `meeting` reference is verified only with it. |
+| `url` | Direct absolute HTTPS link to the exact item, without credentials. Requires `item`. For a meeting note without `action` it is the link to the whole note. |
 | `context` | Available context as text, up to 4000 characters. |
 | `links` | Supporting `{label, url}` HTTPS links (at most 20), for example the whole meeting note. |
 | `repeats` | Further verified references `{type?, account, item, action?}` of the same request, such as reminders (at most 100; `type` defaults to the origin's). Requires `item`. |
 
 References (`account`, `thread`, `item`, `action`) are 1–500 characters without
 control characters or surrounding whitespace and are compared exactly. An origin
-is **verified** when it has `account` and `item`; otherwise it is unresolved and
-keeps only its context. An origin may sit next to a registry link (`sourceId`);
+is **verified** when it has `account` and `item` and, for `type: "meeting"`, also
+`action`: a meeting note holds several actions, so the note ID alone does not
+identify one request. Otherwise it is unresolved and keeps only its context; a
+note-only meeting origin keeps the note ID and its `url` as context. The same
+rule applies to each reference in `repeats`. An origin may sit next to a registry link (`sourceId`);
 neither changes the other, and registry fields are not changed.
 
 Example of an action from a meeting note that cannot be linked to an item by ID:
@@ -519,11 +531,11 @@ Example of an action from a meeting note that cannot be linked to an item by ID:
 `/api/data.json` returns the stored `origin` unchanged. The task list shows a
 verified origin as the source name, linked to `url` (opened in a new tab) when
 one is set. A task without a verified origin, including an older task with only
-record links and a meeting-note task without an action-level reference, shows
-"Add source" ("Zdroj k doplnění" in Czech). It opens the task detail at its
-source section (`#record-origin`), where the available context, the thread,
-supporting links and handled repeats stay visible until a verified source is
-attached through MCP. The dashboard itself never writes an origin.
+record links and a meeting-note task without an action-level reference (with or
+without the note ID), shows "Add source" ("Zdroj k doplnění" in Czech). It opens
+the task detail at its source section (`#record-origin`), where the available
+context, the thread, the note ID and its link, supporting links and handled
+repeats stay visible until a verified source is attached through MCP. The dashboard itself never writes an origin.
 
 ### Look up a request
 
@@ -535,18 +547,28 @@ It compares the request with the origin of every open and completed task and
 returns `{matches, candidates}`, each entry
 `{id, name, state, rev, completed, origin}` in record ID order:
 
-- **`matches`** (`via: "origin"` or `"repeat"`): a verified origin or one of its
-  `repeats` has the same `type`, `account`, `item` and `action` (an absent action
-  equals only an absent action). The request is already handled: no new task.
-  A completed match stays completed unless the request explicitly reopens the
-  work, which reopens that task with `upsert_record` instead of creating a
-  duplicate.
+- **`matches`** (`via: "origin"` or `"repeat"`): a verified request equals a
+  verified origin or one of its verified `repeats` in `type`, `account`, `item`
+  and `action` (an absent action equals only an absent action). The request is
+  already handled: no new task, and the task's state is left as it is. This
+  includes a reopening message recorded earlier, so a repeat scan of it after
+  the task is completed again leaves the task completed. A `meeting` request
+  without `action` is never a match.
 - **`candidates`** suggest the same request without proving it:
   `same_item` (same item, another action), `same_thread` (the request's thread or
   item is a verified origin's thread or item) and `context_only` (an unresolved
-  origin from the same thread). They are returned for review and are never
-  matches. A reminder of the same request is recorded in that task's
-  `origin.repeats`; a genuinely new request in the same thread gets its own task.
+  origin, including a note-only meeting origin, sharing the item, thread or
+  meeting). They are returned for review and are never matches. A reminder of
+  the same request is recorded in that task's `origin.repeats`; a genuinely new
+  request in the same thread gets its own task.
+
+A new message that explicitly reopens earlier work is not yet handled, so it is
+not a match; the task it refers to typically appears among the candidates.
+Confirm which task it refers to (when several candidates fit and the message
+does not identify one, do not guess). Then, in one `upsert_record` with that
+task's current `rev`, add the message's reference to `origin.repeats` and set the
+reopened state, instead of creating a duplicate. A later scan of the same message
+matches via `repeat` and changes nothing.
 
 Origins of another `type` or `account` never match or appear as candidates.
 The lookup writes nothing: no audit, store version or broadcast. Supervisor never

@@ -303,6 +303,6 @@ textarea:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
 .origin-details{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 24px;margin:8px 0 0}
 .origin-details dt{margin:0 0 4px;color:var(--muted);text-transform:uppercase;letter-spacing:.07em;font-size:.75rem;font-weight:500;line-height:1.5}
 .origin-details dd{font-size:.875rem;margin:0;overflow-wrap:anywhere}
-.origin-open{display:inline-block;margin-top:12px;font-weight:600}.origin-context{white-space:pre-wrap}
+.origin-open,.origin-note{display:inline-block;margin-top:12px;font-weight:600}.origin-context{white-space:pre-wrap}
 .origin-repeats{margin:0;padding-left:20px;font-size:.875rem}
 @media(max-width:650px){.origin-details{grid-template-columns:minmax(0,1fr)}}

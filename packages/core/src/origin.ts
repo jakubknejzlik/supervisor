@@ -7,9 +7,10 @@ import { sourceName, sourceType } from './sources';
 // (slack, email, meeting, ...) with the registry's type rule. A verified origin
 // names the exact item by an ID scoped to its source account or workspace
 // (`account` + `item`); several actions from one thread or meeting add the
-// action's own reference (`action`). An origin without `item` is unresolved: it
-// keeps only the available context (`thread`, `context`, supporting `links`)
-// until a verified source is attached.
+// action's own reference (`action`), which a meeting note always needs. An
+// origin without `item`, or a meeting note without `action`, is unresolved: it
+// keeps only the available context (`thread`, `context`, supporting `links`, and
+// for a note its `url`) until a verified source is attached.
 
 // Opaque reference text, compared exactly: never trimmed or case-folded.
 export const ORIGIN_REF_MAX = 500;
@@ -67,16 +68,41 @@ export function matchRequestProblem(request: MatchRequest): string | null {
   return null;
 }
 
+// A meeting note holds several actions, so its item ID alone does not identify
+// one request: a meeting reference is verified only with its `action`. A
+// note-only reference stays unresolved and is never more than a candidate.
+export const MEETING_TYPE = 'meeting';
+type Reference = { type: string; account?: string; item?: string; action?: string };
+/** Whether a reference identifies exactly one request. */
+export function verifiedReference(ref: Reference): boolean {
+  return ref.account !== undefined && ref.item !== undefined && (ref.type !== MEETING_TYPE || ref.action !== undefined);
+}
+const requestKey = (ref: Reference) => JSON.stringify([ref.type, ref.account, ref.item, ref.action ?? null]);
+// The origin's own reference and its repeats, with the repeat type defaulted.
+function references(origin: TaskOrigin): Reference[] {
+  return [origin, ...(origin.repeats ?? []).map(ref => ({ ...ref, type: ref.type ?? origin.type }))];
+}
+/**
+ * The verified request identities a stored origin has handled: its own verified
+ * reference and every verified repeat. Unreadable origins have none.
+ */
+export function requestKeys(stored: unknown): string[] {
+  const parsed = taskOrigin.safeParse(stored);
+  return parsed.success ? [...new Set(references(parsed.data).filter(verifiedReference).map(requestKey))] : [];
+}
+
 export type RequestRelation =
   | { kind: 'match'; via: 'origin' | 'repeat' }
   | { kind: 'candidate'; reason: 'same_item' | 'same_thread' | 'context_only' };
 
 /**
- * How a stored origin relates to an incoming request. Only a verified reference
- * equal in type, account, item and action (absent equals absent) is a match.
- * Everything else that only suggests the same request is a candidate for
- * review: the same item with another action (`same_item`), a shared thread or
- * meeting (`same_thread`), or an unresolved origin from the same thread
+ * How a stored origin relates to an incoming request. Only a verified request
+ * equal in type, account, item and action (absent equals absent) to a verified
+ * stored reference is a match; a meeting reference needs its action to be
+ * verified. Everything else that only suggests the same request is a candidate
+ * for review: the same item with another action (`same_item`), a shared thread
+ * or meeting (`same_thread`), or an unresolved origin, such as one without an
+ * item or a meeting note without an action, sharing the item, thread or meeting
  * (`context_only`). Unrelated or unreadable origins return null.
  */
 export function requestRelation(stored: unknown, request: MatchRequest): RequestRelation | null {
@@ -84,14 +110,19 @@ export function requestRelation(stored: unknown, request: MatchRequest): Request
   if (!parsed.success || parsed.data.type !== request.type) return null;
   const origin = parsed.data;
   if (origin.account !== undefined && origin.account !== request.account) return null;
-  const action = request.action ?? null;
-  if (request.item !== undefined && origin.item !== undefined) {
-    if (origin.item === request.item && (origin.action ?? null) === action) return { kind: 'match', via: 'origin' };
-    if ((origin.repeats ?? []).some(ref => (ref.type ?? origin.type) === request.type && ref.account === request.account && ref.item === request.item && (ref.action ?? null) === action)) return { kind: 'match', via: 'repeat' };
-    if (origin.item === request.item || (origin.repeats ?? []).some(ref => (ref.type ?? origin.type) === request.type && ref.account === request.account && ref.item === request.item)) return { kind: 'candidate', reason: 'same_item' };
+  const verified = verifiedReference(origin);
+  if (request.item !== undefined) {
+    const [own, ...repeats] = references(origin);
+    const scoped = (ref: Reference) => ref.type === request.type && ref.account === request.account && ref.item === request.item;
+    if (verifiedReference(request)) {
+      const key = requestKey(request);
+      if (verified && requestKey(own) === key) return { kind: 'match', via: 'origin' };
+      if (repeats.some(ref => verifiedReference(ref) && requestKey(ref) === key)) return { kind: 'match', via: 'repeat' };
+    }
+    if (scoped(own) || repeats.some(scoped)) return { kind: 'candidate', reason: verified ? 'same_item' : 'context_only' };
   }
   const incoming = [request.thread, request.item].filter(value => value !== undefined);
   const known = [origin.thread, origin.item].filter(value => value !== undefined);
-  if (incoming.some(value => known.includes(value))) return { kind: 'candidate', reason: origin.item === undefined ? 'context_only' : 'same_thread' };
+  if (incoming.some(value => known.includes(value))) return { kind: 'candidate', reason: verified ? 'same_thread' : 'context_only' };
   return null;
 }
