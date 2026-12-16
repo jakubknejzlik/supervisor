@@ -64,6 +64,50 @@ reminder and time limits, sending and recording handoffs and reminders, failed
 and unconfirmed sends, acknowledgements, checkpoints, blockers, reconciling
 expired plans with evidence and raising one escalation to the configured owner.
 
+## Task origins and handled requests
+
+A task created from a scanned request records where it came from in
+`upsert_record.patch.origin`, revision-checked and audited like other task
+fields. `type` is the kind of source (`slack`, `email`, `meeting`, ...) and
+`name` the source name shown in the dashboard. `account` is the source account or
+workspace and `item` the verified ID of the exact message, email or note within
+it. When several actions come from one thread or meeting, `action` is the
+reference of the specific action and `thread` the thread or meeting. `url` is a
+direct HTTPS link to the exact item; `context`, supporting `links` and `repeats`
+are optional. Put only verified IDs in `item`, `action` and `repeats`; never
+guess one. When an action cannot be linked to an item by ID, for example one
+inferred from a meeting note, leave out `item` (and `url`): keep the meeting in
+`thread`, the available `context` and a link to the whole note in `links`. The
+dashboard then shows "Add source" ("Zdroj k doplnění") until a verified source is
+attached with the task's current `rev`.
+
+Before creating a task from a scanned email, Slack message or meeting note, look
+the request up against open and completed tasks:
+
+```json
+{"tool": "match_request", "arguments": {"type": "slack", "account": "example:T0001", "item": "example:C0001/1764576000.000200", "thread": "example:C0001/1764576000.000100"}}
+```
+
+- **`matches`** is not empty: the request is already handled. Never create
+  another task. A completed match stays completed on a repeat scan or a
+  reminder. Reopen it (`upsert_record` with its `rev`, for example
+  `"state": "running"`) only when the request explicitly reopens that work.
+- **Only `candidates`**: the context suggests the same request but does not
+  prove it (`same_item` with another action, `same_thread`, or `context_only`
+  for an origin without a verified item). Review each one. For a reminder or
+  repeat of the same request, add its reference to that task's
+  `origin.repeats` with the task's `rev` and leave its state unchanged, so the
+  next scan matches it. A genuinely new request in the same thread gets its own
+  task.
+- **Neither**: create the task with its origin.
+
+```json
+{"tool": "upsert_record", "arguments": {"id": "example:task-1", "expectedRev": 0, "patch": {"name": "Send the rollout plan", "state": "running", "origin": {"type": "slack", "name": "Example workspace", "account": "example:T0001", "thread": "example:C0001/1764576000.000100", "item": "example:C0001/1764576000.000200", "url": "https://example.invalid/archives/C0001/p1764576000000200"}}}}
+```
+
+This lookup never reads a mailbox, Slack or meeting notes itself, and it never
+completes or changes items in other systems.
+
 ## Source coverage workflow
 
 When a check scans inboxes such as Slack workspaces, email accounts or Jira

@@ -66,6 +66,14 @@ Hints are retrieval guidance only:
   hints during a check. Set hints only as the dashboard owner asks, when
   maintaining the registry.
 
+## Create tasks only for new requests
+
+Before creating a task from an item found in a source, look the request up with
+`match_request` and record the new task's origin, as described in
+[Task origins and handled requests](SKILL.md#task-origins-and-handled-requests).
+A repeated scan, or a reminder of a request that is already handled, never
+creates a second task, including for a completed one.
+
 ## Record one result per source
 
 Inside the existing check, after scanning a source, record exactly one result

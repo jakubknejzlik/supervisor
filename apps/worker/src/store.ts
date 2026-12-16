@@ -6,6 +6,7 @@ import { validateNextAction } from '@supervisor/core/next-action';
 import { displayTimezone } from '@supervisor/core/i18n';
 import { supervisionItem, encodeSupervisionCursor, decodeSupervisionCursor, SUPERVISION_PAGE_DEFAULT, SUPERVISION_SCAN_MAX, type SupervisionItem } from '@supervisor/core/supervision';
 import { schemas, isWrite, StoreError, taskSummary, type Tool, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
+import { validateOrigin, matchRequestProblem, requestRelation, type MatchRequest } from '@supervisor/core/origin';
 import { SOURCE_ATTEMPTS_SHOWN, SOURCE_CHECK_INTERVAL_DEFAULT, SOURCE_CHECK_MODE_DEFAULT, SOURCE_HANDOFF_ANSWER_MINUTES, SOURCE_HANDOFF_UNANSWERED_NOTE, sourceSchedule, sourceCheckProblem, createSourceArguments, updateSourceArguments, deleteSourceArguments, sourceId, type RecordSourceCheck, type SourceAttempt, type SourceCheckMode, type SourceHandoff, type SourceView } from '@supervisor/core/sources';
 
 type Row = { id: string; data: string; rev: number; checkedAt: string | null; updatedAt: string };
@@ -930,6 +931,20 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
     if (result.version !== undefined) await this.broadcast(result.version, []);
     return result.value;
   }
+  // Read-only lookup of an incoming request against open and completed tasks:
+  // no write, audit, version or broadcast. Stored origins are never rewritten.
+  private matchRequest(request: MatchRequest) {
+    const matches: unknown[] = [], candidates: unknown[] = [];
+    for (const row of this.ctx.storage.sql.exec<Row>("SELECT * FROM records WHERE json_type(data, '$.origin') = 'object' ORDER BY id")) {
+      const record = decode(row), relation = requestRelation(record.data.origin, request);
+      if (!relation) continue;
+      const summary = taskSummary(record);
+      const task = { ...summary, rev: record.rev, completed: summary.state === 'done', origin: record.data.origin };
+      if (relation.kind === 'match') matches.push({ ...task, via: relation.via });
+      else candidates.push({ ...task, reason: relation.reason });
+    }
+    return { matches, candidates };
+  }
   // Only the authenticated Worker can invoke RPC or forward a WS upgrade.
   async execute(tool: Tool, raw: unknown, identity: Identity) {
     if (!Object.hasOwn(schemas, tool)) throw new StoreError('unknown_tool');
@@ -1019,6 +1034,11 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       if (result.error) throw result.error;
       return result.value;
     }
+    if (tool === 'match_request') {
+      const request = args as MatchRequest;
+      if (matchRequestProblem(request)) throw new StoreError('invalid_arguments');
+      return this.matchRequest(request);
+    }
     if (tool === 'get_record') {
       const row = this.row((args as { id: string }).id);
       if (!row) throw new StoreError('record_not_found');
@@ -1035,6 +1055,8 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       if (Object.hasOwn(patch, 'checkedAt') || Object.hasOwn(patch, 'lastCheck')) throw new StoreError('checkedAt_requires_check_tool');
       // Enforced here rather than in recordPatch so the advertised tool schema stays unchanged.
       validateNextAction((patch as { nextAction?: unknown }).nextAction);
+      // Same rule for the task origin; null clears it, omission keeps it.
+      if (Object.hasOwn(patch, 'origin')) validateOrigin((patch as { origin?: unknown }).origin);
       // A task links to the source registry by ID; null clears the link.
       const link = (patch as { sourceId?: unknown }).sourceId;
       if (link !== undefined && link !== null && !sourceId.safeParse(link).success) throw new StoreError('invalid_arguments');

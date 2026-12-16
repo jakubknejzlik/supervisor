@@ -606,6 +606,18 @@
       "to": "apps/dashboard/test/e2e/sources.spec.mjs"
     },
     {
+      "from": "packages/core/src/origin.ts",
+      "to": "packages/core/src/origin.ts"
+    },
+    {
+      "from": "apps/worker/test/origins.test.mjs",
+      "to": "apps/worker/test/origins.test.mjs"
+    },
+    {
+      "from": "apps/dashboard/test/e2e/origins.spec.mjs",
+      "to": "apps/dashboard/test/e2e/origins.spec.mjs"
+    },
+    {
       "from": "apps/worker/test/store.test.mjs",
       "to": "apps/worker/test/store.test.mjs"
     },

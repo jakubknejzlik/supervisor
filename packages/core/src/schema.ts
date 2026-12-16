@@ -3,6 +3,7 @@ import { parseDueDate } from './due-date';
 import { usableLink } from './links';
 import { CATEGORY_CHARACTERS, CATEGORY_MAX_LENGTH } from './category';
 import { listSourcesArguments, recordSourceCheckArguments, startSourceHandoffArguments, createSourceToolArguments, updateSourceToolArguments } from './sources';
+import { matchRequestArguments } from './origin';
 
 const id = z.string().min(1).max(200);
 const expectedRev = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER - 1);
@@ -45,6 +46,7 @@ export const schemas = {
   start_source_handoff: startSourceHandoffArguments,
   create_source: createSourceToolArguments,
   update_source: updateSourceToolArguments,
+  match_request: matchRequestArguments,
 };
 export type Tool = keyof typeof schemas;
 export type Capability = 'supervisor:read' | 'supervisor:write';

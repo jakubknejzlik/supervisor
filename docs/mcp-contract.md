@@ -9,8 +9,8 @@ JWKS or accepts local synthetic assertions.
 The streamable HTTP endpoint is `/mcp`. Tools are `list_records`, `get_record`,
 `upsert_record`, `delete_record`, `check_record`, `get_audit`, `list_task_relationships`,
 `add_task_relationship`, `remove_task_relationship`, `list_supervision_items`,
-`list_sources`, `record_source_check`, `start_source_handoff`, `create_source`
-and `update_source`. Writes
+`list_sources`, `record_source_check`, `start_source_handoff`, `create_source`,
+`update_source` and `match_request`. Writes
 require `supervisor:write`; reads require `supervisor:read`.
 
 The MCP `initialize` response reports the connected instance's application build
@@ -475,6 +475,91 @@ It appends one existing-table audit row per endpoint with the tool name,
 `note: "<type>:<other task id>"`. No relationship operation changes task data,
 revision, updatedAt, checkedAt or check fields. An unrelated `upsert_record` with
 that task's `expectedRev` therefore remains valid.
+
+## Task origins and handled requests
+
+A task records the request that created it in `upsert_record.patch.origin`.
+Like other task fields it is written only with the current `expectedRev`
+(`rev_conflict` otherwise, without mutation or audit), and a change appends
+`data.origin` to the audit row's changed fields. `null` clears it; omitting it
+keeps it. Records without `origin` keep working unchanged: there is no
+migration, and the dashboard shows them as unresolved. The advertised
+`upsert_record` input schema is unchanged; the store validates `origin` on
+write and returns `invalid_arguments` for an invalid value.
+
+`origin` is a strict object:
+
+| Field | Meaning |
+| --- | --- |
+| `type` | Required. Kind of source, the registry type rule (`slack`, `email`, `meeting`, ...). |
+| `name` | Source name shown in the task list (1–120 characters). Without it the dashboard uses the linked registry source's name, then `type`. |
+| `account` | Source account or workspace that scopes the IDs below. |
+| `thread` | Thread, conversation or meeting the request belongs to. |
+| `item` | Verified ID of the exact item (message, email, note) within `account`. Requires `account`. |
+| `action` | Reference of the specific action when several come from one thread or meeting. Requires `item`. |
+| `url` | Direct absolute HTTPS link to the exact item, without credentials. Requires `item`. |
+| `context` | Available context as text, up to 4000 characters. |
+| `links` | Supporting `{label, url}` HTTPS links (at most 20), for example the whole meeting note. |
+| `repeats` | Further verified references `{type?, account, item, action?}` of the same request, such as reminders (at most 100; `type` defaults to the origin's). Requires `item`. |
+
+References (`account`, `thread`, `item`, `action`) are 1–500 characters without
+control characters or surrounding whitespace and are compared exactly. An origin
+is **verified** when it has `account` and `item`; otherwise it is unresolved and
+keeps only its context. An origin may sit next to a registry link (`sourceId`);
+neither changes the other, and registry fields are not changed.
+
+Example of an action from a meeting note that cannot be linked to an item by ID:
+
+```json
+{"type": "meeting", "name": "Weekly sync notes", "account": "example:workspace", "thread": "example:meeting-2026-12-01", "context": "Alex will send the rollout plan.", "links": [{"label": "Meeting note", "url": "https://example.invalid/notes/2026-12-01"}]}
+```
+
+### Dashboard
+
+`/api/data.json` returns the stored `origin` unchanged. The task list shows a
+verified origin as the source name, linked to `url` (opened in a new tab) when
+one is set. A task without a verified origin, including an older task with only
+record links and a meeting-note task without an action-level reference, shows
+"Add source" ("Zdroj k doplnění" in Czech). It opens the task detail at its
+source section (`#record-origin`), where the available context, the thread,
+supporting links and handled repeats stay visible until a verified source is
+attached through MCP. The dashboard itself never writes an origin.
+
+### Look up a request
+
+`match_request` (`supervisor:read`, read-only) is the step before creating a
+task from a scanned email, Slack message or meeting note. Its strict input is
+`type`, `account`, and `item`, `thread` or both, with optional `action`
+(requires `item`). Missing both `item` and `thread` returns `invalid_arguments`.
+It compares the request with the origin of every open and completed task and
+returns `{matches, candidates}`, each entry
+`{id, name, state, rev, completed, origin}` in record ID order:
+
+- **`matches`** (`via: "origin"` or `"repeat"`): a verified origin or one of its
+  `repeats` has the same `type`, `account`, `item` and `action` (an absent action
+  equals only an absent action). The request is already handled: no new task.
+  A completed match stays completed unless the request explicitly reopens the
+  work, which reopens that task with `upsert_record` instead of creating a
+  duplicate.
+- **`candidates`** suggest the same request without proving it:
+  `same_item` (same item, another action), `same_thread` (the request's thread or
+  item is a verified origin's thread or item) and `context_only` (an unresolved
+  origin from the same thread). They are returned for review and are never
+  matches. A reminder of the same request is recorded in that task's
+  `origin.repeats`; a genuinely new request in the same thread gets its own task.
+
+Origins of another `type` or `account` never match or appear as candidates.
+The lookup writes nothing: no audit, store version or broadcast. Supervisor never
+reads mailboxes, Slack or meeting notes and never writes to external systems;
+agents supply the references.
+
+```json
+{"type": "slack", "account": "example:T0001", "item": "example:C0001/1764576000.000200", "thread": "example:C0001/1764576000.000100"}
+```
+
+```json
+{"matches": [{"id": "example:task-1", "name": "Send the rollout plan", "state": "done", "rev": 3, "completed": true, "origin": {"type": "slack", "account": "example:T0001", "item": "example:C0001/1764576000.000200"}, "via": "origin"}], "candidates": []}
+```
 
 ## Source registry
 

@@ -178,7 +178,7 @@ The current tools are:
 list_records, get_record, upsert_record, delete_record, check_record, get_audit,
 list_task_relationships, add_task_relationship, remove_task_relationship,
 list_supervision_items, list_sources, record_source_check, start_source_handoff,
-create_source, update_source
+create_source, update_source, match_request
 ```
 
 With attachments enabled, the same connection additionally lists:

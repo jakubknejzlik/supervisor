@@ -98,6 +98,27 @@ export function sourceLinkLabel(link, locale) {
   if (link.state === 'disabled') return translate(locale, 'disabledSource', { name: link.name });
   return link.name;
 }
+// A task's origin as the list and detail show it. Only an origin with a verified
+// item ID scoped to its account is resolved; a record without an origin (legacy
+// records keep working as stored) or with context only shows "Add source".
+// The direct link is used only for a resolved origin and a safe HTTPS URL.
+export function originView(record) {
+  const stored = record?.origin;
+  const origin = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+  const text = value => typeof value === 'string' && value.trim() ? value : null;
+  const type = text(origin.type), account = text(origin.account), item = text(origin.item);
+  const resolved = Boolean(type && account && item);
+  const url = resolved && usableLink({ label: 'url', url: origin.url }) ? origin.url : null;
+  const references = Array.isArray(origin.repeats) ? origin.repeats : [];
+  return {
+    resolved, url, type, account, item, action: text(origin.action), thread: text(origin.thread),
+    name: text(origin.name) ?? text(record?.sourceLink?.name) ?? type,
+    context: text(origin.context),
+    links: Array.isArray(origin.links) ? origin.links.filter(usableLink) : [],
+    repeats: references.filter(ref => ref && typeof ref === 'object' && text(ref.account) && text(ref.item))
+      .map(ref => [text(ref.type) ?? type, ref.account, ref.item, text(ref.action)].filter(Boolean).join(' · ')),
+  };
+}
 // Supported per-source check intervals in minutes, mirrored from the core
 // registry (kept out of the bundle with its schema dependency). 0 = every check.
 export const SOURCE_CHECK_INTERVALS = Object.freeze([0, 60, 180, 360, 720, 1440, 10080]);
@@ -337,6 +358,7 @@ if (typeof document !== 'undefined') {
   const evidenceLabels = { issue: 'issueSlot', change: 'changeSlot', preview: 'previewSlot' };
   const groupLabels = { slack: 'slackThreads', changes: 'changes', preview: 'previews', issues: 'tickets', other: 'otherSources' };
   const relationshipLabels = { relates_to: 'relatedTo', blocks: 'blocks', is_blocked_by: 'isBlockedBy' };
+  const ORIGIN_SECTION_ID = 'record-origin';
   const groupTitle = name => Object.hasOwn(groupLabels, name) ? t(groupLabels[name]) : name;
   const priorityLabels = { highest: 'priorityHighest', high: 'priorityHigh', medium: 'priorityMedium', low: 'priorityLow', lowest: 'priorityLowest' };
 
@@ -382,6 +404,57 @@ if (typeof document !== 'undefined') {
     }
     return box;
   }
+  // The list shows where a task came from: the exact item when it is verified,
+  // otherwise "Add source", which opens the task's source section.
+  function originControl(record) {
+    const view = originView(record);
+    const box = el('div', undefined, 'record-origin');
+    if (view.resolved) {
+      box.append(el('span', t('originLabel') + ': ', 'origin-label'));
+      const link = view.url ? safeLink({ label: view.name, url: view.url }) : null;
+      if (link) { link.className = 'origin-link'; link.title = t('originOpen'); box.append(link); }
+      else box.append(el('span', view.name, 'origin-name'));
+      return box;
+    }
+    const add = el('a', t('originMissing'), 'origin-missing');
+    add.href = directRecordUrl(record.id) + '#' + ORIGIN_SECTION_ID;
+    add.addEventListener('click', event => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault(); openRecord(record.id, add, false, true);
+    });
+    box.append(add);
+    return box;
+  }
+  // The task's source section: the verified item, or the available context while
+  // the source is still to be added. A verified source is attached later through MCP.
+  function originSection(record) {
+    const view = originView(record);
+    const box = el('section', undefined, 'record-origin-section');
+    box.id = ORIGIN_SECTION_ID; box.tabIndex = -1;
+    box.append(el('h3', t('originHeading')));
+    if (!view.resolved) box.append(el('p', t('originMissing'), 'badge origin-missing-badge'), el('p', t('originMissingHelp'), 'missing'));
+    const details = el('dl', undefined, 'origin-details');
+    const item = (label, value) => { if (!value) return; const row = el('div'); row.append(el('dt', label), el('dd', value)); details.append(row); };
+    item(t('originSource'), view.name);
+    item(t('originAccount'), view.account);
+    item(t('originThread'), view.thread);
+    item(t('originItem'), view.item);
+    item(t('originAction'), view.action);
+    if (details.childElementCount) box.append(details);
+    if (view.url) {
+      const open = safeLink({ label: t('originOpen'), url: view.url });
+      if (open) { open.className = 'origin-open'; const line = el('p'); line.append(open); box.append(line); }
+    }
+    if (view.context) box.append(el('h4', t('originContext')), el('p', view.context, 'origin-context'));
+    if (view.links.length) { box.append(el('h4', t('originLinks'))); linkList(box, view.links); }
+    if (view.repeats.length) {
+      box.append(el('h4', t('originRepeats')));
+      const list = el('ul', undefined, 'origin-repeats');
+      view.repeats.forEach(text => list.append(el('li', text)));
+      box.append(list);
+    }
+    return box;
+  }
   // The modal is the only detail view; keep its evidence layout in one builder.
   function detailContent(record) {
     const grid = el('div', undefined, 'detail-grid');
@@ -404,6 +477,7 @@ if (typeof document !== 'undefined') {
       const item = el('div'); item.append(el('dt', label), el('dd', value)); metadata.append(item);
     });
     context.append(metadata);
+    grid.append(originSection(record));
     const relationships = el('section', undefined, 'record-relationships');
     relationships.append(el('h3', t('relationships')));
     const edges = Array.isArray(record.relationships) ? record.relationships : [];
@@ -463,7 +537,7 @@ if (typeof document !== 'undefined') {
       attention.title = record.nextAction?.label || record.waitingOn;
       tags.prepend(attention);
     }
-    name.append(title, tags);
+    name.append(title, tags, originControl(record));
     const dueDate = parseDueDate(record.dueDate);
     if (dueDate) {
       const due = el('div', undefined, 'due-date');
@@ -582,12 +656,14 @@ if (typeof document !== 'undefined') {
     });
     return group;
   }
-  function openRecord(id, trigger, push = false) {
+  function openRecord(id, trigger, push = false, toOrigin = false) {
     // In-modal navigation keeps the row that opened this dialog as its return target.
     if (!dialog.open) { returnTrigger = trigger; returnRecordId = id; }
     if (data.attachmentsEnabled === true) attachments.open(id);
     selectedRecordId = id;
     syncRecordUrl(push); renderRecordModal();
+    // "Add source" lands on the task's source section.
+    if (toOrigin) /** @type {HTMLElement | null} */ (modalContent.querySelector('#' + ORIGIN_SECTION_ID))?.focus();
   }
   function closeRecord() {
     attachments.close();
@@ -633,14 +709,16 @@ if (typeof document !== 'undefined') {
     }
     const scroll = changedRecord ? 0 : modalContent.scrollTop;
     const focused = modalContent.contains(document.activeElement) ? document.activeElement : null;
-    const focusedHref = focused?.getAttribute('href');
+    const focusedHref = focused?.getAttribute('href'), focusedId = focused?.id;
     if (record) {
       modalContent.replaceChildren(detailContent(record));
       if (data.attachmentsEnabled === true) attachments.mount(modalContent.firstChild, selectedRecordId);
     } else { attachments.close(); modalContent.replaceChildren(el('p', t('notFound'), 'record-not-found')); }
     // Preserve reading position on same-task WS updates; start each different task at the top.
     if (focused) {
-      const replacement = focusedHref && [...modalContent.querySelectorAll('a')].find(link => link.getAttribute('href') === focusedHref);
+      // Links keep focus by address; a focused section (such as the source section) by its ID.
+      const replacement = (focusedHref && [...modalContent.querySelectorAll('a')].find(link => link.getAttribute('href') === focusedHref))
+        || (focusedId ? /** @type {HTMLElement | null} */ (modalContent.querySelector('#' + CSS.escape(focusedId))) : null);
       (focused instanceof HTMLElement && focused.isConnected ? focused : replacement || $('record-modal-close')).focus({ preventScroll: true });
     }
     modalContent.scrollTop = scroll;
@@ -1028,6 +1106,8 @@ if (typeof document !== 'undefined') {
   render();
   renderSources();
   renderRecordModal();
+  // A copied or new-tab "Add source" address opens the same source section.
+  if (selectedRecordId !== null && location.hash === '#' + ORIGIN_SECTION_ID) /** @type {HTMLElement | null} */ (modalContent.querySelector('#' + ORIGIN_SECTION_ID))?.focus();
   if (configuredDataUrl && location.protocol !== 'file:') {
     // Independent of snapshot rendering and refresh; errors leave the notice hidden.
     void fetch(new URL('api/release.json', baseUrl), { credentials: 'same-origin', cache: 'no-store', redirect: 'error' })

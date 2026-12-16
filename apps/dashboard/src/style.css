@@ -297,3 +297,12 @@ textarea:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
 .settings-header h2{font-size:1.0625rem}
 .settings-body{padding:16px max(16px,env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
 }
+.record-origin{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 6px;margin-top:8px;min-width:0;font-size:.8125rem;color:var(--muted)}
+.record-origin>*{min-width:0;overflow-wrap:anywhere}.record-origin .origin-link,.record-origin .origin-missing{font-weight:600}.record-origin .origin-name{color:var(--ink)}
+.record-origin-section:focus{outline:none}.record-origin-section:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+.origin-details{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 24px;margin:8px 0 0}
+.origin-details dt{margin:0 0 4px;color:var(--muted);text-transform:uppercase;letter-spacing:.07em;font-size:.75rem;font-weight:500;line-height:1.5}
+.origin-details dd{font-size:.875rem;margin:0;overflow-wrap:anywhere}
+.origin-open{display:inline-block;margin-top:12px;font-weight:600}.origin-context{white-space:pre-wrap}
+.origin-repeats{margin:0;padding-left:20px;font-size:.875rem}
+@media(max-width:650px){.origin-details{grid-template-columns:minmax(0,1fr)}}
