@@ -186,6 +186,7 @@
     "packages/core/src/sources.ts",
     "apps/worker/test/sources.test.mjs",
     "apps/worker/test/sources-routes.test.mjs",
+    "apps/worker/test/sources-skill.test.mjs",
     "apps/dashboard/test/e2e/sources.spec.mjs",
     "sst.config.ts",
     "tsconfig.dashboard.json",

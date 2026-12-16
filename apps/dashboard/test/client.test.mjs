@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { groupCategories } from '@supervisor/core/category';
-import { SupervisorLive as policy, SupervisorTheme as theme, compareRecords, recordStateLabel, recordCheckDetails, matchesRecordFilters, followUpView } from '../src/app.js';
+import { SupervisorLive as policy, SupervisorTheme as theme, compareRecords, recordStateLabel, recordCheckDetails, matchesRecordFilters, followUpView, sourceHintsSaveOutcome, sourceHintsUpdate } from '../src/app.js';
 it('client version gating ignores duplicates, stale and malformed changes', () => {
   for (const event of [{ type: 'changed', version: 4 }, { type: 'changed', version: 5 }, { type: 'other', version: 6 }, { type: 'changed', version: '6' }, { type: 'changed', version: NaN }, null]) expect(policy.needsRefresh(event, 5)).toBe(false);
   expect(policy.needsRefresh({ type: 'changed', version: 6, ids: [] }, 5)).toBe(true);
@@ -181,4 +181,26 @@ it('reads legacy and malformed records without inventing follow-up state', () =>
   for (const followUp of [null, 'accepted', [], 42]) expect(followUpView({ state: 'running', nextStep: 'Next', followUp }, now)).toEqual(unknown);
   expect(followUpView({ state: 'running', followUp: { action: 'Next', handoff: { status: 'sent', sentAt: 'yesterday' }, acceptance: { status: 'confirmed', confirmedAt: 7 }, nextCheckAt: 'soon', lastReminderAt: 1, responsible: ' ' } }, now))
     .toEqual({ ...unknown, tracked: true });
+});
+
+it('ties a finished hints save to the edit session that sent it', () => {
+  const session = (draft, base = 'Saved') => ({ draft, base, saving: false });
+  const sent = 'Read pinned items';
+  // Nothing changed meanwhile: a success closes the editor.
+  let edit = session(sent);
+  expect(sourceHintsSaveOutcome(edit, edit, sent, true)).toBe('close');
+  // Text typed while the save was in flight stays open.
+  edit = session(sent + ' and their threads');
+  expect(sourceHintsSaveOutcome(edit, edit, sent, true)).toBe('keep');
+  // Cancelled, or cancelled and reopened: the stale response never touches the new session.
+  edit = session(sent);
+  expect(sourceHintsSaveOutcome(undefined, edit, sent, true)).toBe('ignore');
+  expect(sourceHintsSaveOutcome(session('Saved'), edit, sent, true)).toBe('ignore');
+  expect(sourceHintsSaveOutcome(session(sent), edit, sent, true)).toBe('ignore');
+  expect(sourceHintsSaveOutcome(session('Saved'), edit, sent, 'conflict')).toBe('ignore');
+  // Conflicts keep the draft; failed requests leave the editor for another try.
+  expect(sourceHintsSaveOutcome(edit, edit, sent, 'conflict')).toBe('conflict');
+  expect(sourceHintsSaveOutcome(edit, edit, sent, false)).toBe('retry');
+  // The kept text is then based on the value the server stored.
+  expect(sourceHintsUpdate(`  ${sent}\n`, 'Saved')).toEqual({ hints: sent, expectedHints: 'Saved' });
 });

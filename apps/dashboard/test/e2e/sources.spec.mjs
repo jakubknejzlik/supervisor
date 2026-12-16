@@ -252,3 +252,102 @@ test('sources: retrieval hints are created, edited, protected from stale edits, 
     expect(external).toEqual([]);
   } finally { await context.close(); await client.close(); await mf.dispose(); }
 });
+
+test('sources: a delayed hints save keeps text typed meanwhile and never closes an editor reopened after cancel', async ({ browser }) => {
+  const keys = await fixture(), token = await keys.token(), external = [];
+  const mf = await runtime(keys.jwks, { extraBindings: { TEST_LOCAL_ASSERTION: JSON.stringify({ dashboard: token, mcp: token }) }, outboundService: request => {
+    external.push(request.url); return new Response(null, { status: 503 });
+  } });
+  const base = String(await mf.ready);
+  const ns = await mf.getDurableObjectNamespace('STORE'), stub = ns.get(ns.idFromName('supervisor-store-v1'));
+  const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token, 'Accept-Language': 'en' } });
+  const errors = [];
+  await context.route('**/*', route => {
+    if (new URL(route.request().url()).origin === new URL(base).origin) return route.continue();
+    external.push(route.request().url()); return route.abort();
+  });
+  const stored = async id => (await (await mf.dispatchFetch(new URL('/api/data.json', base), { headers: { 'Cf-Access-Jwt-Assertion': token } })).json()).sourceCoverage.find(row => row.id === id).hints;
+  try {
+    await stub.setSourceNow(T0);
+    const created = await mf.dispatchFetch(new URL('/api/sources', base), { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': token, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'slack', name: 'Delayed workspace', hints: HINTS }) });
+    expect(created.status).toBe(201);
+    const { id } = (await created.json()).source;
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    // Each PATCH reaches the server at once, but its response is held until released.
+    const patches = [];
+    let gate = null;
+    await page.route(url => url.pathname.startsWith('/api/sources/'), async route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      patches.push(route.request().postDataJSON());
+      const response = await route.fetch();
+      if (gate) await gate.held;
+      return route.fulfill({ response });
+    });
+    const hold = () => { let release; gate = { held: new Promise(done => { release = done; }) }; return () => { gate = null; release(); }; };
+    await page.addInitScript(() => localStorage.setItem('supervisor.locale', 'en'));
+    await page.goto(base);
+    const section = page.getByRole('region', { name: 'Sources', exact: true });
+    await section.getByRole('button', { name: 'Delayed workspace', exact: true }).click();
+    const detail = page.getByRole('region', { name: 'Check history: Delayed workspace' });
+    const shown = detail.locator('.source-hints-text'), editor = detail.getByLabel('Retrieval hints', { exact: true });
+    const save = detail.getByRole('button', { name: 'Save hints' });
+    // Release the held response and let the dashboard finish handling it, so an
+    // editor that is still open afterwards was not merely not closed yet.
+    const settle = async release => {
+      await section.getByRole('status').evaluate(node => { node.textContent = ''; });
+      release();
+      await expect(section.getByRole('status')).toHaveText('Hints saved');
+      await page.waitForTimeout(750);
+    };
+
+    // 1. Typing while the save is in flight: the typed text is kept and saved next.
+    await detail.getByRole('button', { name: 'Edit hints: Delayed workspace' }).click();
+    await editor.fill('First draft');
+    let release = hold();
+    await save.click();
+    await expect.poll(() => patches.length).toBe(1);
+    await expect(save).toHaveAttribute('aria-disabled', 'true');
+    // The live refresh shows the stored text before the held response arrives.
+    await expect.poll(() => shown.evaluate(node => node.textContent)).toBe('First draft');
+    await editor.press('End');
+    await editor.pressSequentially(' plus more');
+    // A second submit during the save sends nothing (forced: the button is aria-disabled).
+    await save.click({ force: true });
+    await page.waitForTimeout(250);
+    expect(patches).toHaveLength(1);
+    await settle(release);
+    await expect(editor).toHaveValue('First draft plus more');
+    await expect(save).not.toHaveAttribute('aria-disabled');
+    expect(await stored(id)).toBe('First draft');
+    // The kept text is based on the hints just saved, so saving it is not a stale edit.
+    await save.click();
+    await expect(editor).toHaveCount(0);
+    expect(patches[1]).toEqual({ hints: 'First draft plus more', expectedHints: 'First draft' });
+    expect(await stored(id)).toBe('First draft plus more');
+
+    // 2. Cancel and reopen while the save is in flight: the stale response leaves the new editor open.
+    await detail.getByRole('button', { name: 'Edit hints: Delayed workspace' }).click();
+    await editor.fill('Second draft');
+    release = hold();
+    await save.click();
+    await expect.poll(() => patches.length).toBe(3);
+    await expect.poll(() => shown.evaluate(node => node.textContent)).toBe('Second draft');
+    await detail.getByRole('button', { name: 'Cancel' }).click();
+    await expect(editor).toHaveCount(0);
+    await detail.getByRole('button', { name: 'Edit hints: Delayed workspace' }).click();
+    await expect(editor).toHaveValue('Second draft');
+    await editor.press('End');
+    await editor.pressSequentially(' reopened');
+    await settle(release);
+    await expect(editor).toHaveValue('Second draft reopened');
+    await expect(editor).toBeFocused();
+    await save.click();
+    await expect(editor).toHaveCount(0);
+    expect(patches[3]).toEqual({ hints: 'Second draft reopened', expectedHints: 'Second draft' });
+    expect(await stored(id)).toBe('Second draft reopened');
+    expect(patches).toHaveLength(4);
+    expect(errors).toEqual([]);
+    expect(external).toEqual([]);
+  } finally { await context.close(); await mf.dispose(); }
+});

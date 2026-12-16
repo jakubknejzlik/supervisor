@@ -106,6 +106,18 @@ export function sourceHintsUpdate(draft, base) {
   return { hints: hints || null, expectedHints: typeof base === 'string' ? base : null };
 }
 
+// What a finished hints save does to the editor. The response belongs to the
+// edit session that sent it: an editor cancelled, or cancelled and reopened,
+// while the save was in flight is left alone ('ignore'). After a success the
+// editor closes, unless text was typed during the save: that text stays open,
+// based on the hints just saved ('keep'). A conflict keeps the draft; a failed
+// request leaves the editor as it is ('retry').
+export function sourceHintsSaveOutcome(open, edit, sent, result) {
+  if (!edit || open !== edit) return 'ignore';
+  if (result === true) return edit.draft === sent ? 'close' : 'keep';
+  return result === 'conflict' ? 'conflict' : 'retry';
+}
+
 // Pure policy functions shared with the Node unit tests.
 export const SupervisorLive = Object.freeze({
   needsRefresh(event, current) {
@@ -740,7 +752,8 @@ if (typeof document !== 'undefined') {
   const sourceWrites = Boolean(configuredDataUrl) && location.protocol !== 'file:';
   sourceForm.hidden = !sourceWrites;
   const expandedSources = new Set();
-  // Open hints editors survive live refreshes: id -> { draft, base }.
+  // Open hints editors survive live refreshes: id -> { draft, base, saving }.
+  // Cancel and reopen start a new session object.
   const editingHints = new Map();
   const resultLabels = { success: 'sourceResult_success', incomplete: 'sourceResult_incomplete', failed: 'sourceResult_failed' };
   const reasonLabels = { auth: 'sourceReason_auth', permission: 'sourceReason_permission', rate_limit: 'sourceReason_rate_limit', network: 'sourceReason_network', no_access: 'sourceReason_no_access', timeout: 'sourceReason_timeout', other: 'sourceReason_other' };
@@ -768,10 +781,18 @@ if (typeof document !== 'undefined') {
   const focusSource = key => /** @type {HTMLElement[]} */ ([...sourceList.querySelectorAll('[data-source-focus]')]).find(node => node.dataset.sourceFocus === key)?.focus({ preventScroll: true });
   async function saveSourceHints(id) {
     const edit = editingHints.get(id);
-    if (!edit) return;
-    const result = await sourceRequest('PATCH', id, sourceHintsUpdate(edit.draft, edit.base), 'sourceHintsSaved', 'sourceHintsConflict');
-    if (result === true) { editingHints.delete(id); renderSources(); focusSource(id + ':hints-edit'); return; }
-    if (result !== 'conflict') return;
+    // One save per edit session at a time.
+    if (!edit || edit.saving) return;
+    const sent = edit.draft, update = sourceHintsUpdate(sent, edit.base);
+    edit.saving = true;
+    sourceList.querySelector(`[data-source-focus="${CSS.escape(id + ':hints-save')}"]`)?.setAttribute('aria-disabled', 'true');
+    const result = await sourceRequest('PATCH', id, update, 'sourceHintsSaved', 'sourceHintsConflict');
+    edit.saving = false;
+    const outcome = sourceHintsSaveOutcome(editingHints.get(id), edit, sent, result);
+    if (outcome === 'ignore') return;
+    if (outcome === 'keep') { edit.base = update.hints; renderSources(); return; }
+    if (outcome === 'close') { editingHints.delete(id); renderSources(); focusSource(id + ':hints-edit'); return; }
+    if (outcome === 'retry') { renderSources(); return; }
     // Keep the draft; the next save knowingly replaces the hints now shown as saved.
     const current = visibleSources(data.sourceCoverage, true).find(source => source.id === id);
     if (current) edit.base = typeof current.hints === 'string' ? current.hints : null;
@@ -802,6 +823,7 @@ if (typeof document !== 'undefined') {
     const help = el('p', t('sourceHintsHelp') + ' ' + t('sourceHintsClearHelp'), 'source-hint'); help.id = fieldId + '-help';
     const actions = el('div', undefined, 'source-actions');
     const save = el('button', t('saveSourceHints'), 'source-button'); save.type = 'submit'; save.dataset.sourceFocus = source.id + ':hints-save';
+    if (edit.saving) save.setAttribute('aria-disabled', 'true');
     const cancel = el('button', t('cancel'), 'source-button'); cancel.type = 'button'; cancel.dataset.sourceFocus = source.id + ':hints-cancel';
     cancel.addEventListener('click', () => { editingHints.delete(source.id); renderSources(); focusSource(source.id + ':hints-edit'); });
     form.addEventListener('submit', event => { event.preventDefault(); saveSourceHints(source.id); });

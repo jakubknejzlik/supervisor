@@ -598,6 +598,10 @@
       "to": "apps/worker/test/sources-routes.test.mjs"
     },
     {
+      "from": "apps/worker/test/sources-skill.test.mjs",
+      "to": "apps/worker/test/sources-skill.test.mjs"
+    },
+    {
       "from": "apps/dashboard/test/e2e/sources.spec.mjs",
       "to": "apps/dashboard/test/e2e/sources.spec.mjs"
     },
