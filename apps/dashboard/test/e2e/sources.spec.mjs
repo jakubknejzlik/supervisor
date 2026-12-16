@@ -8,7 +8,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 const T0 = Date.parse('2026-12-01T08:00:00.000Z');
 const minutes = n => new Date(T0 + n * 60000).toISOString();
 
-test('sources: manual add, coverage, 15-attempt detail, disable and confirmed delete with linked tasks', async ({ browser }) => {
+test('sources: manual add, coverage, 15-attempt detail, check interval, disable and confirmed delete with linked tasks', async ({ browser }) => {
   const keys = await fixture(), token = await keys.token(), external = [];
   const mf = await runtime(keys.jwks, { extraBindings: { TEST_LOCAL_ASSERTION: JSON.stringify({ dashboard: token, mcp: token }) }, outboundService: request => {
     external.push(request.url); return new Response(null, { status: 503 });
@@ -37,6 +37,9 @@ test('sources: manual add, coverage, 15-attempt detail, disable and confirmed de
     const section = page.getByRole('region', { name: 'Sources', exact: true });
     await expect(section).toContainText('No sources yet.');
 
+    // A new source gets an explicit, visible default interval.
+    await expect(section.getByLabel('Check interval', { exact: true })).toHaveValue('0');
+    await expect(section.getByLabel('Check interval', { exact: true }).locator('option:checked')).toHaveText('Every check');
     // Manual add in the dashboard settings: each workspace, account and instance is its own row.
     for (const [type, name] of [['slack', 'Acme workspace'], ['slack', 'Partner workspace'], ['email', 'Support inbox'], ['jira', 'Acme Jira']]) {
       await section.getByLabel('Type', { exact: true }).fill(type);
@@ -77,6 +80,19 @@ test('sources: manual add, coverage, 15-attempt detail, disable and confirmed de
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal overflow').toBe(true);
     await screenshot(page, { path: test.info().outputPath('sources.png'), fullPage: true });
 
+    // Check interval: shown in the list, edited in settings and honoured by the check's default list.
+    for (const name of ['Acme workspace', 'Acme Jira']) await expect(item(name).locator('.source-interval dd')).toHaveText('Every check');
+    await item('Acme Jira').getByLabel('Check interval: Acme Jira').selectOption({ label: 'Daily' });
+    await expect(section.getByRole('status')).toHaveText('Check interval saved');
+    await expect(item('Acme Jira').locator('.source-interval dd')).toHaveText('Daily');
+    await expect(item('Acme Jira').getByLabel('Check interval: Acme Jira')).toHaveValue('1440');
+    await expect(item('Acme Jira').locator('.source-next-check dd')).toHaveText('On the next check run');
+    await stub.setSourceNow(T0 + 20 * 60000);
+    await tool('record_source_check', { sourceId: id('Acme Jira'), result: 'success' });
+    await expect(item('Acme Jira').locator('.source-next-check time')).toHaveAttribute('datetime', minutes(20 + 1440));
+    expect((await tool('list_sources', {})).sources.map(source => source.name)).not.toContain('Acme Jira');
+    expect((await tool('list_sources', { includeNotDue: true })).sources.find(source => source.name === 'Acme Jira')).toMatchObject({ checkIntervalMinutes: 1440, due: false });
+
     // Disable: hidden by default, findable with history, skipped by the check; re-enable restores it intact.
     await acme.getByRole('button', { name: 'Disable: Acme workspace' }).click();
     await expect(section.getByRole('status')).toHaveText('Source disabled');
@@ -84,6 +100,7 @@ test('sources: manual add, coverage, 15-attempt detail, disable and confirmed de
     expect((await tool('list_sources', {})).sources.map(source => source.name)).not.toContain('Acme workspace');
     await section.getByLabel('Show disabled sources').check();
     await expect(item('Acme workspace').locator('.source-disabled')).toHaveText('Disabled');
+    await expect(item('Acme workspace').locator('.source-next-check dd')).toHaveText('Disabled');
     await expect(page.getByRole('region', { name: 'Check history: Acme workspace' }).locator('.source-attempts > li')).toHaveCount(15);
     await item('Acme workspace').getByRole('button', { name: 'Enable: Acme workspace' }).click();
     await expect(item('Acme workspace').locator('.source-disabled')).toHaveCount(0);
