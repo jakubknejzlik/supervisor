@@ -41,8 +41,9 @@ snapshots, independently of application build version and Git commit.
    reserved identity, not a private identity. Never publish tags from private
    source history or unaudited branches. A tag or notes change requires new scans.
 3. Push that exact tag only when publication is authorized. The release workflow
-   fetches all refs including tags and fails closed on any generic boundary finding
-   before publication. It verifies that the tag targets exactly the checked-out
+   fetches only origin's `main`, all tags and the exact release candidate SHA,
+   and fails closed on any generic boundary finding in that scope before
+   publication. It verifies that the tag targets exactly the checked-out
    main commit and equals `v${package.json version}`, repeats all CI gates, and
    creates a non-prerelease GitHub Release with `latest.json` and
    `supervisor-<version>.tgz`. It extracts the

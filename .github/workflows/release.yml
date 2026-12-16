@@ -23,7 +23,7 @@ jobs:
             [[ "$SCAN_SHA" =~ ^[a-f0-9]{40}$ ]] &&
             git init --quiet --template= "$CHECKOUT_PATH" &&
             git -C "$CHECKOUT_PATH" remote add origin "$SOURCE_URL" &&
-            git -C "$CHECKOUT_PATH" -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')" fetch --quiet --no-progress --prune origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*' "$SCAN_SHA" &&
+            git -C "$CHECKOUT_PATH" -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')" fetch --quiet --no-progress --prune origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/*:refs/tags/*' "$SCAN_SHA" &&
             git -C "$CHECKOUT_PATH" checkout --quiet --detach --force "$SCAN_SHA" &&
             git -C "$CHECKOUT_PATH" update-ref refs/heads/boundary-candidate "$SCAN_SHA"
           ) >/dev/null 2>&1; then
