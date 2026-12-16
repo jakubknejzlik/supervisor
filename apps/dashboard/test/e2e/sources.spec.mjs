@@ -487,7 +487,7 @@ test('settings drawer: header entry replaces the dashboard registry; keyboard, E
     await page.keyboard.press('Escape');
     await expect(drawer).toBeHidden();
     await expect(settings).toBeFocused();
-    expect(await page.evaluate(() => getComputedStyle(document.body).overflow)).not.toBe('hidden');
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).overflow)).not.toBe('hidden');
 
     // The visible close control does the same; the drawer keeps its expanded state.
     await settings.click();
