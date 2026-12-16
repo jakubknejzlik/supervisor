@@ -396,8 +396,10 @@ Push the tag only if the target check, both scans and the inventory comparison
 all pass. The inventory verifies the exact tag ref/object in both reports; a
 commit-only scan from before tag creation is insufficient. Any tag identity,
 annotation, target or notes change requires new evidence. The release workflow also
-fetches all tags and runs the generic all-refs scan before creating either stable or
-prerelease Releases, failing closed on findings. That generic scan does not
+fetches only origin's `main`, all tags and the exact release candidate SHA, then runs
+the generic all-refs scan over that scope before creating either stable or
+prerelease Releases, failing closed on findings. Other public branches remain a
+separate branch hygiene check. That generic scan does not
 certify the protected boundary or authorize publication.
 
 ### Protected boundary baseline
