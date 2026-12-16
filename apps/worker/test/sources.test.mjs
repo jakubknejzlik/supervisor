@@ -870,6 +870,42 @@ describe('webhook handoff of due source checks', () => {
     ]);
   });
 
+  it.each([0, 1])('rejects an expired handoff answer %i minutes past answerBy before the next check, committing one timeout', async offset => {
+    const { add, call, at, rows, broadcasts } = setup();
+    const remote = await add('jira', 'Expired handoff Jira', { checkMode: 'handoff' });
+    const first = (await call('start_source_handoff', { sourceId: remote.id })).value;
+    at(5);
+    const before = (await call('record_source_check', { sourceId: remote.id, handoffId: first.handoff.id, result: 'success', checkpoint: 'ts-5' }, handoffAgent)).value.source;
+    at(10);
+    const { handoff } = (await call('start_source_handoff', { sourceId: remote.id })).value;
+    const attemptCount = rows('source_attempts').length, auditCount = rows('audit').length;
+    const version = rows('store_state')[0].version, broadcastCount = broadcasts.length;
+    const late = { sourceId: remote.id, handoffId: handoff.id, result: 'success', checkpoint: 'ts-late' };
+
+    // No check or new handoff has settled the expired window before this answer.
+    at(10 + SOURCE_HANDOFF_ANSWER_MINUTES + offset);
+    expect((await call('record_source_check', late, handoffAgent)).error).toEqual({ error: 'handoff_closed' });
+    const assertTimeout = () => {
+      expect(rows('source_attempts')).toHaveLength(attemptCount + 1);
+      expect(rows('source_attempts').at(-1)).toMatchObject({ source_id: remote.id, at: handoff.answerBy, result: 'failed', reason: 'timeout', note: SOURCE_HANDOFF_UNANSWERED_NOTE });
+      expect(rows('sources')[0]).toMatchObject({ checkpoint: before.checkpoint, last_complete_success_at: before.lastCompleteSuccessAt });
+      expect(rows('source_handoffs', `WHERE id = '${handoff.id}'`)[0]).toMatchObject({ state: 'unanswered', closed_at: handoff.answerBy, result: 'failed', reason: 'timeout' });
+      expect(rows('audit').filter(entry => entry.tool === 'handoff_unanswered')).toHaveLength(1);
+    };
+    assertTimeout();
+    expect(rows('audit')).toHaveLength(auditCount + 1);
+    expect(rows('store_state')[0].version).toBe(version + 1);
+    expect(broadcasts.slice(broadcastCount)).toEqual([{ type: 'changed', version: version + 1, ids: [] }]);
+
+    expect((await call('record_source_check', late, handoffAgent)).error).toEqual({ error: 'handoff_closed' });
+    assertTimeout();
+    expect(rows('audit')).toHaveLength(auditCount + 1);
+    expect(rows('store_state')[0].version).toBe(version + 1);
+    expect(broadcasts).toHaveLength(broadcastCount + 1);
+    expect((await call('start_source_handoff', { sourceId: remote.id })).value.created).toBe(true);
+    assertTimeout();
+  });
+
   it('rejects handoffs and results that do not belong to an outstanding handoff of a handoff source', async () => {
     const env = setup(), { add, manage, call, check, at, rows } = env;
     const remote = await add('slack', 'Handoff workspace', { checkMode: 'handoff', checkIntervalMinutes: 1440 });

@@ -579,8 +579,8 @@ interval (`answerBy` for interval `0`).
 The answer is `record_source_check` with `handoffId` and the usual result
 rules. It is recorded in the same attempt history, last attempt,
 `lastCompleteSuccessAt` and checkpoint as a direct result, and closes the
-handoff. An answer arriving after `answerBy` is still recorded while the handoff
-is open. When the check cannot deliver the handoff, it records that failure
+handoff. An answer arriving at or after `answerBy` is rejected with `handoff_closed` and the attempt is recorded as `failed` with reason `timeout` at `answerBy`.
+When the check cannot deliver the handoff, it records that failure
 itself with the same `handoffId` (for example `failed` with reason `network`).
 Repeated or retried deliveries carry the same `handoffId`, so each handoff
 yields at most one attempt:

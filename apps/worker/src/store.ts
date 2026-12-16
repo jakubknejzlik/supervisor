@@ -825,6 +825,10 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       if (!same) throw new StoreError('handoff_closed');
       return { value: { source: this.currentSourceView(row.id), attempt: { at: handoff.closed_at!, result: handoff.result!, reason: handoff.reason, note: handoff.note }, duplicate: true } };
     }
+    if (this.settleUnansweredHandoff(row, Date.parse(at), identity).settled) {
+      // Return the rejection so the timeout commits; throw only after the transaction.
+      return { error: new StoreError('handoff_closed'), version: this.bump() };
+    }
     const attempt = this.storeSourceAttempt(row, at, check, identity, 'record_source_check', ['handoff']);
     this.closeHandoff(handoff, 'recorded', at, check);
     return { value: { source: this.currentSourceView(row.id), attempt }, version: this.bump() };
@@ -975,8 +979,9 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
     if (tool === 'record_source_check' || tool === 'start_source_handoff') {
       const check = args as RecordSourceCheck;
       if (tool === 'record_source_check' && sourceCheckProblem(check)) throw new StoreError('invalid_arguments');
-      const result: { value: unknown; version?: number } = this.ctx.storage.transactionSync(() => tool === 'record_source_check' ? this.recordSourceCheck(check, identity) : this.startSourceHandoff(check.sourceId, identity));
+      const result: { value?: unknown; error?: StoreError; version?: number } = this.ctx.storage.transactionSync(() => tool === 'record_source_check' ? this.recordSourceCheck(check, identity) : this.startSourceHandoff(check.sourceId, identity));
       if (result.version !== undefined) await this.broadcast(result.version, []);
+      if (result.error) throw result.error;
       return result.value;
     }
     if (tool === 'get_record') {
