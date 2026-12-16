@@ -199,6 +199,7 @@ const en = {
   "saveSourceHints": "Save hints",
   "sourceHintsSaved": "Hints saved",
   "sourceHintsConflict": "The hints were changed elsewhere. Your text is kept; review the saved hints and save again to replace them.",
+  "sourceConflict": "This source was changed elsewhere, so nothing was saved. The current settings are shown; make the change again if it is still needed.",
   "taskSource": "Source",
   "deletedSource": "Deleted source: {name}",
   "disabledSource": "{name} (disabled)",

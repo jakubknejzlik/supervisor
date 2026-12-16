@@ -11,14 +11,14 @@ import { SOURCE_ATTEMPTS_SHOWN, SOURCE_CHECK_INTERVAL_DEFAULT, SOURCE_CHECK_MODE
 type Row = { id: string; data: string; rev: number; checkedAt: string | null; updatedAt: string };
 type Audit = { seq: number; at: string; actor: string; clientId: string | null; source: string | null; tool: string; recordId: string; fromRev: number; toRev: number; changedFields: string; note: string | null };
 const decode = ({ id, data, rev, checkedAt, updatedAt }: Row): RecordValue => ({ id, data: JSON.parse(data), rev, checkedAt, updatedAt });
-type SourceRow = { id: string; type: string; name: string; enabled: number; hints: string | null; created_at: string; updated_at: string; last_attempt_at: string | null; last_attempt_result: SourceAttempt['result'] | null; last_attempt_reason: SourceAttempt['reason']; last_attempt_note: string | null; last_complete_success_at: string | null; checkpoint: string | null; check_interval_minutes: number; check_mode: SourceCheckMode };
+type SourceRow = { id: string; type: string; name: string; source_key: string | null; rev: number; enabled: number; hints: string | null; created_at: string; updated_at: string; last_attempt_at: string | null; last_attempt_result: SourceAttempt['result'] | null; last_attempt_reason: SourceAttempt['reason']; last_attempt_note: string | null; last_complete_success_at: string | null; checkpoint: string | null; check_interval_minutes: number; check_mode: SourceCheckMode };
 type HandoffRow = { id: string; source_id: string; started_at: string; answer_by: string; state: 'pending' | 'recorded' | 'unanswered'; closed_at: string | null; result: SourceAttempt['result'] | null; reason: SourceAttempt['reason']; note: string | null; checkpoint: string | null };
 type AttemptRow = { source_id: string; at: string; result: SourceAttempt['result']; reason: SourceAttempt['reason']; note: string | null };
 const handoffView = (row: HandoffRow): SourceHandoff => ({ id: row.id, startedAt: row.started_at, answerBy: row.answer_by });
 // `now` only derives the read-time schedule (`nextCheckAt`, `due`); nothing is stored.
 // `handoff` is the source's outstanding handoff, if any.
 const sourceView = (row: SourceRow, now: number, handoff: HandoffRow | undefined): SourceView => ({
-  id: row.id, type: row.type, name: row.name, enabled: row.enabled === 1, hints: row.hints ?? null, createdAt: row.created_at, updatedAt: row.updated_at,
+  id: row.id, type: row.type, name: row.name, key: row.source_key ?? null, rev: row.rev ?? 1, enabled: row.enabled === 1, hints: row.hints ?? null, createdAt: row.created_at, updatedAt: row.updated_at,
   lastAttempt: row.last_attempt_at && row.last_attempt_result ? { at: row.last_attempt_at, result: row.last_attempt_result, reason: row.last_attempt_reason, note: row.last_attempt_note } : null,
   lastCompleteSuccessAt: row.last_complete_success_at, checkpoint: row.checkpoint, checkIntervalMinutes: row.check_interval_minutes,
   ...sourceSchedule({ enabled: row.enabled === 1, checkIntervalMinutes: row.check_interval_minutes, lastAttemptAt: row.last_attempt_at, handoffAnswerBy: handoff?.answer_by ?? null }, now),
@@ -131,7 +131,8 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       last_attempt_reason TEXT, last_attempt_note TEXT,
       last_complete_success_at TEXT, checkpoint TEXT,
       check_interval_minutes INTEGER NOT NULL DEFAULT 0 CHECK(check_interval_minutes >= 0),
-      check_mode TEXT NOT NULL DEFAULT 'direct' CHECK(check_mode IN ('direct','handoff')));
+      check_mode TEXT NOT NULL DEFAULT 'direct' CHECK(check_mode IN ('direct','handoff')),
+      source_key TEXT, rev INTEGER NOT NULL DEFAULT 1 CHECK(rev >= 1));
       CREATE TABLE IF NOT EXISTS source_attempts (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, source_id TEXT NOT NULL, at TEXT NOT NULL,
       result TEXT NOT NULL CHECK(result IN ('success','incomplete','failed')),
@@ -153,6 +154,17 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
     if (!ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(sources)').toArray().some(column => column.name === 'check_mode')) {
       ctx.storage.sql.exec("ALTER TABLE sources ADD COLUMN check_mode TEXT NOT NULL DEFAULT 'direct' CHECK(check_mode IN ('direct','handoff'))");
     }
+    // Rows created before stable keys and configuration revisions existed have
+    // no key and start at revision 1; identity, history and checkpoints stay.
+    if (!ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(sources)').toArray().some(column => column.name === 'source_key')) {
+      ctx.storage.sql.exec('ALTER TABLE sources ADD COLUMN source_key TEXT');
+    }
+    if (!ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(sources)').toArray().some(column => column.name === 'rev')) {
+      ctx.storage.sql.exec('ALTER TABLE sources ADD COLUMN rev INTEGER NOT NULL DEFAULT 1 CHECK(rev >= 1)');
+    }
+    // One row per stable source identity: a repeated or concurrent create with
+    // the same type and key can never add a second row. Names may repeat.
+    ctx.storage.sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS sources_type_key ON sources(type, source_key) WHERE source_key IS NOT NULL');
     // Webhook handoffs of due checks. At most one is pending per source; a closed
     // handoff keeps its recorded result so a repeated return is recognised.
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS source_handoffs (
@@ -852,55 +864,71 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
   async manageSource(action: SourceAction, id: string | null, raw: unknown, identity: Identity): Promise<string> {
     return this.serialized(async () => {
       if (!identity.capabilities.includes('supervisor:write')) throw new StoreError('insufficient_scope');
-      const sql = this.ctx.storage.sql;
-      const result = this.ctx.storage.transactionSync(() => {
-        const now = this.sourceNow(), at = new Date(now).toISOString();
-        if (action === 'create') {
-          // A new source always stores an explicit interval, shown in the dashboard.
-          const { type, name, hints = null, checkIntervalMinutes = SOURCE_CHECK_INTERVAL_DEFAULT, checkMode = SOURCE_CHECK_MODE_DEFAULT } = createSourceArguments.parse(raw);
-          const created = crypto.randomUUID();
-          sql.exec('INSERT INTO sources (id, type, name, enabled, hints, created_at, updated_at, check_interval_minutes, check_mode) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)', created, type, name, hints, at, at, checkIntervalMinutes, checkMode);
-          // The audit names changed fields only; hint text stays out of the audit trail.
-          this.sourceAudit('create_source', created, identity, at, ['type', 'name', 'enabled', ...(hints === null ? [] : ['hints']), 'checkIntervalMinutes', ...(checkMode === SOURCE_CHECK_MODE_DEFAULT ? [] : ['checkMode'])], `${type}:${name}`);
-          return { value: { source: sourceView(this.sourceRow(created)!, now, undefined) }, version: this.bump() };
-        }
-        const key = sourceId.parse(id);
-        if (action === 'update') {
-          const update = updateSourceArguments.parse(raw);
-          const row = this.sourceRow(key) ?? this.missingSource(key);
-          const hints = row.hints ?? null;
-          // A hints edit based on an older value never overwrites a newer one, and
-          // the rejected patch changes nothing else it carried (enabled, interval).
-          if (update.hints !== undefined && update.expectedHints !== hints) throw new StoreError('source_conflict');
-          const enabled = update.enabled ?? row.enabled === 1, nextHints = update.hints === undefined ? hints : update.hints;
-          const interval = update.checkIntervalMinutes ?? row.check_interval_minutes, mode = update.checkMode ?? row.check_mode;
-          const enabledChanged = enabled !== (row.enabled === 1), hintsChanged = nextHints !== hints, intervalChanged = interval !== row.check_interval_minutes, modeChanged = mode !== row.check_mode;
-          if (!enabledChanged && !hintsChanged && !intervalChanged && !modeChanged) return { value: { source: sourceView(row, now, this.pendingHandoff(key)) } };
-          // Identity, task links, history, last attempt, last complete success and
-          // checkpoint stay on the row; the next due time follows the new interval
-          // from the stored last attempt.
-          // An outstanding handoff stays open when the check mode changes; its answer is still recorded.
-          sql.exec('UPDATE sources SET enabled = ?, hints = ?, check_interval_minutes = ?, check_mode = ?, updated_at = ? WHERE id = ?', enabled ? 1 : 0, nextHints, interval, mode, at, key);
-          if (enabledChanged) this.sourceAudit(enabled ? 'enable_source' : 'disable_source', key, identity, at, ['enabled'], `${row.type}:${row.name}`);
-          if (hintsChanged) this.sourceAudit('update_source_hints', key, identity, at, ['hints'], `${row.type}:${row.name}`);
-          if (intervalChanged) this.sourceAudit('set_source_interval', key, identity, at, ['checkIntervalMinutes'], `${row.check_interval_minutes}->${interval}`);
-          if (modeChanged) this.sourceAudit('set_source_check_mode', key, identity, at, ['checkMode'], `${row.check_mode}->${mode}`);
-          return { value: { source: sourceView(this.sourceRow(key)!, now, this.pendingHandoff(key)) }, version: this.bump() };
-        }
-        deleteSourceArguments.parse(raw);
-        const row = this.sourceRow(key) ?? this.missingSource(key);
-        // Removes the row and its dashboard check history only. Audit rows, tasks
-        // and their stored links remain; the tombstone keeps the last known name.
-        sql.exec('DELETE FROM source_attempts WHERE source_id = ?', key);
-        sql.exec('DELETE FROM source_handoffs WHERE source_id = ?', key);
-        sql.exec('DELETE FROM sources WHERE id = ?', key);
-        sql.exec('INSERT OR REPLACE INTO deleted_sources (id, type, name, deleted_at) VALUES (?, ?, ?, ?)', key, row.type, row.name, at);
-        this.sourceAudit('delete_source', key, identity, at, ['deleted'], `${row.type}:${row.name}`);
-        return { value: { deleted: true, id: key }, version: this.bump() };
-      });
-      if (result.version !== undefined) await this.broadcast(result.version, []);
-      return result.value;
+      return this.changeSource(action, id, raw, identity);
     });
+  }
+  // The one registry write path, shared by the dashboard settings routes and the
+  // MCP create_source / update_source tools: same validation, same rows, same audit.
+  private async changeSource(action: SourceAction, id: string | null, raw: unknown, identity: Identity) {
+    const sql = this.ctx.storage.sql;
+    const result = this.ctx.storage.transactionSync(() => {
+      const now = this.sourceNow(), at = new Date(now).toISOString();
+      if (action === 'create') {
+        // A new source always stores an explicit interval, shown in the dashboard.
+        const { type, name, key = null, hints = null, checkIntervalMinutes = SOURCE_CHECK_INTERVAL_DEFAULT, checkMode = SOURCE_CHECK_MODE_DEFAULT } = createSourceArguments.parse(raw);
+        // A repeated create of the same stable identity returns the existing row
+        // unchanged (created: false), without audit, version or broadcast.
+        const existing = key === null ? undefined : sql.exec<SourceRow>('SELECT * FROM sources WHERE type = ? AND source_key = ?', type, key).toArray()[0];
+        if (existing) return { value: { created: false, source: sourceView(existing, now, this.pendingHandoff(existing.id)) } };
+        const created = crypto.randomUUID();
+        sql.exec('INSERT INTO sources (id, type, name, source_key, rev, enabled, hints, created_at, updated_at, check_interval_minutes, check_mode) VALUES (?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?)', created, type, name, key, hints, at, at, checkIntervalMinutes, checkMode);
+        // The audit names changed fields only; hint text stays out of the audit trail.
+        this.sourceAudit('create_source', created, identity, at, ['type', 'name', ...(key === null ? [] : ['key']), 'enabled', ...(hints === null ? [] : ['hints']), 'checkIntervalMinutes', ...(checkMode === SOURCE_CHECK_MODE_DEFAULT ? [] : ['checkMode'])], `${type}:${name}`);
+        return { value: { created: true, source: sourceView(this.sourceRow(created)!, now, undefined) }, version: this.bump() };
+      }
+      const key = sourceId.parse(id);
+      if (action === 'update') {
+        const update = updateSourceArguments.parse(raw);
+        const row = this.sourceRow(key) ?? this.missingSource(key);
+        const hints = row.hints ?? null, rev = row.rev ?? 1;
+        // An edit based on an older configuration revision or older hints never
+        // overwrites a newer one, and the rejected patch changes nothing else it
+        // carried (enabled, interval, mode, key).
+        if (update.expectedRev !== undefined && update.expectedRev !== rev) throw new StoreError('source_conflict');
+        if (update.expectedHints !== undefined && update.expectedHints !== hints) throw new StoreError('source_conflict');
+        // A stable key is set once: on a source without one, and only when no
+        // other source of the same type already has it.
+        const storedKey = row.source_key ?? null, nextKey = update.key ?? storedKey;
+        if (nextKey !== storedKey && (storedKey !== null || sql.exec('SELECT 1 FROM sources WHERE type = ? AND source_key = ? AND id <> ?', row.type, nextKey, key).toArray().length)) throw new StoreError('source_key_conflict');
+        const enabled = update.enabled ?? row.enabled === 1, nextHints = update.hints === undefined ? hints : update.hints;
+        const interval = update.checkIntervalMinutes ?? row.check_interval_minutes, mode = update.checkMode ?? row.check_mode;
+        const enabledChanged = enabled !== (row.enabled === 1), hintsChanged = nextHints !== hints, intervalChanged = interval !== row.check_interval_minutes, modeChanged = mode !== row.check_mode, keyChanged = nextKey !== storedKey;
+        if (!enabledChanged && !hintsChanged && !intervalChanged && !modeChanged && !keyChanged) return { value: { source: sourceView(row, now, this.pendingHandoff(key)) } };
+        // Identity, task links, history, last attempt, last complete success and
+        // checkpoint stay on the row; the next due time follows the new interval
+        // from the stored last attempt.
+        // An outstanding handoff stays open when the check mode changes; its answer is still recorded.
+        sql.exec('UPDATE sources SET enabled = ?, hints = ?, check_interval_minutes = ?, check_mode = ?, source_key = ?, rev = ?, updated_at = ? WHERE id = ?', enabled ? 1 : 0, nextHints, interval, mode, nextKey, rev + 1, at, key);
+        if (enabledChanged) this.sourceAudit(enabled ? 'enable_source' : 'disable_source', key, identity, at, ['enabled'], `${row.type}:${row.name}`);
+        if (hintsChanged) this.sourceAudit('update_source_hints', key, identity, at, ['hints'], `${row.type}:${row.name}`);
+        if (intervalChanged) this.sourceAudit('set_source_interval', key, identity, at, ['checkIntervalMinutes'], `${row.check_interval_minutes}->${interval}`);
+        if (modeChanged) this.sourceAudit('set_source_check_mode', key, identity, at, ['checkMode'], `${row.check_mode}->${mode}`);
+        if (keyChanged) this.sourceAudit('set_source_key', key, identity, at, ['key'], `${row.type}:${row.name}`);
+        return { value: { source: sourceView(this.sourceRow(key)!, now, this.pendingHandoff(key)) }, version: this.bump() };
+      }
+      deleteSourceArguments.parse(raw);
+      const row = this.sourceRow(key) ?? this.missingSource(key);
+      // Removes the row and its dashboard check history only. Audit rows, tasks
+      // and their stored links remain; the tombstone keeps the last known name.
+      sql.exec('DELETE FROM source_attempts WHERE source_id = ?', key);
+      sql.exec('DELETE FROM source_handoffs WHERE source_id = ?', key);
+      sql.exec('DELETE FROM sources WHERE id = ?', key);
+      sql.exec('INSERT OR REPLACE INTO deleted_sources (id, type, name, deleted_at) VALUES (?, ?, ?, ?)', key, row.type, row.name, at);
+      this.sourceAudit('delete_source', key, identity, at, ['deleted'], `${row.type}:${row.name}`);
+      return { value: { deleted: true, id: key }, version: this.bump() };
+    });
+    if (result.version !== undefined) await this.broadcast(result.version, []);
+    return result.value;
   }
   // Only the authenticated Worker can invoke RPC or forward a WS upgrade.
   async execute(tool: Tool, raw: unknown, identity: Identity) {
@@ -975,6 +1003,13 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
     if (tool === 'list_sources') {
       const { includeDisabled = false, includeNotDue = false } = args as { includeDisabled?: boolean; includeNotDue?: boolean };
       return { sources: this.listSources(includeDisabled, includeNotDue) };
+    }
+    // Registry maintenance over MCP runs the dashboard settings path; there is no
+    // MCP delete.
+    if (tool === 'create_source') return this.changeSource('create', null, args, identity);
+    if (tool === 'update_source') {
+      const { sourceId: id, ...update } = args as { sourceId: string };
+      return this.changeSource('update', id, update, identity);
     }
     if (tool === 'record_source_check' || tool === 'start_source_handoff') {
       const check = args as RecordSourceCheck;

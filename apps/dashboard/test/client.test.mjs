@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { groupCategories } from '@supervisor/core/category';
-import { SupervisorLive as policy, SupervisorTheme as theme, compareRecords, recordStateLabel, recordCheckDetails, matchesRecordFilters, followUpView, sourceHintsSaveOutcome, sourceHintsUpdate } from '../src/app.js';
+import { SupervisorLive as policy, SupervisorTheme as theme, compareRecords, recordStateLabel, recordCheckDetails, matchesRecordFilters, followUpView, sourceHintsSaveOutcome, sourceHintsUpdate, sourceEditBase } from '../src/app.js';
 it('client version gating ignores duplicates, stale and malformed changes', () => {
   for (const event of [{ type: 'changed', version: 4 }, { type: 'changed', version: 5 }, { type: 'other', version: 6 }, { type: 'changed', version: '6' }, { type: 'changed', version: NaN }, null]) expect(policy.needsRefresh(event, 5)).toBe(false);
   expect(policy.needsRefresh({ type: 'changed', version: 6, ids: [] }, 5)).toBe(true);
@@ -203,4 +203,11 @@ it('ties a finished hints save to the edit session that sent it', () => {
   expect(sourceHintsSaveOutcome(edit, edit, sent, false)).toBe('retry');
   // The kept text is then based on the value the server stored.
   expect(sourceHintsUpdate(`  ${sent}\n`, 'Saved')).toEqual({ hints: sent, expectedHints: 'Saved' });
+});
+
+it('bases each Settings enable, disable and interval edit on the displayed source revision', () => {
+  expect(sourceEditBase({ id: 'a', rev: 3 })).toEqual({ expectedRev: 3 });
+  expect({ checkIntervalMinutes: 60, ...sourceEditBase({ rev: 1 }) }).toEqual({ checkIntervalMinutes: 60, expectedRev: 1 });
+  // Snapshots from servers without revisions, or malformed ones, send none.
+  for (const source of [{}, { rev: 0 }, { rev: '2' }, { rev: 1.5 }, null, undefined]) expect(sourceEditBase(source)).toEqual({});
 });

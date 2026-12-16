@@ -115,6 +115,14 @@ export function sourceHintsUpdate(draft, base) {
   return { hints: hints || null, expectedHints: typeof base === 'string' ? base : null };
 }
 
+// An enable/disable or interval edit names the configuration revision of the
+// source it was made on, so a delayed edit is rejected instead of overwriting a
+// newer change (from MCP, another tab or a person). A snapshot without a
+// revision sends none.
+export function sourceEditBase(source) {
+  return Number.isSafeInteger(source?.rev) && source.rev >= 1 ? { expectedRev: source.rev } : {};
+}
+
 // What a finished hints save does to the editor. The response belongs to the
 // edit session that sent it: an editor cancelled, or cancelled and reopened,
 // while the save was in flight is left alone ('ignore'). After a success the
@@ -803,6 +811,11 @@ if (typeof document !== 'undefined') {
       return true;
     } catch { setStatus(sourceStatus, 'sourceError'); return false; }
   }
+  // A stale edit applies nothing: the refreshed source is shown again, so a
+  // control never keeps displaying a value that was not saved.
+  async function patchSource(source, update, done) {
+    if (await sourceRequest('PATCH', source.id, { ...update, ...sourceEditBase(source) }, done, 'sourceConflict') === 'conflict') renderSources();
+  }
   function attemptNodes(attempt) {
     if (!attempt || typeof attempt !== 'object') return [el('span', t('sourceNever'), 'missing')];
     const nodes = [timeNode(attempt.at), ' ', el('span', Object.hasOwn(resultLabels, attempt.result) ? t(resultLabels[attempt.result]) : String(attempt.result), 'badge source-result result-' + attempt.result)];
@@ -915,11 +928,11 @@ if (typeof document !== 'undefined') {
       const interval = el('select', undefined, 'source-interval-select'); interval.dataset.sourceFocus = source.id + ':interval';
       interval.setAttribute('aria-label', t('sourceIntervalFor', { name: source.name }));
       intervalOptions(interval, sourceInterval(source));
-      interval.addEventListener('change', () => sourceRequest('PATCH', source.id, { checkIntervalMinutes: Number(interval.value) }, 'sourceIntervalSaved'));
+      interval.addEventListener('change', () => patchSource(source, { checkIntervalMinutes: Number(interval.value) }, 'sourceIntervalSaved'));
       actions.append(interval);
       const enable = el('button', t(disabled ? 'enableSource' : 'disableSource'), 'source-button'); enable.type = 'button';
       enable.setAttribute('aria-label', t(disabled ? 'enableSource' : 'disableSource') + ': ' + source.name); enable.dataset.sourceFocus = source.id + ':enabled';
-      enable.addEventListener('click', () => sourceRequest('PATCH', source.id, { enabled: disabled }, disabled ? 'sourceEnabled' : 'sourceDisabledStatus'));
+      enable.addEventListener('click', () => patchSource(source, { enabled: disabled }, disabled ? 'sourceEnabled' : 'sourceDisabledStatus'));
       const remove = el('button', t('deleteSource'), 'source-button danger'); remove.type = 'button';
       remove.setAttribute('aria-label', t('deleteSource') + ': ' + source.name); remove.dataset.sourceFocus = source.id + ':delete';
       remove.addEventListener('click', () => confirmSourceDelete(source, remove));

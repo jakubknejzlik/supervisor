@@ -288,3 +288,88 @@ it('drill: a check applies each source\'s own hints, finds both pinned roots and
   expect(await coverage(hinted.id)).toEqual({ ...history, hints: UNICODE, updatedAt: minutes(230) });
   expect((await source(paused.id)).lastAttempt.at).toBe(minutes(200));
 });
+
+it('lists create_source and update_source in MCP discovery with write annotations and no MCP delete', async () => {
+  const { tools } = await client.listTools();
+  const create = tools.find(t => t.name === 'create_source'), update = tools.find(t => t.name === 'update_source');
+  expect(tools.map(t => t.name).filter(name => /source/.test(name) && /delete/.test(name))).toEqual([]);
+  expect(create.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+  expect(update.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
+  expect(create.inputSchema.required.sort()).toEqual(['key', 'name', 'type']);
+  expect(update.inputSchema.required.sort()).toEqual(['expectedRev', 'sourceId']);
+  for (const t of [create, update]) {
+    expect(t.inputSchema.additionalProperties).toBe(false);
+    expect(t.description).toContain('supervisor:write');
+  }
+  expect(Object.keys(update.inputSchema.properties).sort()).toEqual(['checkIntervalMinutes', 'checkMode', 'enabled', 'expectedRev', 'hints', 'key', 'sourceId']);
+  expect(create.description).toContain('created: false');
+  expect(update.description).toContain('source_conflict');
+});
+
+it('maintains a synthetic source from an MCP client: create, retry, edit hints and interval, disable, re-enable, with Settings readback', async () => {
+  await at(200);
+  const args = { type: 'slack', name: 'Agent workspace', key: 'agent-workspace-key' };
+  const created = await tool('create_source', args);
+  expect(created).toMatchObject({ failed: false, value: { created: true, source: { ...args, rev: 1, enabled: true, hints: null, checkIntervalMinutes: 0 } } });
+  const id = created.value.source.id;
+  // A retry and concurrent creates of the same identity return the same row.
+  const retries = await Promise.all([tool('create_source', args), tool('create_source', { ...args, name: 'Renamed' })]);
+  for (const retry of retries) expect(retry.value).toEqual({ created: false, source: created.value.source });
+  expect((await data()).sourceCoverage.filter(row => row.key === 'agent-workspace-key').map(row => row.id)).toEqual([id]);
+  // The dashboard route shares the identity: the same key answers 200 with the existing row.
+  const viaSettings = await api('POST', '/api/sources', { ...args, name: 'Typed in Settings' });
+  expect(viaSettings.status).toBe(200);
+  expect((await viaSettings.json()).created).toBe(false);
+  await at(210);
+  expect((await tool('record_source_check', { sourceId: id, result: 'success', checkpoint: 'ts-210' })).failed).toBe(false);
+  const task = (await tool('upsert_record', { id: 'sources:mcp-maintained', expectedRev: 0, patch: { name: 'Agent task', sourceId: id } })).value;
+
+  await at(220);
+  const edited = await tool('update_source', { sourceId: id, expectedRev: 1, hints: HINTS, checkIntervalMinutes: 1440 });
+  expect(edited.value.source).toMatchObject({ id, rev: 2, hints: HINTS, checkIntervalMinutes: 1440, checkpoint: 'ts-210', lastCompleteSuccessAt: minutes(210), due: false });
+  expect(await source(id)).toEqual(edited.value.source);
+  expect(await coverage(id)).toMatchObject({ rev: 2, hints: HINTS, checkIntervalMinutes: 1440, attempts: [{ at: minutes(210), result: 'success' }] });
+
+  const disabled = await tool('update_source', { sourceId: id, expectedRev: 2, enabled: false });
+  expect(disabled.value.source).toMatchObject({ id, rev: 3, enabled: false });
+  expect((await tool('list_sources', { includeNotDue: true })).value.sources.map(row => row.id)).not.toContain(id);
+  expect(await coverage(id)).toMatchObject({ enabled: false, rev: 3 });
+  const enabled = await tool('update_source', { sourceId: id, expectedRev: 3, enabled: true });
+  expect(enabled.value.source).toMatchObject({ id, rev: 4, enabled: true, hints: HINTS, checkIntervalMinutes: 1440, checkpoint: 'ts-210' });
+  expect(await coverage(id)).toMatchObject({ enabled: true, rev: 4, hints: HINTS });
+
+  // A Settings edit after the agent's read makes the agent's write stale; the newer edit survives.
+  const settingsEdit = await api('PATCH', `/api/sources/${id}`, { checkIntervalMinutes: 60, expectedRev: 4 });
+  expect((await settingsEdit.json()).source).toMatchObject({ rev: 5, checkIntervalMinutes: 60 });
+  expect(await tool('update_source', { sourceId: id, expectedRev: 4, checkIntervalMinutes: 10080 })).toEqual({ failed: true, value: { error: 'source_conflict' } });
+  expect(await source(id)).toMatchObject({ rev: 5, checkIntervalMinutes: 60 });
+  // ...and a delayed Settings PATCH after a newer MCP edit is refused the same way.
+  expect((await tool('update_source', { sourceId: id, expectedRev: 5, checkIntervalMinutes: 360 })).value.source).toMatchObject({ rev: 6, checkIntervalMinutes: 360 });
+  const stale = await api('PATCH', `/api/sources/${id}`, { enabled: false, checkIntervalMinutes: 60, expectedRev: 5 });
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toEqual({ error: 'source_conflict' });
+  expect(await source(id)).toMatchObject({ rev: 6, checkIntervalMinutes: 360, enabled: true });
+  expect(await coverage(id)).toMatchObject({ rev: 6, checkIntervalMinutes: 360, enabled: true });
+  // Existing callers without expectedRev keep their contract.
+  expect((await api('PATCH', `/api/sources/${id}`, { checkIntervalMinutes: 60 })).status).toBe(200);
+  expect(await source(id)).toMatchObject({ rev: 7, checkIntervalMinutes: 60 });
+
+  // Read-only MCP credentials cannot mutate the registry.
+  const reader = new Client({ name: 'sources-reader', version: '1' });
+  await reader.connect(new StreamableHTTPClientTransport(new URL('/mcp', base), { requestInit: { headers: { 'Cf-Access-Jwt-Assertion': readerToken } } }));
+  try {
+    const before = await coverage(id);
+    for (const [name, call] of [['create_source', { type: 'slack', name: 'Reader', key: 'reader-workspace-key' }], ['update_source', { sourceId: id, expectedRev: 5, enabled: false }]]) {
+      const result = await reader.callTool({ name, arguments: call });
+      expect(result.isError, name).toBe(true);
+      expect(JSON.parse(result.content[0].text)).toEqual({ error: 'insufficient_scope' });
+    }
+    expect(await coverage(id)).toEqual(before);
+    expect((await data()).sourceCoverage.map(row => row.key)).not.toContain('reader-workspace-key');
+  } finally { await reader.close(); }
+
+  expect((await tool('get_record', { id: task.id })).value).toEqual(task);
+  expect((await data()).records.find(record => record.id === task.id).sourceLink).toEqual({ id, type: 'slack', name: 'Agent workspace', state: 'enabled' });
+  expect((await tool('get_audit', { recordId: `source:${id}` })).value.map(row => row.tool)).toEqual(['set_source_interval', 'set_source_interval', 'set_source_interval', 'enable_source', 'disable_source', 'set_source_interval', 'update_source_hints', 'record_source_check', 'create_source']);
+  expect((await api('DELETE', `/api/sources/${id}`, { confirm: true })).status).toBe(200);
+});

@@ -496,6 +496,8 @@ describe('source retrieval hints', () => {
     const [upgraded] = (await call('list_sources', {})).value.sources;
     expect(upgraded).toEqual({
       id, type: 'slack', name: 'Legacy workspace', enabled: true, hints: null, createdAt: minutes(0), updatedAt: minutes(0),
+      // ...and the stable key (none yet) and the configuration revision.
+      key: null, rev: 1,
       lastAttempt: { at: minutes(3), result: 'incomplete', reason: 'timeout', note: null }, lastCompleteSuccessAt: minutes(2), checkpoint: 'ts-2',
       // The same upgrade also adds the check interval: every check, as before.
       checkIntervalMinutes: 0, nextCheckAt: null, due: true,
@@ -505,7 +507,7 @@ describe('source retrieval hints', () => {
     // Without hints the existing behaviour holds; adding them later keeps everything else.
     at(10);
     const edited = (await manage('update', id, { hints: HINTS, expectedHints: null })).value.source;
-    expect(edited).toEqual({ ...upgraded, hints: HINTS, updatedAt: minutes(10) });
+    expect(edited).toEqual({ ...upgraded, hints: HINTS, updatedAt: minutes(10), rev: 2 });
     expect(rows('source_attempts')).toHaveLength(2);
     expect((await snapshot()).records[0].sourceLink).toEqual({ id, type: 'slack', name: 'Legacy workspace', state: 'enabled' });
     expect((await call('get_record', { id: task.id })).value).toEqual(task);
@@ -524,11 +526,11 @@ describe('source retrieval hints', () => {
 
     at(10);
     const edited = (await manage('update', created.id, { hints: UNICODE, expectedHints: HINTS })).value.source;
-    expect(edited).toEqual({ ...before, hints: UNICODE, updatedAt: minutes(10) });
+    expect(edited).toEqual({ ...before, hints: UNICODE, updatedAt: minutes(10), rev: 2 });
     at(11);
-    expect((await manage('update', created.id, { enabled: false })).value.source).toEqual({ ...edited, enabled: false, due: false, updatedAt: minutes(11) });
+    expect((await manage('update', created.id, { enabled: false })).value.source).toEqual({ ...edited, enabled: false, due: false, updatedAt: minutes(11), rev: 3 });
     at(12);
-    expect((await manage('update', created.id, { enabled: true })).value.source).toEqual({ ...edited, updatedAt: minutes(12) });
+    expect((await manage('update', created.id, { enabled: true })).value.source).toEqual({ ...edited, updatedAt: minutes(12), rev: 4 });
     expect((await call('list_sources', {})).value.sources.find(source => source.id === created.id).hints).toBe(UNICODE);
     // Same value: no-op without a version bump.
     const versions = broadcasts.length;
@@ -537,7 +539,7 @@ describe('source retrieval hints', () => {
 
     at(13);
     const cleared = (await manage('update', created.id, { hints: null, expectedHints: UNICODE })).value.source;
-    expect(cleared).toEqual({ ...before, hints: null, updatedAt: minutes(13) });
+    expect(cleared).toEqual({ ...before, hints: null, updatedAt: minutes(13), rev: 5 });
     expect((await snapshot()).sourceCoverage.find(source => source.id === created.id)).toMatchObject({ hints: null, checkpoint: 'ts-5', lastCompleteSuccessAt: minutes(5) });
     // Editing hints alone never touched attempts, the last complete success or the checkpoint.
     expect(rows('source_attempts')).toEqual(attemptsBefore);
@@ -930,7 +932,7 @@ describe('webhook handoff of due source checks', () => {
     expect((await call('list_sources', {})).value.sources.map(source => source.id)).not.toContain(remote.id);
     expect((await check(remote.id, 'success')).error).toEqual({ error: 'handoff_outstanding' });
     expect(rows('source_attempts')).toEqual(attempts);
-    expect(rows('sources').map(({ updated_at, check_mode, ...row }) => row)).toEqual(before.map(({ updated_at, check_mode, ...row }) => row));
+    expect(rows('sources').map(({ updated_at, check_mode, rev, ...row }) => row)).toEqual(before.map(({ updated_at, check_mode, rev, ...row }) => row));
     // Its answer is still recorded, even with the source disabled meanwhile.
     await manage('update', remote.id, { enabled: false });
     at(30);
@@ -965,5 +967,168 @@ describe('webhook handoff of due source checks', () => {
     for (const text of ['### Webhook handoff', 'start_source_handoff', 'handoffId', 'checkMode', 'handoff_closed', 'handoff_outstanding', 'handoff_required', 'set_source_check_mode', 'handoff_unanswered']) expect(contract).toContain(text);
     for (const text of ['## Hand off sources checked by another agent', 'start_source_handoff', '`created`', 'handoffId', 'Never scan a handoff source yourself']) expect(workflow).toContain(text);
     expect(readFileSync('docs/setup.md', 'utf8')).toContain('record_source_check, start_source_handoff');
+  });
+});
+
+// Synthetic keys only: no real workspace, site or mailbox.
+describe('source registry maintenance through MCP', () => {
+  const SLACK_KEY = 'sample-workspace-key', JIRA_KEY = 'sample-jira-key';
+  it('exposes create_source and update_source as strict write tools that require a stable key and the revision read, and no MCP delete', () => {
+    for (const tool of ['create_source', 'update_source']) expect(isWrite(tool), tool).toBe(true);
+    expect(Object.keys(schemas).filter(tool => /source/.test(tool) && /delete/.test(tool))).toEqual([]);
+    expect(Object.keys(schemas.create_source.shape).sort()).toEqual(['checkIntervalMinutes', 'checkMode', 'hints', 'key', 'name', 'type']);
+    expect(Object.keys(schemas.update_source.shape).sort()).toEqual(['checkIntervalMinutes', 'checkMode', 'enabled', 'expectedRev', 'hints', 'key', 'sourceId']);
+    expect(schemas.create_source.safeParse({ type: 'slack', name: 'Example workspace' }).success).toBe(false);
+    expect(schemas.create_source.safeParse({ type: 'slack', name: 'Example workspace', key: SLACK_KEY, token: 'secret' }).success).toBe(false);
+    for (const key of ['', 'has space', 'tab\t', 'k'.repeat(201), 'ünicode']) expect(schemas.create_source.safeParse({ type: 'slack', name: 'x', key }).success, key).toBe(false);
+    const sourceId = crypto.randomUUID();
+    expect(schemas.update_source.safeParse({ sourceId, enabled: false }).success).toBe(false);
+    expect(schemas.update_source.safeParse({ sourceId, expectedRev: 0, enabled: false }).success).toBe(false);
+    expect(schemas.update_source.safeParse({ sourceId, expectedRev: 1, enabled: false, expectedHints: null }).success).toBe(false);
+    expect(schemas.update_source.safeParse({ sourceId, expectedRev: 1, enabled: false }).success).toBe(true);
+  });
+
+  it('creates a source once per stable key: a retry or concurrent create returns the existing row, names may repeat', async () => {
+    const { call, manage, rows, broadcasts } = setup();
+    const args = { type: 'slack', name: 'Example workspace', key: SLACK_KEY, hints: HINTS, checkIntervalMinutes: 60 };
+    const first = await call('create_source', args);
+    expect(first.value.created).toBe(true);
+    expect(first.value.source).toMatchObject({ type: 'slack', name: 'Example workspace', key: SLACK_KEY, rev: 1, enabled: true, hints: HINTS, checkIntervalMinutes: 60, checkMode: 'direct', lastAttempt: null, checkpoint: null });
+    const versions = broadcasts.length, audit = (await call('get_audit', {})).value.length;
+    // Retry, a retry with different settings and two concurrent creates: still one row, nothing written.
+    const retries = await Promise.all([call('create_source', args), call('create_source', { ...args, name: 'Renamed', checkIntervalMinutes: 1440 }), call('create_source', args)]);
+    for (const retry of retries) expect(retry.value).toEqual({ created: false, source: first.value.source });
+    // The dashboard settings route shares the identity: the same key adds nothing either.
+    expect((await manage('create', null, { type: 'slack', name: 'Typed in Settings', key: SLACK_KEY })).value).toEqual({ created: false, source: first.value.source });
+    expect(rows('sources')).toHaveLength(1);
+    expect(broadcasts).toHaveLength(versions);
+    expect((await call('get_audit', {})).value).toHaveLength(audit);
+    // Concurrent first creates of a new identity also leave exactly one row.
+    const racing = await Promise.all([1, 2, 3].map(() => call('create_source', { type: 'jira', name: 'Example Jira', key: JIRA_KEY })));
+    expect(racing.filter(result => result.value.created)).toHaveLength(1);
+    expect(new Set(racing.map(result => result.value.source.id)).size).toBe(1);
+    // Distinct sources with the same display name, and the same key under another type, are separate rows.
+    const twin = await call('create_source', { type: 'slack', name: 'Example workspace', key: 'other-workspace-key' });
+    const otherType = await call('create_source', { type: 'email', name: 'Example workspace', key: SLACK_KEY });
+    expect([twin.value.created, otherType.value.created]).toEqual([true, true]);
+    expect((await manage('create', null, { type: 'slack', name: 'Example workspace' })).value.created).toBe(true);
+    expect((await call('list_sources', { includeDisabled: true, includeNotDue: true })).value.sources.filter(source => source.name === 'Example workspace')).toHaveLength(4);
+    // A create without a key is refused over MCP, so a retry can never duplicate.
+    expect((await call('create_source', { type: 'slack', name: 'No key' })).error).toEqual({ error: 'invalid_arguments' });
+    expect(rows('sources')).toHaveLength(5);
+  });
+
+  it('edits hints and interval, disables and re-enables over MCP with readback in MCP and Settings, keeping ID, history, checkpoint and task links', async () => {
+    const { call, check, at, snapshot, rows, run } = setup();
+    const created = (await call('create_source', { type: 'slack', name: 'Example workspace', key: SLACK_KEY })).value.source;
+    at(5); await check(created.id, 'success', { checkpoint: 'ts-5' });
+    at(6); await check(created.id, 'incomplete', { reason: 'rate_limit' });
+    const task = (await call('upsert_record', { id: 'sample:mcp-registry', expectedRev: 0, patch: { name: 'Linked', sourceId: created.id } })).value;
+    const attempts = rows('source_attempts');
+    const readBack = async () => (await call('list_sources', { includeDisabled: true, includeNotDue: true })).value.sources.find(source => source.id === created.id);
+    const settings = async () => (await snapshot()).sourceCoverage.find(source => source.id === created.id);
+    const kept = { id: created.id, key: SLACK_KEY, createdAt: minutes(0), checkpoint: 'ts-5', lastCompleteSuccessAt: minutes(5), lastAttempt: { at: minutes(6), result: 'incomplete', reason: 'rate_limit', note: null } };
+
+    at(10);
+    const edited = await call('update_source', { sourceId: created.id, expectedRev: 1, hints: HINTS, checkIntervalMinutes: 1440 });
+    expect(edited.value.source).toMatchObject({ ...kept, rev: 2, hints: HINTS, checkIntervalMinutes: 1440, nextCheckAt: new Date(T0 + (6 + 1440) * 60000).toISOString(), due: false, updatedAt: minutes(10) });
+    expect(await readBack()).toEqual(edited.value.source);
+    expect(await settings()).toMatchObject(edited.value.source);
+
+    at(11);
+    const disabled = await call('update_source', { sourceId: created.id, expectedRev: 2, enabled: false });
+    expect(disabled.value.source).toMatchObject({ ...kept, rev: 3, enabled: false, due: false, hints: HINTS });
+    expect(await readBack()).toEqual(disabled.value.source);
+    expect(await settings()).toMatchObject({ enabled: false, rev: 3 });
+    // The normal check still skips the disabled source.
+    at(6 + 1440);
+    expect(await run()).toEqual([]);
+
+    const enabled = await call('update_source', { sourceId: created.id, expectedRev: 3, enabled: true });
+    expect(enabled.value.source).toMatchObject({ ...kept, rev: 4, enabled: true, due: true, hints: HINTS, checkIntervalMinutes: 1440 });
+    expect(await settings()).toMatchObject({ enabled: true, rev: 4, hints: HINTS });
+    expect(await run()).toEqual(['Example workspace']);
+    expect(rows('source_attempts').slice(0, attempts.length)).toEqual(attempts);
+    expect((await call('get_record', { id: task.id })).value).toEqual(task);
+    expect((await snapshot()).records.find(record => record.id === task.id).sourceLink).toEqual({ id: created.id, type: 'slack', name: 'Example workspace', state: 'enabled' });
+
+    // Same values: a no-op without a revision or version change.
+    expect((await call('update_source', { sourceId: created.id, expectedRev: 4, enabled: true })).value.source.rev).toBe(4);
+    const audit = (await call('get_audit', { recordId: `source:${created.id}` })).value;
+    expect(audit.filter(row => !row.tool.startsWith('record_source')).map(row => [row.tool, row.changedFields, row.actor])).toEqual([
+      ['enable_source', ['enabled'], writer.email], ['disable_source', ['enabled'], writer.email],
+      ['set_source_interval', ['checkIntervalMinutes'], writer.email], ['update_source_hints', ['hints'], writer.email],
+      ['create_source', ['type', 'name', 'key', 'enabled', 'checkIntervalMinutes'], writer.email],
+    ]);
+    expect(JSON.stringify(audit)).not.toContain('pinned');
+  });
+
+  it('rejects a stale write from either surface without overwriting the newer edit, audit or broadcast', async () => {
+    const { call, manage, at, rows, broadcasts } = setup();
+    const source = (await call('create_source', { type: 'jira', name: 'Example Jira', key: JIRA_KEY, hints: HINTS })).value.source;
+    // The agent read rev 1; meanwhile the dashboard owner changes the interval in Settings.
+    at(1);
+    expect((await manage('update', source.id, { checkIntervalMinutes: 60 })).value.source).toMatchObject({ rev: 2, checkIntervalMinutes: 60 });
+    const stored = rows('sources'), audit = (await call('get_audit', {})).value.length, versions = broadcasts.length;
+    at(2);
+    for (const args of [{ checkIntervalMinutes: 1440 }, { enabled: false }, { hints: UNICODE }, { hints: null, checkMode: 'handoff' }]) {
+      expect((await call('update_source', { sourceId: source.id, expectedRev: 1, ...args })).error, JSON.stringify(args)).toEqual({ error: 'source_conflict' });
+    }
+    // The dashboard sends expectedRev too when it has one.
+    expect((await manage('update', source.id, { enabled: false, expectedRev: 1 })).error).toEqual({ error: 'source_conflict' });
+    expect(rows('sources')).toEqual(stored);
+    expect((await call('get_audit', {})).value).toHaveLength(audit);
+    expect(broadcasts).toHaveLength(versions);
+    // An agent hints edit makes an open Settings hints editor stale as well.
+    at(3);
+    expect((await call('update_source', { sourceId: source.id, expectedRev: 2, hints: UNICODE })).value.source).toMatchObject({ rev: 3, hints: UNICODE, checkIntervalMinutes: 60 });
+    expect((await manage('update', source.id, { hints: 'Settings draft', expectedHints: HINTS })).error).toEqual({ error: 'source_conflict' });
+    expect((await call('list_sources', { includeNotDue: true })).value.sources[0]).toMatchObject({ rev: 3, hints: UNICODE, checkIntervalMinutes: 60 });
+    // Unknown and deleted sources are reported, never recreated.
+    expect((await call('update_source', { sourceId: crypto.randomUUID(), expectedRev: 1, enabled: false })).error).toEqual({ error: 'source_not_found' });
+    await manage('delete', source.id, { confirm: true });
+    expect((await call('update_source', { sourceId: source.id, expectedRev: 3, enabled: true })).error).toEqual({ error: 'source_deleted' });
+    expect(rows('sources')).toEqual([]);
+  });
+
+  it('refuses every registry change from read-only credentials', async () => {
+    const { call, manage, rows } = setup();
+    const source = (await call('create_source', { type: 'slack', name: 'Example workspace', key: SLACK_KEY })).value.source;
+    const stored = rows('sources');
+    expect((await call('create_source', { type: 'slack', name: 'Reader', key: 'reader-workspace-key' }, reader)).error).toEqual({ error: 'insufficient_scope' });
+    for (const args of [{ enabled: false }, { checkIntervalMinutes: 60 }, { hints: HINTS }]) {
+      expect((await call('update_source', { sourceId: source.id, expectedRev: 1, ...args }, reader)).error).toEqual({ error: 'insufficient_scope' });
+    }
+    expect((await manage('update', source.id, { enabled: false }, reader)).error).toEqual({ error: 'insufficient_scope' });
+    expect(rows('sources')).toEqual(stored);
+    expect((await call('list_sources', {}, reader)).value.sources.map(row => row.id)).toEqual([source.id]);
+  });
+
+  it('adopts a source added in Settings by setting its key once, after which a create finds it', async () => {
+    const { call, add, rows } = setup();
+    const manual = await add('slack', 'Example workspace');
+    const other = (await call('create_source', { type: 'slack', name: 'Other workspace', key: 'other-workspace-key' })).value.source;
+    expect(manual).toMatchObject({ key: null, rev: 1 });
+    // A key that another source of the type already holds is refused.
+    expect((await call('update_source', { sourceId: manual.id, expectedRev: 1, key: 'other-workspace-key' })).error).toEqual({ error: 'source_key_conflict' });
+    const adopted = (await call('update_source', { sourceId: manual.id, expectedRev: 1, key: SLACK_KEY })).value.source;
+    expect(adopted).toMatchObject({ id: manual.id, key: SLACK_KEY, rev: 2 });
+    expect((await call('create_source', { type: 'slack', name: 'Example workspace', key: SLACK_KEY })).value).toEqual({ created: false, source: adopted });
+    // Once set, the key never changes; repeating it is a no-op.
+    expect((await call('update_source', { sourceId: manual.id, expectedRev: 2, key: 'changed-workspace-key' })).error).toEqual({ error: 'source_key_conflict' });
+    expect((await call('update_source', { sourceId: manual.id, expectedRev: 2, key: SLACK_KEY })).value.source).toEqual(adopted);
+    expect(rows('sources').map(row => [row.id, row.source_key]).sort()).toEqual([[manual.id, SLACK_KEY], [other.id, 'other-workspace-key']].sort());
+    expect((await call('get_audit', { recordId: `source:${manual.id}` })).value[0]).toMatchObject({ tool: 'set_source_key', changedFields: ['key'], note: 'slack:Example workspace' });
+  });
+
+  it('documents finding, creating, updating and verifying sources in the contract and the shared skill', () => {
+    const contract = readFileSync('docs/mcp-contract.md', 'utf8'), workflow = readFileSync('skills/supervisor/sources.md', 'utf8'), skill = readFileSync('skills/supervisor/SKILL.md', 'utf8');
+    for (const text of ['### Registry maintenance through MCP', 'create_source', 'update_source', 'expectedRev', 'source_key_conflict', 'set_source_key', '"created": false']) expect(contract).toContain(text);
+    for (const text of ['## Maintain the registry', '### Find an existing source', '### Create a source', '### Update a source', '### Verify by reading it back', 'source_conflict', 'includeDisabled']) expect(workflow).toContain(text);
+    expect(skill).toMatch(/create_source/);
+    expect(readFileSync('docs/setup.md', 'utf8')).toMatch(/start_source_handoff,\s+create_source, update_source/);
+    const examples = [...workflow.matchAll(/```json\n\s*([\s\S]*?)\n\s*```/g)].map(match => JSON.parse(match[1]));
+    for (const tool of ['create_source', 'update_source']) expect(examples.map(example => example.tool)).toContain(tool);
+    for (const { tool, arguments: args } of examples) expect(schemas[tool].safeParse(args).success, JSON.stringify(args)).toBe(true);
   });
 });

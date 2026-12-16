@@ -200,6 +200,7 @@ const cs = {
   "saveSourceHints": "Uložit pokyny",
   "sourceHintsSaved": "Pokyny uloženy",
   "sourceHintsConflict": "Pokyny mezitím změnil někdo jiný. Tvůj text zůstal; zkontroluj uložené pokyny a ulož znovu, pokud je chceš nahradit.",
+  "sourceConflict": "Zdroj mezitím změnil někdo jiný, proto se nic neuložilo. Zobrazuje se aktuální nastavení; pokud změnu stále potřebuješ, proveď ji znovu.",
   "taskSource": "Zdroj",
   "deletedSource": "Smazaný zdroj: {name}",
   "disabledSource": "{name} (vypnuto)",
