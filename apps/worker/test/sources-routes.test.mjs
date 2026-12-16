@@ -35,7 +35,8 @@ it('lists the source tools with read-only and non-idempotent write annotations',
   const list = tools.find(t => t.name === 'list_sources'), record = tools.find(t => t.name === 'record_source_check');
   expect(list.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
   expect(record.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
-  expect(Object.keys(list.inputSchema.properties)).toEqual(['includeDisabled']);
+  expect(Object.keys(list.inputSchema.properties)).toEqual(['includeDisabled', 'includeNotDue']);
+  expect(list.description).toContain('due');
   expect(record.inputSchema.required.sort()).toEqual(['result', 'sourceId']);
   expect(record.inputSchema.properties.reason.enum).toEqual(['auth', 'permission', 'rate_limit', 'network', 'no_access', 'timeout', 'other']);
   expect(record.inputSchema.properties.note.maxLength).toBe(200);
@@ -86,6 +87,31 @@ it('adds, disables, re-enables and deletes sources through the dashboard API and
   expect(snapshot.records.find(record => record.id === task.id).sourceLink).toEqual({ id: email.id, type: 'email', name: 'Support inbox', state: 'deleted' });
   expect(snapshot.sourceCoverage.find(source => source.id === slack.id).attempts.map(attempt => attempt.result)).toEqual(['incomplete', 'success']);
   expect((await tool('get_audit', { recordId: `source:${email.id}` })).value.map(row => row.tool)).toEqual(['delete_source', 'create_source']);
+});
+
+it('sets a check interval through the dashboard API and the check lists the source only when it is due', async () => {
+  await at(1000);
+  const created = await api('POST', '/api/sources', { type: 'email', name: 'Daily inbox', checkIntervalMinutes: 1440 });
+  expect(created.status).toBe(201);
+  const daily = (await created.json()).source;
+  expect(daily).toMatchObject({ checkIntervalMinutes: 1440, nextDueAt: null });
+  const fresh = (await (await api('POST', '/api/sources', { type: 'slack', name: 'Default workspace' })).json()).source;
+  expect(fresh.checkIntervalMinutes).toBe(0);
+  const listed = async () => (await tool('list_sources', {})).value.sources.map(source => source.id);
+  expect(await listed()).toEqual(expect.arrayContaining([daily.id, fresh.id]));
+  await tool('record_source_check', { sourceId: daily.id, result: 'success' });
+  await tool('record_source_check', { sourceId: fresh.id, result: 'success' });
+  await at(1060);
+  expect(await listed()).toContain(fresh.id);
+  expect(await listed()).not.toContain(daily.id);
+  expect((await tool('list_sources', { includeNotDue: true })).value.sources.find(source => source.id === daily.id).nextDueAt).toBe(minutes(1000 + 1440));
+  const changed = await api('PATCH', `/api/sources/${daily.id}`, { checkIntervalMinutes: 60 });
+  expect(changed.status).toBe(200);
+  expect((await changed.json()).source).toMatchObject({ checkIntervalMinutes: 60, nextDueAt: minutes(1060), enabled: true });
+  expect(await listed()).toContain(daily.id);
+  expect((await data()).sourceCoverage.find(source => source.id === daily.id)).toMatchObject({ checkIntervalMinutes: 60, nextDueAt: minutes(1060) });
+  expect((await api('PATCH', `/api/sources/${daily.id}`, { checkIntervalMinutes: 45 })).status).toBe(400);
+  expect((await api('PATCH', `/api/sources/${daily.id}`, {})).status).toBe(400);
 });
 
 it('rejects reader writes, cross-site requests, non-JSON bodies, malformed IDs and other methods without mutation', async () => {

@@ -18,10 +18,14 @@ At the start of every check, read the registry once:
 {"tool": "list_sources", "arguments": {}}
 ```
 
-Check exactly the sources listed. The default list contains enabled sources
-only; disabled sources are skipped. Do not pass `includeDisabled` in a check.
-Each source has an `id`, `type`, `name`, its last attempt,
-`lastCompleteSuccessAt` and `checkpoint`. The checkpoint is the resume position
+Check exactly the sources listed. The default list contains only enabled
+sources that are due: each source has a check interval, `checkIntervalMinutes`,
+set in the dashboard settings, and the server lists it only once that interval
+has elapsed since its last attempt (`nextDueAt`). An interval of `0` means every
+check run. Disabled sources and sources not yet due are skipped; record nothing
+for them. Do not pass `includeDisabled` or `includeNotDue` in a check, and do not
+change intervals. Each source has an `id`, `type`, `name`, its last attempt,
+`lastCompleteSuccessAt`, `checkpoint`, `checkIntervalMinutes` and `nextDueAt`. The checkpoint is the resume position
 of the last complete scan, for example a message timestamp or cursor; scan from
 it when it is set.
 

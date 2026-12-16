@@ -91,6 +91,11 @@ export function visibleSources(sources, showDisabled = false) {
   return (Array.isArray(sources) ? sources : []).filter(source => source && typeof source === 'object'
     && typeof source.id === 'string' && (showDisabled || source.enabled !== false));
 }
+// Mirrors SOURCE_CHECK_INTERVALS in @supervisor/core/sources (kept out of the zod-free bundle).
+export const SOURCE_CHECK_INTERVALS = [0, 60, 180, 360, 720, 1440, 10080];
+export function sourceIntervalLabel(minutes, locale) {
+  return SOURCE_CHECK_INTERVALS.includes(minutes) ? translate(locale, 'sourceInterval_' + minutes) : translate(locale, 'missing');
+}
 // A deleted source keeps its last known name instead of an empty or broken link.
 export function sourceLinkLabel(link, locale) {
   if (!link || typeof link !== 'object' || typeof link.name !== 'string' || !link.name) return null;
@@ -785,6 +790,10 @@ if (typeof document !== 'undefined') {
     const entry = (label, cls, ...values) => { const row = el('div', undefined, cls), value = el('dd'); value.append(...values); row.append(el('dt', label), value); coverage.append(row); };
     entry(t('sourceLastAttempt'), 'source-last-attempt', ...attemptNodes(source.lastAttempt));
     entry(t('sourceLastSuccess'), 'source-last-success', source.lastCompleteSuccessAt ? timeNode(source.lastCompleteSuccessAt) : el('span', t('sourceNever'), 'missing'));
+    entry(t('sourceCheckInterval'), 'source-interval', sourceIntervalLabel(source.checkIntervalMinutes, locale));
+    // Due from the last attempt; never attempted or every-run sources go on the next run.
+    entry(t('sourceNextCheck'), 'source-next-check', disabled ? el('span', t('sourceNotCheckedDisabled'), 'missing')
+      : typeof source.nextDueAt === 'string' ? timeNode(source.nextDueAt) : t('sourceNextRun'));
     item.append(main, coverage);
     if (sourceWrites) {
       const actions = el('div', undefined, 'source-actions');
@@ -794,7 +803,14 @@ if (typeof document !== 'undefined') {
       const remove = el('button', t('deleteSource'), 'source-button danger'); remove.type = 'button';
       remove.setAttribute('aria-label', t('deleteSource') + ': ' + source.name); remove.dataset.sourceFocus = source.id + ':delete';
       remove.addEventListener('click', () => confirmSourceDelete(source, remove));
-      actions.append(enable, remove); item.append(actions);
+      const interval = el('select', undefined, 'source-interval-select');
+      interval.setAttribute('aria-label', t('sourceIntervalFor', { name: source.name })); interval.dataset.sourceFocus = source.id + ':interval';
+      for (const minutes of SOURCE_CHECK_INTERVALS) {
+        const option = el('option', sourceIntervalLabel(minutes, locale)); option.value = String(minutes);
+        option.selected = minutes === source.checkIntervalMinutes; interval.append(option);
+      }
+      interval.addEventListener('change', () => sourceRequest('PATCH', source.id, { checkIntervalMinutes: Number(interval.value) }, 'sourceIntervalSaved'));
+      actions.append(interval, enable, remove); item.append(actions);
     }
     if (expanded) item.append(sourceDetail(source, detailId));
     return item;
@@ -837,8 +853,8 @@ if (typeof document !== 'undefined') {
   sourceForm.addEventListener('submit', async event => {
     event.preventDefault();
     if (!sourceForm.reportValidity()) return;
-    const type = $('source-type'), name = $('source-name');
-    if (await sourceRequest('POST', null, { type: type.value.trim(), name: name.value.trim() }, 'sourceAdded')) name.value = '';
+    const type = $('source-type'), name = $('source-name'), interval = $('source-interval');
+    if (await sourceRequest('POST', null, { type: type.value.trim(), name: name.value.trim(), checkIntervalMinutes: Number(interval.value) }, 'sourceAdded')) name.value = '';
   });
   let refreshing = false, refreshAgain = false;
   let currentVersion = Number.isSafeInteger(data.version) ? data.version : 0;
