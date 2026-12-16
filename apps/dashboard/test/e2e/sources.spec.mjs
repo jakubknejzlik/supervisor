@@ -522,3 +522,73 @@ test('settings drawer: header entry replaces the dashboard registry; keyboard, E
     expect(external).toEqual([]);
   } finally { await context.close(); await mf.dispose(); }
 });
+
+test('sources: an agent creates, retries, edits, disables and re-enables a source over MCP and the Settings drawer shows each change', async ({ browser }) => {
+  const keys = await fixture(), token = await keys.token(), external = [];
+  const mf = await runtime(keys.jwks, { extraBindings: { TEST_LOCAL_ASSERTION: JSON.stringify({ dashboard: token, mcp: token }) }, outboundService: request => {
+    external.push(request.url); return new Response(null, { status: 503 });
+  } });
+  const base = String(await mf.ready);
+  const ns = await mf.getDurableObjectNamespace('STORE'), stub = ns.get(ns.idFromName('supervisor-store-v1'));
+  const client = new Client({ name: 'sources-agent-test', version: '1' });
+  await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', base), { requestInit: { headers: { 'Cf-Access-Jwt-Assertion': token } } }));
+  const call = async (name, args) => {
+    const result = await client.callTool({ name, arguments: args });
+    return { failed: result.isError === true, value: JSON.parse(result.content[0].text) };
+  };
+  const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token, 'Accept-Language': 'en' } });
+  const errors = [];
+  await context.route('**/*', route => {
+    if (new URL(route.request().url()).origin === new URL(base).origin) return route.continue();
+    external.push(route.request().url()); return route.abort();
+  });
+  try {
+    await stub.setSourceNow(T0);
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => localStorage.setItem('supervisor.locale', 'en'));
+    await page.goto(base);
+    const section = await openSources(page);
+    await expect(section).toContainText('No sources yet.');
+    const item = section.locator('.source-item').filter({ has: page.getByRole('button', { name: 'Agent workspace', exact: true }) });
+
+    // Create, then retry: one row in MCP and in the drawer.
+    const args = { type: 'slack', name: 'Agent workspace', key: 'T00000AGENT' };
+    const created = await call('create_source', args);
+    expect(created.value).toMatchObject({ created: true, source: { ...args, rev: 1 } });
+    const id = created.value.source.id;
+    await expect(item).toHaveCount(1);
+    expect((await call('create_source', args)).value).toEqual({ created: false, source: created.value.source });
+    await page.reload();
+    const reopened = await openSources(page);
+    await expect(reopened.locator('.source-item')).toHaveCount(1);
+    await expect(item.locator('.source-interval dd')).toHaveText('Every check');
+
+    // Hints and interval edited by the agent appear in the drawer.
+    const edited = await call('update_source', { sourceId: id, expectedRev: 1, hints: HINTS, checkIntervalMinutes: 1440 });
+    expect(edited.value.source).toMatchObject({ id, rev: 2, hints: HINTS, checkIntervalMinutes: 1440 });
+    await expect(item.locator('.source-interval dd')).toHaveText('Daily');
+    await item.getByRole('button', { name: 'Agent workspace', exact: true }).click();
+    const shownHints = page.getByRole('region', { name: 'Check history: Agent workspace' }).locator('.source-hints-text');
+    await expect(shownHints).toHaveCount(1);
+    expect(await shownHints.evaluate(node => node.textContent)).toBe(HINTS);
+
+    // Disabled by the agent: hidden by default, shown as disabled on request, skipped by the check.
+    expect((await call('update_source', { sourceId: id, expectedRev: 2, enabled: false })).value.source).toMatchObject({ enabled: false, rev: 3 });
+    await expect(item).toHaveCount(0);
+    expect((await call('list_sources', {})).value.sources).toEqual([]);
+    await reopened.getByLabel('Show disabled sources').check();
+    await expect(item.locator('.source-disabled')).toHaveText('Disabled');
+
+    // Re-enabled by the agent; a stale write after a Settings edit loses nothing.
+    expect((await call('update_source', { sourceId: id, expectedRev: 3, enabled: true })).value.source).toMatchObject({ enabled: true, rev: 4 });
+    await expect(item.locator('.source-disabled')).toHaveCount(0);
+    await item.getByLabel('Check interval: Agent workspace').selectOption({ label: 'Every hour' });
+    await expect(reopened.getByRole('status')).toHaveText('Check interval saved');
+    expect(await call('update_source', { sourceId: id, expectedRev: 4, checkIntervalMinutes: 10080 })).toEqual({ failed: true, value: { error: 'source_conflict' } });
+    expect((await call('list_sources', { includeNotDue: true })).value.sources[0]).toMatchObject({ id, rev: 5, checkIntervalMinutes: 60, hints: HINTS, enabled: true });
+    await expect(item.locator('.source-interval dd')).toHaveText('Every hour');
+    expect(errors).toEqual([]);
+    expect(external).toEqual([]);
+  } finally { await context.close(); await client.close(); await mf.dispose(); }
+});

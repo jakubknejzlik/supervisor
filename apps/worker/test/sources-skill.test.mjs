@@ -226,7 +226,7 @@ it('clean-install check: applies each source\'s own hints, finds both pinned roo
   // Editing hints alone moves neither the checkpoint nor the history.
   at(30);
   expect((await settings('update', hinted.id, { hints: 'Read only pinned items in #project-updates.', expectedHints: HINTS })).value.source.hints).toBe('Read only pinned items in #project-updates.');
-  expect(await coverage(hinted.id)).toEqual({ ...partial, hints: 'Read only pinned items in #project-updates.', updatedAt: minutes(30) });
+  expect(await coverage(hinted.id)).toEqual({ ...partial, hints: 'Read only pinned items in #project-updates.', updatedAt: minutes(30), rev: partial.rev + 1 });
 
   // Hints are retrieval guidance only: no external write anywhere, and only list and record calls reached the server.
   expect(Object.values(workspaces).flatMap(chat => chat.log.writes)).toEqual([]);

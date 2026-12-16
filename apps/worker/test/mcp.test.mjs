@@ -411,16 +411,16 @@ describe('SQLite DO via real MCP SDK', () => {
       expect(await audit('synthetic:reader')).toEqual([]);
     } finally { await reader.close(); }
   });
-  it('discovers strict JSON Schemas and annotations for all thirteen tools including destructive delete', async () => {
+  it('discovers strict JSON Schemas and annotations for all fifteen tools including destructive delete', async () => {
     const { tools } = await client.listTools();
-    expect(tools.map(t => t.name).sort()).toEqual(['add_task_relationship', 'check_record', 'delete_record', 'get_audit', 'get_record', 'list_records', 'list_sources', 'list_supervision_items', 'list_task_relationships', 'record_source_check', 'remove_task_relationship', 'start_source_handoff', 'upsert_record']);
+    expect(tools.map(t => t.name).sort()).toEqual(['add_task_relationship', 'check_record', 'delete_record', 'get_audit', 'get_record', 'list_records', 'list_sources', 'list_supervision_items', 'list_task_relationships', 'record_source_check', 'remove_task_relationship', 'start_source_handoff', 'upsert_record', 'create_source', 'update_source'].sort());
     for (const t of tools) {
       const relationshipWrite = ['add_task_relationship', 'remove_task_relationship'].includes(t.name);
       const recordWrite = ['upsert_record', 'check_record', 'delete_record'].includes(t.name);
-      const sourceWrite = t.name === 'record_source_check' || t.name === 'start_source_handoff';
+      const sourceWrite = ['record_source_check', 'start_source_handoff', 'create_source', 'update_source'].includes(t.name);
       const write = recordWrite || relationshipWrite || sourceWrite;
       // Starting a handoff returns the outstanding one again; recording a direct result does not.
-      expect(t.annotations).toMatchObject({ readOnlyHint: !write, destructiveHint: t.name === 'delete_record', idempotentHint: !recordWrite && t.name !== 'record_source_check', openWorldHint: false });
+      expect(t.annotations).toMatchObject({ readOnlyHint: !write, destructiveHint: t.name === 'delete_record', idempotentHint: !recordWrite && t.name !== 'record_source_check' && t.name !== 'update_source', openWorldHint: false });
       expect(t.inputSchema.type).toBe('object');
       expect(t.inputSchema.additionalProperties).toBe(false);
       if (recordWrite) expect(t.inputSchema.required).toContain('expectedRev');

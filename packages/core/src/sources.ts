@@ -65,21 +65,46 @@ export const recordSourceCheckArguments = z.object({
 }).strict();
 export const startSourceHandoffArguments = z.object({ sourceId }).strict();
 export type RecordSourceCheck = z.infer<typeof recordSourceCheckArguments>;
-export const createSourceArguments = z.object({ type: sourceType, name: sourceName, hints: sourceHints.optional(), checkIntervalMinutes: sourceCheckInterval.optional(), checkMode: sourceCheckMode.optional() }).strict();
+// Stable identity of the inbox in its own system, unique per type: for example a
+// Slack team ID, a Jira site host or a mailbox address. Unlike the display name
+// it never changes, so a repeated create with the same type and key returns the
+// existing row instead of adding a duplicate. Never a token or secret.
+export const SOURCE_KEY_MAX = 200;
+export const sourceKey = z.string().regex(/^[\x21-\x7e]+$/, 'Expected printable ASCII without spaces').max(SOURCE_KEY_MAX);
+// Revision of a source's configuration (enabled, hints, interval, check mode,
+// key). It starts at 1 and grows with each configuration change; check
+// attempts and handoffs never change it.
+export const sourceRev = z.number().int().positive().max(Number.MAX_SAFE_INTEGER - 1);
+export const createSourceArguments = z.object({ type: sourceType, name: sourceName, key: sourceKey.optional(), hints: sourceHints.optional(), checkIntervalMinutes: sourceCheckInterval.optional(), checkMode: sourceCheckMode.optional() }).strict();
 // `hints: null` clears; an omitted `hints` keeps the stored value. A hints edit
-// names the value it was based on (`expectedHints`, null for none), so a stale
-// edit is rejected instead of overwriting a newer one; a rejected edit changes
-// nothing, including an interval sent with it.
-export const updateSourceArguments = z.object({
+// names the value it was based on (`expectedHints`, null for none) or the
+// configuration revision it was based on (`expectedRev`), so a stale edit is
+// rejected instead of overwriting a newer one; a rejected edit changes nothing,
+// including an interval sent with it. `key` may only be set on a source without
+// one (adopting a manually added row); once set it never changes.
+const updateSourceFields = {
   enabled: z.boolean().optional(),
   hints: sourceHints.nullable().optional(),
-  expectedHints: z.string().max(SOURCE_HINTS_MAX).nullable().optional(),
   checkIntervalMinutes: sourceCheckInterval.optional(),
   checkMode: sourceCheckMode.optional(),
+  key: sourceKey.optional(),
+};
+export const updateSourceArguments = z.object({
+  ...updateSourceFields,
+  expectedHints: z.string().max(SOURCE_HINTS_MAX).nullable().optional(),
+  expectedRev: sourceRev.optional(),
 }).strict()
-  .refine(update => update.enabled !== undefined || update.hints !== undefined || update.checkIntervalMinutes !== undefined || update.checkMode !== undefined, 'Expected enabled, hints, checkIntervalMinutes or checkMode')
-  .refine(update => (update.hints === undefined) === (update.expectedHints === undefined), 'hints and expectedHints go together');
+  .refine(update => update.enabled !== undefined || update.hints !== undefined || update.checkIntervalMinutes !== undefined || update.checkMode !== undefined || update.key !== undefined, 'Expected enabled, hints, checkIntervalMinutes, checkMode or key')
+  .refine(update => update.expectedHints === undefined || update.hints !== undefined, 'expectedHints goes with hints')
+  .refine(update => update.hints === undefined || update.expectedHints !== undefined || update.expectedRev !== undefined, 'hints need expectedHints or expectedRev');
 export const deleteSourceArguments = z.object({ confirm: z.literal(true) }).strict();
+// MCP registry maintenance. An agent always names the stable `key`, so a retried
+// or concurrent create cannot add a duplicate row, and every update names the
+// configuration revision it read (`expectedRev`), so a stale write never
+// overwrites a newer edit. Both run the same validation and store path as the
+// dashboard settings routes.
+export const createSourceToolArguments = createSourceArguments.extend({ key: sourceKey });
+export const updateSourceToolArguments = z.object({ sourceId, expectedRev: sourceRev, ...updateSourceFields }).strict();
 
 /**
  * Cross-field rule for a check result. A success carries no reason; incomplete
@@ -95,7 +120,7 @@ export function sourceCheckProblem(check: RecordSourceCheck): string | null {
 
 export type SourceAttempt = { at: string; result: SourceResult; reason: SourceReason | null; note: string | null };
 export type SourceView = {
-  id: string; type: string; name: string; enabled: boolean; hints: string | null; createdAt: string; updatedAt: string;
+  id: string; type: string; name: string; key: string | null; rev: number; enabled: boolean; hints: string | null; createdAt: string; updatedAt: string;
   lastAttempt: SourceAttempt | null; lastCompleteSuccessAt: string | null; checkpoint: string | null;
   checkIntervalMinutes: number; nextCheckAt: string | null; due: boolean;
   checkMode: SourceCheckMode; handoff: SourceHandoff | null;

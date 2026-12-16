@@ -9,7 +9,8 @@ JWKS or accepts local synthetic assertions.
 The streamable HTTP endpoint is `/mcp`. Tools are `list_records`, `get_record`,
 `upsert_record`, `delete_record`, `check_record`, `get_audit`, `list_task_relationships`,
 `add_task_relationship`, `remove_task_relationship`, `list_supervision_items`,
-`list_sources`, `record_source_check` and `start_source_handoff`. Writes
+`list_sources`, `record_source_check`, `start_source_handoff`, `create_source`
+and `update_source`. Writes
 require `supervisor:write`; reads require `supervisor:read`.
 
 The MCP `initialize` response reports the connected instance's application build
@@ -484,6 +485,17 @@ characters, no control characters). Each Slack workspace, email account and
 Jira instance is its own row with a server-generated UUID `id`. Rows carry no
 integration-specific fields, tokens or credentials.
 
+A source may also carry a stable `key`: the identity of the inbox in its own
+system, for example a Slack team ID, a Jira site host or a mailbox address
+(1–200 printable ASCII characters without spaces, compared exactly). A key is
+unique per `type`; display names may repeat, so distinct sources with the same
+name are separate rows. A key is never a token or secret. Sources added without
+one, including every source created before keys existed, have `key: null`.
+`rev` is the revision of the source's configuration (`enabled`, `hints`,
+`checkIntervalMinutes`, `checkMode`, `key`): `1` for a new or migrated source,
+incremented by every configuration change. Check attempts and handoffs never
+change it.
+
 A source may carry optional `hints`: plain multiline text (1–2000 characters
 after trimming; line breaks and tabs allowed, other control characters
 rejected) in which the operator describes where and how a check should look in
@@ -503,7 +515,7 @@ sources whose interval has not elapsed. Listing records nothing.
 adds disabled sources. Each source is:
 
 ```json
-{"id":"00000000-0000-4000-8000-000000000001","type":"slack","name":"Sample workspace","enabled":true,"hints":"Inspect every pinned message in #project-updates and follow its thread,\nincluding replies to older roots.","createdAt":"2026-12-01T08:00:00.000Z","updatedAt":"2026-12-01T08:00:00.000Z","lastAttempt":{"at":"2026-12-01T08:20:00.000Z","result":"incomplete","reason":"rate_limit","note":"Stopped after 3 of 5 channels"},"lastCompleteSuccessAt":"2026-12-01T08:10:00.000Z","checkpoint":"1764576000.000100","checkIntervalMinutes":1440,"nextCheckAt":"2026-12-02T08:20:00.000Z","due":false,"checkMode":"direct","handoff":null}
+{"id":"00000000-0000-4000-8000-000000000001","type":"slack","name":"Sample workspace","key":"T00000SAMPLE","rev":3,"enabled":true,"hints":"Inspect every pinned message in #project-updates and follow its thread,\nincluding replies to older roots.","createdAt":"2026-12-01T08:00:00.000Z","updatedAt":"2026-12-01T08:00:00.000Z","lastAttempt":{"at":"2026-12-01T08:20:00.000Z","result":"incomplete","reason":"rate_limit","note":"Stopped after 3 of 5 channels"},"lastCompleteSuccessAt":"2026-12-01T08:10:00.000Z","checkpoint":"1764576000.000100","checkIntervalMinutes":1440,"nextCheckAt":"2026-12-02T08:20:00.000Z","due":false,"checkMode":"direct","handoff":null}
 ```
 
 ### Check interval
@@ -612,7 +624,7 @@ repeated answers.
 Every source change and attempt appends an audit row with `recordId`
 `source:<id>` and tool `create_source`, `enable_source`, `disable_source`,
 `update_source_hints`, `set_source_interval`, `set_source_check_mode`,
-`delete_source`, `start_source_handoff`, `handoff_unanswered` or
+`set_source_key`, `delete_source`, `start_source_handoff`, `handoff_unanswered` or
 `record_source_check`; the note holds `type:name`, the old and new interval
 (`0->1440`) or check mode (`direct->handoff`), `handoff:<id>` or the result and
 reason; `changedFields` includes `handoff` for attempts recorded through a
@@ -620,29 +632,65 @@ handoff. Hint text never enters the audit trail;
 `changedFields` only names `hints`. Each committed change bumps the store version and broadcasts
 `{type: "changed", version, ids: []}`.
 
+### Registry maintenance through MCP
+
+An authorized agent maintains the registry with two `supervisor:write` tools.
+They run the same validation and the same store path as the dashboard settings
+routes below, so a change from either surface is visible from the other at
+once: in `list_sources`, in `/api/data.json` and in the Settings drawer.
+Read-only credentials get `insufficient_scope` and change nothing. There is no
+MCP delete; deleting stays in the dashboard.
+
+`create_source` takes strict input `type`, `name`, `key` (required) and optional
+`hints`, `checkIntervalMinutes` and `checkMode`, with the rules above. It
+returns `{"created": true, "source": {...}}`. When a source with the same `type`
+and `key` already exists, it returns `{"created": false, "source": {...}}` with
+that source unchanged, even when the other fields differ; nothing is written,
+audited or broadcast. A retried or concurrent create therefore never adds a
+second row (a unique index on `type` and `key` enforces this). A deleted
+source frees its key.
+
+`update_source` takes strict input `sourceId`, `expectedRev` (the `rev` the
+edit is based on) and at least one of `enabled`, `hints` (`null` clears),
+`checkIntervalMinutes`, `checkMode` and `key`:
+
+| Situation | Response |
+| --- | --- |
+| `expectedRev` is the stored `rev` | `{"source": {...}}` with the change applied and `rev` incremented; one audit row per changed field. Unchanged values are a no-op without a new `rev`, audit or broadcast. |
+| The source changed since (`expectedRev` is stale) | `{"error":"source_conflict"}`; nothing from the call is applied, so a newer edit is never overwritten. Read the source again and redo the edit. |
+| `key` on a source without one | Sets it (`set_source_key`), for example to adopt a source added in Settings. |
+| `key` differs from a key already set, or another source of the type has it | `{"error":"source_key_conflict"}`; nothing is applied. |
+| Unknown or deleted source | `{"error":"source_not_found"}` or `{"error":"source_deleted"}`; nothing is recreated. |
+
+Like the dashboard, an update keeps the source's `id`, attempt history, last
+attempt, `lastCompleteSuccessAt`, checkpoint, outstanding handoff and task
+links. A disabled source stays out of the default `list_sources`, so the
+normal check keeps skipping it. Verify every change by reading the source back
+with `list_sources` (`includeDisabled` and `includeNotDue`).
+
 ### Dashboard source settings
 
-Sources are added, disabled, re-enabled, given a check interval and deleted in the dashboard, not
-through MCP. In the dashboard they are managed under **Settings** in the header, which opens a
+Sources are also added, disabled, re-enabled, given a check interval and deleted in the dashboard.
+In the dashboard they are managed under **Settings** in the header, which opens a
 side drawer with the Sources section; the main dashboard does not list them. The check mode is set through the same routes. These authenticated JSON routes require `supervisor:write`, a JSON
 `Content-Type`, and reject a cross-site `Sec-Fetch-Site` or foreign `Origin`:
 
 | Route | Body | Success |
 | --- | --- | --- |
-| `POST /api/sources` | `{"type":"slack","name":"Sample workspace","checkIntervalMinutes":0,"checkMode":"direct","hints":"..."}` (`hints` optional; interval optional, default `0`; `checkMode` optional, default `direct`) | `201 {"source": {...}}` |
-| `PATCH /api/sources/{id}` | `{"enabled":false}`, `{"checkIntervalMinutes":1440}`, `{"checkMode":"handoff"}`, `{"hints":"...","expectedHints":null}` or any combination | `200 {"source": {...}}`; identity, task links, history, last attempt, `lastCompleteSuccessAt` and checkpoint stay intact; a stale `expectedHints` returns `409` and applies nothing from the patch |
+| `POST /api/sources` | `{"type":"slack","name":"Sample workspace","checkIntervalMinutes":0,"checkMode":"direct","hints":"..."}` (`hints` optional; interval optional, default `0`; `checkMode` optional, default `direct`; `key` optional) | `201 {"created": true, "source": {...}}`; an existing `type` and `key` returns `200 {"created": false, "source": {...}}` unchanged |
+| `PATCH /api/sources/{id}` | `{"enabled":false}`, `{"checkIntervalMinutes":1440}`, `{"checkMode":"handoff"}`, `{"hints":"...","expectedHints":null}`, `{"key":"..."}` or any combination, optionally with `expectedRev` | `200 {"source": {...}}`; identity, task links, history, last attempt, `lastCompleteSuccessAt` and checkpoint stay intact; a stale `expectedHints` returns `409` and applies nothing from the patch |
 | `DELETE /api/sources/{id}` | `{"confirm":true}` | `200 {"deleted":true,"id":"..."}` |
 
 A `PATCH` without `hints` keeps the stored hints; `"hints": null` clears them.
 Every hints edit must send `expectedHints`, the hints it was based on (`null`
-for none). When it no longer matches the stored value the edit is stale and
-returns `409 {"error":"source_conflict"}` without mutation. Toggling `enabled`
+for none), or `expectedRev`. When either no longer matches the stored value the
+edit is stale and returns `409 {"error":"source_conflict"}` without mutation. Toggling `enabled`
 keeps the hints. A hints edit changes `updatedAt` only; it never changes
 attempts, `lastCompleteSuccessAt` or the checkpoint. An unchanged value is a
 no-op without a version bump.
 
 Errors are `400 invalid_arguments`, `403 insufficient_scope`, `404
-source_not_found`, `409 source_conflict`, `410 source_deleted`, `405` for other
+source_not_found`, `409 source_conflict`, `409 source_key_conflict`, `410 source_deleted`, `405` for other
 methods and `415` for a non-JSON body. Delete removes the source row and its dashboard check history.
 The audit trail, existing tasks and their links remain.
 
