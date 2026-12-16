@@ -86,16 +86,6 @@ export function followUpView(record, now = Date.now()) {
   };
 }
 
-// Open blockers of a task, read from the snapshot's `relationships` projection:
-// every `blocks` edge seen from the blocked side whose blocking task is not done.
-// A removed edge or a deleted blocker is absent from the next snapshot, and
-// `relates_to` never blocks. Independent of `waitingOnYou` and the assignee.
-export function openBlockers(record) {
-  const edges = Array.isArray(record?.relationships) ? record.relationships : [];
-  return edges.filter(edge => edge && edge.type === 'blocks' && edge.perspective === 'is_blocked_by'
-    && edge.otherTask && typeof edge.otherTask.id === 'string' && edge.otherTask.state !== 'done').map(edge => edge.otherTask);
-}
-
 // Default overview hides disabled sources; they stay findable with their history.
 export function visibleSources(sources, showDisabled = false) {
   return (Array.isArray(sources) ? sources : []).filter(source => source && typeof source === 'object'
@@ -500,68 +490,12 @@ if (typeof document !== 'undefined') {
     }
     return box;
   }
-  // A link that opens another task in the detail dialog; modified clicks open a new tab.
-  function taskLink(task, push = false) {
-    const link = el('a', task.name);
-    link.href = directRecordUrl(task.id);
-    link.addEventListener('click', event => {
-      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-      event.preventDefault(); openRecord(task.id, link, push);
-    });
-    return link;
-  }
-  function taskItem(task, push = false) {
-    const item = el('li');
-    item.append(taskLink(task, push), document.createTextNode(' '), el('span', stateLabel(task), 'badge state-' + task.state));
-    return item;
-  }
-  // The list names the first open blocker with a count of the others; one button
-  // expands every blocker (name, state, link) in the row without opening the task.
-  const expandedBlockers = new Set();
-  let blockerListCount = 0;
-  function blockedByControl(record) {
-    const blockers = openBlockers(record);
-    if (!blockers.length) return null;
-    const box = el('div', undefined, 'blocked-by');
-    const first = taskLink(blockers[0]); first.className = 'blocked-by-link';
-    box.append(el('span', t('blockedBy') + ': ', 'blocked-by-label'), first);
-    if (blockers.length === 1) return box;
-    const more = blockers.length - 1;
-    const toggle = el('button', t('blockedByMore', { count: more }), 'text-button blocked-by-more'); toggle.type = 'button';
-    toggle.setAttribute('aria-label', t('blockedByShowAll', { count: more, total: blockers.length }));
-    const list = el('ul', undefined, 'relationship-list blocked-by-list');
-    list.id = 'blocked-by-list-' + (++blockerListCount);
-    list.setAttribute('aria-label', t('blockedByList', { name: record.name }));
-    blockers.forEach(task => list.append(taskItem(task)));
-    toggle.setAttribute('aria-controls', list.id);
-    const expand = open => {
-      list.hidden = !open; toggle.setAttribute('aria-expanded', String(open));
-      if (open) expandedBlockers.add(record.id); else expandedBlockers.delete(record.id);
-    };
-    expand(expandedBlockers.has(record.id));
-    toggle.addEventListener('click', () => expand(list.hidden));
-    list.addEventListener('keydown', event => { if (event.key === 'Escape') { expand(false); toggle.focus(); } });
-    box.append(toggle, list);
-    return box;
-  }
-  // Open blockers lead the detail, above next step and the full relationships list.
-  function blockersSection(record) {
-    const blockers = openBlockers(record);
-    if (!blockers.length) return null;
-    const box = el('section', undefined, 'record-blockers');
-    const list = el('ul', undefined, 'relationship-list');
-    blockers.forEach(task => list.append(taskItem(task, true)));
-    box.append(el('h3', t('blockedBy')), list);
-    return box;
-  }
   // The modal is the only detail view; keep its evidence layout in one builder.
   function detailContent(record) {
     const grid = el('div', undefined, 'detail-grid');
     function section(titleText, text) {
       const section = el('section'); section.append(el('h3', titleText), el('p', text || t('missing'))); grid.append(section); return section;
     }
-    const blockers = blockersSection(record);
-    if (blockers) grid.append(blockers);
     const next = section(t('nextStep'), record.nextStep);
     next.className = 'modal-next-action';
     if (record.nextAction?.label || record.waitingOn) next.append(el('p', record.nextAction?.label || t('waitingOn', { who: record.waitingOn }), 'waiting'));
@@ -587,7 +521,17 @@ if (typeof document !== 'undefined') {
       if (!group.length) continue;
       relationships.append(el('h4', t(label)));
       const list = el('ul', undefined, 'relationship-list');
-      for (const { otherTask } of group) list.append(taskItem(otherTask, true));
+      for (const { otherTask } of group) {
+        const item = el('li');
+        const link = el('a', otherTask.name);
+        link.href = directRecordUrl(otherTask.id);
+        link.addEventListener('click', event => {
+          if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault(); openRecord(otherTask.id, link, true);
+        });
+        item.append(link, document.createTextNode(' '), el('span', stateLabel(otherTask), 'badge state-' + otherTask.state));
+        list.append(item);
+      }
       relationships.append(list);
     }
     if (!edges.length) relationships.append(el('p', t('noRelationships'), 'missing'));
@@ -628,10 +572,7 @@ if (typeof document !== 'undefined') {
       attention.title = record.nextAction?.label || record.waitingOn;
       tags.prepend(attention);
     }
-    name.append(title, tags);
-    const blockedBy = blockedByControl(record);
-    if (blockedBy) name.append(blockedBy);
-    name.append(originControl(record));
+    name.append(title, tags, originControl(record));
     const dueDate = parseDueDate(record.dueDate);
     if (dueDate) {
       const due = el('div', undefined, 'due-date');
@@ -663,7 +604,7 @@ if (typeof document !== 'undefined') {
     appendRecordAction(links, record);
     const action = cell(t('link'), 'action-cell');
     action.append(copyLinkControl(record.id, record.name));
-    tr.addEventListener('click', event => { if (!event.target.closest('a,button,input,select,label,.blocked-by-list')) openRecord(record.id, titleButton); });
+    tr.addEventListener('click', event => { if (!event.target.closest('a,button,input,select,label')) openRecord(record.id, titleButton); });
     tr.append(name, status, checked, links, action);
     return tr;
   }
@@ -824,7 +765,7 @@ if (typeof document !== 'undefined') {
     }
     const scroll = changedRecord ? 0 : modalContent.scrollTop;
     const focused = modalContent.contains(document.activeElement) ? document.activeElement : null;
-    const focusedHref = focused?.getAttribute('href'), focusedId = focused?.id, focusedSection = focused?.closest('section')?.className;
+    const focusedHref = focused?.getAttribute('href'), focusedId = focused?.id;
     if (record) {
       modalContent.replaceChildren(detailContent(record));
       if (data.attachmentsEnabled === true) attachments.mount(modalContent.firstChild, selectedRecordId);
@@ -832,9 +773,7 @@ if (typeof document !== 'undefined') {
     // Preserve reading position on same-task WS updates; start each different task at the top.
     if (focused) {
       // Links keep focus by address; a focused section (such as the source section) by its ID.
-      // A task can be linked from both the blockers and relationships sections; prefer the same section.
-      const sameHref = focusedHref ? [...modalContent.querySelectorAll('a')].filter(link => link.getAttribute('href') === focusedHref) : [];
-      const replacement = (sameHref.find(link => link.closest('section')?.className === focusedSection) || sameHref[0])
+      const replacement = (focusedHref && [...modalContent.querySelectorAll('a')].find(link => link.getAttribute('href') === focusedHref))
         || (focusedId ? /** @type {HTMLElement | null} */ (modalContent.querySelector('#' + CSS.escape(focusedId))) : null);
       (focused instanceof HTMLElement && focused.isConnected ? focused : replacement || $('record-modal-close')).focus({ preventScroll: true });
     }

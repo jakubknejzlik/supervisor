@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dashboardData } from '../src/dashboard.ts';
-import { SupervisorLive, compareRecords, openBlockers } from '../../dashboard/src/app.js';
+import { SupervisorLive, compareRecords } from '../../dashboard/src/app.js';
 import { followUpStatus } from '@supervisor/core/next-action';
 import { supervisionItem } from '@supervisor/core/supervision';
 
@@ -114,48 +114,6 @@ it('sorts mixed legacy names through the real dashboard normalization and compar
   }
   expect(JSON.stringify(snapshot)).toBe(before);
   expect(Object.fromEntries(snapshot.records.map(r => [r.id, r.data]))).toEqual(data);
-});
-
-it('projects open blockers from the stored relationships on every snapshot without leaking the owner request', async () => {
-  const viewer = { issuer: 'https://issuer.example', sub: 'sample-owner', email: 'owner@example.com' };
-  const requestedFrom = [{ issuer: viewer.issuer, sub: viewer.sub }];
-  const { store, db } = fixture({
-    upgrade: { name: 'Upgrade admin tool', state: 'running', implementer: 'Sample agent' },
-    migration: { name: 'Database migration', state: 'running', implementer: 'Sample agent', requestedFrom, nextAction: { label: 'Decide on the first merge request' } },
-    archive: { name: 'Archive cleanup', state: 'done' },
-    related: { name: 'Related notes', state: 'running' },
-  }, [['blocks', 'migration', 'upgrade'], ['blocks', 'archive', 'upgrade'], ['relates_to', 'related', 'upgrade'], ['blocks', 'upgrade', 'related']]);
-  const load = async () => {
-    const records = SupervisorLive.normalizeRecords(dashboardData(await store.dashboard(), viewer).records);
-    return { records, byId: id => records.find(record => record.id === id) };
-  };
-  let { records, byId } = await load();
-  // Only the open blocker counts; the done blocker, relates_to and the downstream edge do not.
-  expect(openBlockers(byId('upgrade'))).toEqual([{ id: 'migration', name: 'Database migration', state: 'running' }]);
-  expect(openBlockers(byId('related'))).toEqual([{ id: 'upgrade', name: 'Upgrade admin tool', state: 'running' }]);
-  for (const id of ['migration', 'archive']) expect(openBlockers(byId(id))).toEqual([]);
-  // The owner request stays on the task carrying it; the blocked task keeps its own assignee.
-  expect(byId('migration').waitingOnYou).toBe(true);
-  expect(byId('upgrade')).toMatchObject({ waitingOnYou: false, implementer: 'Sample agent' });
-  expect(byId('upgrade').nextAction).toBeUndefined();
-  expect(records.filter(record => record.waitingOnYou).map(record => record.id)).toEqual(['migration']);
-
-  // Several open blockers keep the snapshot order.
-  db.prepare("UPDATE records SET data = json_set(data, '$.state', 'review') WHERE id = 'archive'").run();
-  ({ byId } = await load());
-  expect(openBlockers(byId('upgrade')).map(task => [task.id, task.state])).toEqual([['archive', 'review'], ['migration', 'running']]);
-  // A blocker marked done, a removed relationship and a deleted blocker all stop blocking on the next load.
-  db.prepare("UPDATE records SET data = json_set(data, '$.state', 'done') WHERE id = 'migration'").run();
-  ({ byId } = await load());
-  expect(openBlockers(byId('upgrade')).map(task => task.id)).toEqual(['archive']);
-  db.prepare("DELETE FROM task_relationships WHERE kind = 'blocks' AND from_id = 'archive'").run();
-  ({ byId } = await load());
-  expect(openBlockers(byId('upgrade'))).toEqual([]);
-  db.prepare("UPDATE records SET data = json_set(data, '$.state', 'running') WHERE id = 'migration'").run();
-  db.prepare("DELETE FROM records WHERE id = 'migration'").run();
-  ({ records, byId } = await load());
-  expect(openBlockers(byId('upgrade'))).toEqual([]);
-  expect(records.some(record => record.waitingOnYou)).toBe(false);
 });
 
 it('uses endpoint indexes for the targeted OR query', () => {
