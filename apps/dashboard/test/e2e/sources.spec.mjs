@@ -7,6 +7,13 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 // Synthetic sources and a fixed DO clock; no external hosts are contacted.
 const T0 = Date.parse('2026-12-01T08:00:00.000Z');
 const minutes = n => new Date(T0 + n * 60000).toISOString();
+// Source management lives in the Settings drawer, opened from the dashboard header.
+async function openSources(page) {
+  await page.locator('.top-bar').getByRole('button', { name: 'Settings', exact: true }).click();
+  const drawer = page.getByRole('dialog', { name: 'Settings', exact: true });
+  await expect(drawer).toBeVisible();
+  return drawer.getByRole('region', { name: 'Sources', exact: true });
+}
 
 test('sources: manual add, coverage, 15-attempt detail, check interval, disable and confirmed delete with linked tasks', async ({ browser }) => {
   const keys = await fixture(), token = await keys.token(), external = [];
@@ -34,7 +41,7 @@ test('sources: manual add, coverage, 15-attempt detail, check interval, disable 
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => localStorage.setItem('supervisor.locale', 'en'));
     await page.goto(base);
-    const section = page.getByRole('region', { name: 'Sources', exact: true });
+    const section = await openSources(page);
     await expect(section).toContainText('No sources yet.');
 
     // A new source gets an explicit, visible default interval.
@@ -126,6 +133,8 @@ test('sources: manual add, coverage, 15-attempt detail, check interval, disable 
     await expect(item('Support inbox')).toHaveCount(0);
     expect((await client.callTool({ name: 'record_source_check', arguments: { sourceId: email, result: 'success' } })).isError).toBe(true);
 
+    // Close Settings to reach the task list behind the drawer.
+    await page.getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Close settings' }).click();
     await page.locator('[data-record-id="sources:task-a"]').getByRole('button', { name: 'sources:task-a', exact: true }).click();
     const modal = page.getByRole('dialog');
     const sourceRow = modal.locator('.record-metadata > div').filter({ has: page.locator('dt', { hasText: /^Source$/ }) });
@@ -171,7 +180,7 @@ test('sources: retrieval hints are created, edited, protected from stale edits, 
     page.on('dialog', dialog => { dialogs.push(dialog.message()); dialog.dismiss(); });
     await page.addInitScript(() => localStorage.setItem('supervisor.locale', 'en'));
     await page.goto(base);
-    const section = page.getByRole('region', { name: 'Sources', exact: true });
+    const section = await openSources(page);
 
     // Create with a multiline hint; the form explains that secrets do not belong there.
     const createHints = section.getByLabel('Retrieval hints (optional)', { exact: true });
@@ -246,6 +255,7 @@ test('sources: retrieval hints are created, edited, protected from stale edits, 
 
     // Readback after reload, in the dashboard and through MCP.
     await page.reload();
+    await openSources(page);
     await item('Example workspace').getByRole('button', { name: 'Example workspace', exact: true }).click();
     expect(await page.getByRole('region', { name: 'Check history: Example workspace' }).locator('.source-hints-text').evaluate(node => node.textContent)).toBe(HTML_LIKE);
     expect((await tool('list_sources', {})).sources.find(source => source.id === id).hints).toBe(HTML_LIKE);
@@ -305,7 +315,7 @@ test('sources: a delayed hints save keeps text typed meanwhile and never closes 
     });
     await page.addInitScript(() => localStorage.setItem('supervisor.locale', 'en'));
     await page.goto(base);
-    const section = page.getByRole('region', { name: 'Sources', exact: true });
+    const section = await openSources(page);
     await section.getByRole('button', { name: 'Delayed workspace', exact: true }).click();
     const detail = page.getByRole('region', { name: 'Check history: Delayed workspace' });
     const shown = detail.locator('.source-hints-text'), editor = detail.getByLabel('Retrieval hints', { exact: true });
@@ -385,4 +395,130 @@ test('sources: a delayed hints save keeps text typed meanwhile and never closes 
     await page?.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
     await context.close().catch(() => {}); await mf.dispose();
   }
+});
+
+test('settings drawer: header entry replaces the dashboard registry; keyboard, Escape, close control and both locales on desktop and mobile', async ({ browser, browserName }) => {
+  const keys = await fixture(), token = await keys.token(), external = [];
+  const mf = await runtime(keys.jwks, { extraBindings: { TEST_LOCAL_ASSERTION: JSON.stringify({ dashboard: token, mcp: token }) }, outboundService: request => {
+    external.push(request.url); return new Response(null, { status: 503 });
+  } });
+  const base = String(await mf.ready);
+  const ns = await mf.getDurableObjectNamespace('STORE'), stub = ns.get(ns.idFromName('supervisor-store-v1'));
+  const context = await newContext(browser, { ...test.info().project.use, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token, 'Accept-Language': 'en' } });
+  const errors = [];
+  await context.route('**/*', route => {
+    if (new URL(route.request().url()).origin === new URL(base).origin) return route.continue();
+    external.push(route.request().url()); return route.abort();
+  });
+  // Safari reaches buttons with Alt+Tab (same convention as footer.spec.mjs); Chromium uses Tab.
+  const tab = page => page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab');
+  try {
+    await stub.setSourceNow(T0);
+    const created = await mf.dispatchFetch(new URL('/api/sources', base), { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': token, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'slack', name: 'Drawer workspace', hints: 'Pinned messages only.' }) });
+    expect(created.status).toBe(201);
+    const { id } = (await created.json()).source;
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => localStorage.setItem('supervisor.locale', 'en'));
+    await page.goto(base);
+    const viewport = page.viewportSize();
+    const settings = page.locator('.top-bar').getByRole('button', { name: 'Settings', exact: true });
+    const drawer = page.getByRole('dialog', { name: 'Settings', exact: true });
+
+    // The main dashboard no longer shows the registry; Settings is a visible header entry.
+    await expect(settings).toBeVisible();
+    await expect(settings).toHaveText('Settings');
+    await expect(settings).toHaveAttribute('aria-haspopup', 'dialog');
+    await expect(drawer).toBeHidden();
+    await expect(page.locator('main #sources, main .source-list, main .source-form')).toHaveCount(0);
+    await expect(page.locator('.source-item')).toHaveCount(1);
+    await expect(page.locator('.source-item')).toBeHidden();
+    const bar = await page.locator('.top-bar').boundingBox(), button = await settings.boundingBox();
+    expect(button.height).toBeGreaterThanOrEqual(44);
+    expect(button.x + button.width).toBeLessThanOrEqual(viewport.width);
+    expect(button.y + button.height).toBeLessThanOrEqual(bar.y + bar.height);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal overflow').toBe(true);
+
+    // Keyboard: Settings opens a right-side drawer with focus on its visible close control.
+    await settings.focus();
+    await page.keyboard.press('Enter');
+    await expect(drawer).toBeVisible();
+    const close = drawer.getByRole('button', { name: 'Close settings', exact: true });
+    await expect(close).toBeVisible();
+    await expect(close).toBeFocused();
+    const panel = await drawer.boundingBox();
+    expect(Math.abs(panel.x + panel.width - viewport.width)).toBeLessThanOrEqual(1);
+    expect(panel.y).toBeLessThanOrEqual(1);
+    expect(panel.height).toBeGreaterThanOrEqual(viewport.height - 1);
+    if (viewport.width > 650) expect(panel.width).toBeLessThan(viewport.width);
+    else expect(panel.width).toBeGreaterThanOrEqual(viewport.width - 1);
+    const section = drawer.getByRole('region', { name: 'Sources', exact: true });
+    await expect(section.getByRole('heading', { name: 'Sources', exact: true })).toBeVisible();
+    // The drawer is modal: the page behind it cannot be reached with Tab.
+    await tab(page);
+    await expect(section.getByLabel('Show disabled sources')).toBeFocused();
+    expect(await page.evaluate(() => document.querySelector('main').contains(document.activeElement))).toBe(false);
+    expect(await page.evaluate(() => getComputedStyle(document.body).overflow)).toBe('hidden');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal overflow').toBe(true);
+    expect(await drawer.evaluate(node => node.scrollWidth <= node.clientWidth), 'drawer has no horizontal overflow').toBe(true);
+
+    // Rows, check history with retrieval hints, interval and management controls with their existing IDs.
+    const item = section.locator('.source-item').filter({ has: page.getByRole('button', { name: 'Drawer workspace', exact: true }) });
+    await expect(item).toHaveAttribute('data-source-id', id);
+    await item.getByRole('button', { name: 'Drawer workspace', exact: true }).click();
+    const detail = section.getByRole('region', { name: 'Check history: Drawer workspace' });
+    await expect(detail.locator('.source-hints-text')).toHaveText('Pinned messages only.');
+    await expect(detail).toContainText('No check attempts recorded.');
+    await expect(item.getByLabel('Check interval: Drawer workspace')).toBeVisible();
+    await expect(item.getByRole('button', { name: 'Disable: Drawer workspace' })).toBeVisible();
+    await expect(section.getByRole('button', { name: 'Add source' })).toBeVisible();
+    await screenshot(page, { path: test.info().outputPath('settings-drawer.png') });
+
+    // Escape in the delete confirmation closes only the confirmation and keeps the drawer open.
+    await item.getByRole('button', { name: 'Delete: Drawer workspace' }).click();
+    const confirm = page.getByRole('dialog', { name: 'Delete source?' });
+    await expect(confirm).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(confirm).toBeHidden();
+    await expect(drawer).toBeVisible();
+    await expect(item.getByRole('button', { name: 'Delete: Drawer workspace' })).toBeFocused();
+
+    // Escape closes the drawer and returns focus to Settings.
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+    await expect(settings).toBeFocused();
+    expect(await page.evaluate(() => getComputedStyle(document.body).overflow)).not.toBe('hidden');
+
+    // The visible close control does the same; the drawer keeps its expanded state.
+    await settings.click();
+    await expect(close).toBeFocused();
+    await expect(detail).toBeVisible();
+    await close.click();
+    await expect(drawer).toBeHidden();
+    await expect(settings).toBeFocused();
+
+    // On desktop, a click on the backdrop beside the drawer also closes it.
+    if (viewport.width > 650) {
+      await settings.click();
+      await expect(drawer).toBeVisible();
+      await page.mouse.click(20, viewport.height / 2);
+      await expect(drawer).toBeHidden();
+      await expect(settings).toBeFocused();
+    }
+
+    // Czech labels: the existing source labels plus the Settings entry and its close control.
+    await page.locator('#locale').selectOption('cs');
+    const nastaveni = page.locator('.top-bar').getByRole('button', { name: 'Nastavení', exact: true });
+    await expect(nastaveni).toHaveText('Nastavení');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal overflow').toBe(true);
+    await nastaveni.click();
+    const csDrawer = page.getByRole('dialog', { name: 'Nastavení', exact: true });
+    await expect(csDrawer.getByRole('button', { name: 'Zavřít nastavení', exact: true })).toBeFocused();
+    await expect(csDrawer.getByRole('region', { name: 'Zdroje', exact: true })).toContainText('Drawer workspace');
+    await page.keyboard.press('Escape');
+    await expect(csDrawer).toBeHidden();
+    await expect(nastaveni).toBeFocused();
+    expect(errors).toEqual([]);
+    expect(external).toEqual([]);
+  } finally { await context.close(); await mf.dispose(); }
 });

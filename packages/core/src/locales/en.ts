@@ -69,6 +69,8 @@ const en = {
   "detail": "Task details",
   "closeDetail": "Close details",
   "close": "Close",
+  "settings": "Settings",
+  "closeSettings": "Close settings",
   "language": "Interface language",
   "languageEn": "English",
   "languageCs": "Czech",

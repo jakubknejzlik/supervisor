@@ -240,11 +240,10 @@ label{gap:4px;font-size:.8125rem}
 .attachment-preview dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: .35rem 1rem; }
 .attachment-preview dd { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 600px) { .attachment-row { grid-template-columns: minmax(0,1fr); } .attachment-actions { grid-column: 1; grid-row: auto; } }
-.sources{margin-top:28px;background:var(--surface);border:1px solid var(--line);border-radius:13px;padding:22px 26px}
 .sources-header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap}
-.sources h2{margin:0;font-size:1.15rem;letter-spacing:-.015em}.sources-intro{margin:6px 0 0;color:var(--muted);font-size:.875rem}
+.sources h3{margin:0;font-size:1.05rem;letter-spacing:-.015em}.sources-intro{margin:6px 0 0;color:var(--muted);font-size:.875rem}
 .source-list{list-style:none;margin:14px 0 0;padding:0}
-.source-item{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,2fr) auto;gap:10px 18px;align-items:start;padding:14px 0;border-top:1px solid var(--line)}
+.source-item{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:10px 18px;align-items:start;padding:14px 0;border-top:1px solid var(--line)}
 .source-item.disabled{opacity:.8}
 .source-main{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 .source-name{padding:0;background:none;border:0;color:var(--accent);font-weight:650;font-size:.94rem;text-align:left;overflow-wrap:anywhere}.source-name:hover{text-decoration:underline}
@@ -253,11 +252,11 @@ label{gap:4px;font-size:.8125rem}
 .source-coverage time,.source-attempts time,.source-last-success time{font-variant-numeric:tabular-nums;font-weight:600}
 .result-success{background:var(--done-bg);color:var(--done-ink)}.result-incomplete{background:var(--review-bg);color:var(--review-ink)}.result-failed{background:var(--dependency-bg);color:var(--dependency-ink)}
 .source-reason{font-weight:600}.source-note,.source-hint{color:var(--muted)}
-.source-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.source-actions{grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-start}
 .source-button{min-height:36px;padding:6px 12px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--ink);font-size:.8125rem;font-weight:600}
 .source-button:hover{background:var(--hover)}.source-button.danger{color:var(--dependency-ink);border-color:var(--dependency-ink)}
 .source-detail{grid-column:1/-1;padding:12px 14px;border-radius:9px;background:var(--head);font-size:.8125rem}
-.source-detail h3{margin:0 0 8px;font-size:.875rem}.source-detail p{margin:8px 0 0}
+.source-detail h4{margin:0 0 8px;font-size:.875rem}.source-detail p{margin:8px 0 0}
 .source-attempts{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:5px;overflow-wrap:anywhere}
 .sources-empty{color:var(--muted);font-size:.875rem;margin:14px 0 0}
 .source-form{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}
@@ -273,4 +272,30 @@ textarea:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
 .confirm-dialog{width:min(480px,calc(100% - 32px));padding:22px 24px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--ink);box-shadow:0 20px 80px #18253d40}
 .confirm-dialog::backdrop{background:#18253d99}.confirm-dialog h2{margin:0 0 10px;font-size:1.1rem}.confirm-dialog p{margin:0;line-height:1.55;font-size:.875rem;overflow-wrap:anywhere}
 .confirm-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:18px;flex-wrap:wrap}
-@media(max-width:650px){.sources{padding:18px 16px;margin-top:20px}.source-item{grid-template-columns:minmax(0,1fr)}.source-coverage{grid-template-columns:minmax(0,1fr)}.source-actions{justify-content:flex-start}}
+@media(max-width:650px){.source-item{grid-template-columns:minmax(0,1fr)}.source-coverage{grid-template-columns:minmax(0,1fr)}.source-actions{justify-content:flex-start}}
+
+/* Settings: header entry and a right-side drawer holding the source registry. */
+.header-actions{display:flex;align-items:center;gap:10px;min-width:0}
+/* Only the update indicator gives way (it ellipsizes) when the row is tight. */
+.header-actions .preferences{flex-shrink:1;min-width:0}
+.settings-button{display:inline-flex;flex-shrink:0;align-items:center;gap:7px;height:44px;padding:0 12px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--ink);font-size:.8125rem;font-weight:600;white-space:nowrap}
+.settings-button svg{width:18px;height:18px;flex-shrink:0}
+.settings-button:hover{background:var(--hover)}
+.settings-open{overflow:hidden}
+.settings-drawer{position:fixed;inset:0 0 0 auto;margin:0;padding:0;width:min(760px,100%);max-width:100%;height:100dvh;max-height:100dvh;border:0;border-inline-start:1px solid var(--line);background:var(--surface);color:var(--ink);box-shadow:-12px 0 48px #18253d40}
+.settings-drawer[open]{display:flex;flex-direction:column}
+.settings-drawer::backdrop{background:#18253d99}
+.settings-header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 16px 16px 24px;border-bottom:1px solid var(--line);flex-shrink:0}
+.settings-header h2{margin:0;font-size:1.25rem;font-weight:650;letter-spacing:-.02em}
+#settings-close{font-size:1.75rem;line-height:1;font-weight:400}
+.settings-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:20px 24px 32px}
+@media(max-width:650px){
+.header-actions{gap:6px}
+.settings-button{gap:5px;padding:0 9px;font-size:.75rem}
+.settings-drawer{width:100%;border:0}
+.settings-header{padding:calc(12px + env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) 12px max(16px,env(safe-area-inset-left))}
+.settings-header h2{font-size:1.0625rem}
+.settings-body{padding:16px max(16px,env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+}
+/* Narrow header with an update indicator: Settings keeps its icon, accessible name and tooltip. */
+@media(max-width:480px){.header-actions:has(.release-indicator) .settings-button{width:44px;justify-content:center;padding:0}.header-actions:has(.release-indicator) .settings-button span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}}

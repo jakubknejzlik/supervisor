@@ -754,6 +754,29 @@ if (typeof document !== 'undefined') {
     updateStates();
   }
   function setStatus(node, key) { node.dataset.i18n = key; node.textContent = t(key); }
+  // Settings drawer: a modal dialog keeps focus inside, closes on Escape, its close
+  // control or the backdrop, and always returns focus to the Settings button.
+  // The entry stays hidden until the loaded snapshot can fill the drawer.
+  const settingsDialog = $('settings-dialog'), settingsOpen = $('settings-open');
+  settingsOpen.hidden = false;
+  settingsOpen.addEventListener('click', () => {
+    if (settingsDialog.open) return;
+    settingsDialog.showModal(); document.body.classList.add('settings-open');
+    $('settings-close').focus({ preventScroll: true });
+  });
+  const closeSettings = () => { if (settingsDialog.open) settingsDialog.close(); };
+  settingsDialog.addEventListener('close', () => {
+    document.body.classList.remove('settings-open');
+    settingsOpen.focus({ preventScroll: true });
+  });
+  $('settings-close').addEventListener('click', closeSettings);
+  let settingsBackdrop = false;
+  const outsideSettings = event => {
+    const rect = settingsDialog.getBoundingClientRect();
+    return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
+  };
+  settingsDialog.addEventListener('pointerdown', event => { settingsBackdrop = event.target === settingsDialog && outsideSettings(event); });
+  settingsDialog.addEventListener('click', event => { if (settingsBackdrop && event.target === settingsDialog && outsideSettings(event)) closeSettings(); settingsBackdrop = false; });
   // Source settings: manual add, enable/disable, check interval and confirmed delete. Writes go
   // through the authenticated JSON API; the live snapshot then re-renders.
   const sourceList = $('source-list'), showDisabledSources = $('show-disabled-sources');
@@ -809,7 +832,7 @@ if (typeof document !== 'undefined') {
   }
   function sourceHintsSection(source) {
     const wrap = el('div', undefined, 'source-hints');
-    wrap.append(el('h3', t('sourceHintsHeading')));
+    wrap.append(el('h4', t('sourceHintsHeading')));
     const hints = typeof source.hints === 'string' && source.hints ? source.hints : null;
     // Plain text only: textContent never parses HTML-like hints.
     wrap.append(hints ? el('p', hints, 'source-hints-text') : el('p', t('sourceNoHints'), 'source-hint'));
@@ -845,7 +868,7 @@ if (typeof document !== 'undefined') {
     const box = el('div', undefined, 'source-detail'); box.id = id;
     box.setAttribute('role', 'region'); box.setAttribute('aria-label', t('sourceDetailFor', { name: source.name }));
     box.append(sourceHintsSection(source));
-    box.append(el('h3', t('sourceAttempts')));
+    box.append(el('h4', t('sourceAttempts')));
     const attempts = Array.isArray(source.attempts) ? source.attempts.slice(0, SOURCE_ATTEMPTS_SHOWN) : [];
     if (attempts.length) {
       const list = el('ol', undefined, 'source-attempts');

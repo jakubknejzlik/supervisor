@@ -623,7 +623,8 @@ handoff. Hint text never enters the audit trail;
 ### Dashboard source settings
 
 Sources are added, disabled, re-enabled, given a check interval and deleted in the dashboard, not
-through MCP. The check mode is set through the same routes. These authenticated JSON routes require `supervisor:write`, a JSON
+through MCP. In the dashboard they are managed under **Settings** in the header, which opens a
+side drawer with the Sources section; the main dashboard does not list them. The check mode is set through the same routes. These authenticated JSON routes require `supervisor:write`, a JSON
 `Content-Type`, and reject a cross-site `Sec-Fetch-Site` or foreign `Origin`:
 
 | Route | Body | Success |

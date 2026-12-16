@@ -11,6 +11,7 @@ declare global {
     'waiting-you': HTMLInputElement;
     published: HTMLTimeElement;
     'record-dialog': HTMLDialogElement;
+    'settings-dialog': HTMLDialogElement;
     'show-disabled-sources': HTMLInputElement;
     'source-form': HTMLFormElement;
     'source-type': HTMLInputElement;

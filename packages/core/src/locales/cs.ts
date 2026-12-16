@@ -70,6 +70,8 @@ const cs = {
   "detail": "Detail úkolu",
   "closeDetail": "Zavřít detail",
   "close": "Zavřít",
+  "settings": "Nastavení",
+  "closeSettings": "Zavřít nastavení",
   "language": "Jazyk rozhraní",
   "languageEn": "Angličtina",
   "languageCs": "Čeština",

@@ -18,20 +18,26 @@
     <header class="page-header">
       <div class="top-bar">
         <div class="brand"><span class="brand-icon" aria-hidden="true">S</span><span class="brand-name" data-i18n="brand"></span><span class="private" data-i18n="private"></span></div>
-        <div class="preferences">
-          <div class="locale-control">
-            <select id="locale" aria-label="" data-i18n-aria-label="language"><option value="en" data-i18n="enControl"></option><option value="cs" data-i18n="csControl"></option></select>
-            <svg class="locale-chevron control-chevron" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg>
+        <div class="header-actions">
+          <div class="preferences">
+            <div class="locale-control">
+              <select id="locale" aria-label="" data-i18n-aria-label="language"><option value="en" data-i18n="enControl"></option><option value="cs" data-i18n="csControl"></option></select>
+              <svg class="locale-chevron control-chevron" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg>
+            </div>
+            <div class="theme-control" data-theme-choice="system">
+              <span class="theme-visual" aria-hidden="true">
+                <svg data-theme-icon="light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+                <svg data-theme-icon="dark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></svg>
+                <svg data-theme-icon="system" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="13" rx="2"/><path d="M12 16v5m-4 0h8"/></svg>
+                <svg class="theme-chevron control-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg>
+              </span>
+              <select id="theme" aria-label="" data-i18n-aria-label="theme"><option value="light" data-i18n="themeLight"></option><option value="dark" data-i18n="themeDark"></option><option value="system" data-i18n="themeSystem"></option></select>
+            </div>
           </div>
-          <div class="theme-control" data-theme-choice="system">
-            <span class="theme-visual" aria-hidden="true">
-              <svg data-theme-icon="light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
-              <svg data-theme-icon="dark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></svg>
-              <svg data-theme-icon="system" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="13" rx="2"/><path d="M12 16v5m-4 0h8"/></svg>
-              <svg class="theme-chevron control-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg>
-            </span>
-            <select id="theme" aria-label="" data-i18n-aria-label="theme"><option value="light" data-i18n="themeLight"></option><option value="dark" data-i18n="themeDark"></option><option value="system" data-i18n="themeSystem"></option></select>
-          </div>
+          <button id="settings-open" class="settings-button" type="button" title="" data-i18n-title="settings" aria-haspopup="dialog" aria-controls="settings-dialog" hidden>
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+            <span data-i18n="settings"></span>
+          </button>
         </div>
       </div>
       <div id="release-panel" class="release-panel" hidden><p id="release-panel-message"></p><div id="release-panel-links"></div></div>
@@ -66,27 +72,35 @@
         <div id="empty" class="empty" hidden><h2 data-i18n="emptyTitle"></h2><p id="empty-help" data-i18n="emptyHelp"></p><button type="button" class="text-button" id="show-completed" hidden data-i18n="includeDone"></button></div>
       </div>
     </section>
-    <section class="sources" id="sources" aria-labelledby="sources-heading">
-      <div class="sources-header">
-        <div><h2 id="sources-heading" data-i18n="sourcesHeading"></h2><p class="sources-intro" data-i18n="sourcesIntro"></p></div>
-        <label class="checkbox-label"><input id="show-disabled-sources" type="checkbox"><span data-i18n="showDisabledSources"></span></label>
-      </div>
-      <ul id="source-list" class="source-list"></ul>
-      <p id="sources-empty" class="sources-empty" hidden></p>
-      <form id="source-form" class="source-form">
-        <label><span data-i18n="sourceType"></span><input id="source-type" list="source-types" required pattern="[a-z][a-z0-9_\-]{0,31}" maxlength="32" autocomplete="off" spellcheck="false"></label>
-        <datalist id="source-types"><option value="slack"></option><option value="email"></option><option value="jira"></option><option value="github"></option></datalist>
-        <label><span data-i18n="sourceName"></span><input id="source-name" required maxlength="120" autocomplete="off"></label>
-        <label><span id="source-interval-label" data-i18n="sourceInterval"></span><select id="source-interval" aria-labelledby="source-interval-label"></select></label>
-        <div class="source-hints-field"><label><span data-i18n="sourceHints"></span><textarea id="source-hints" rows="3" maxlength="2000" autocomplete="off" aria-describedby="source-hints-help"></textarea></label><p id="source-hints-help" class="source-hint" data-i18n="sourceHintsHelp"></p></div>
-        <button type="submit" class="source-button" data-i18n="addSource"></button>
-      </form>
-      <p id="source-status" class="source-status" role="status" aria-live="polite"></p>
-    </section>
     <footer><p data-i18n="footerChecked"></p><p data-i18n="footerEvidence"></p><span id="build-version"></span><p id="release-notice" hidden></p><p><a href="/cdn-cgi/access/logout" data-i18n="signOut"></a></p></footer>
     <noscript><p class="empty" data-i18n="noscript"></p></noscript>
   </main>
   <p id="link-status" class="link-status" role="status" aria-live="polite"></p>
+  <dialog id="settings-dialog" class="settings-drawer" aria-labelledby="settings-title">
+    <header class="settings-header">
+      <h2 id="settings-title" data-i18n="settings"></h2>
+      <button id="settings-close" class="icon-button" type="button" aria-label="" data-i18n-aria-label="closeSettings" title="" data-i18n-title="close" autofocus><span aria-hidden="true">×</span></button>
+    </header>
+    <div class="settings-body">
+      <section class="sources" id="sources" aria-labelledby="sources-heading">
+        <div class="sources-header">
+          <div><h3 id="sources-heading" data-i18n="sourcesHeading"></h3><p class="sources-intro" data-i18n="sourcesIntro"></p></div>
+          <label class="checkbox-label"><input id="show-disabled-sources" type="checkbox"><span data-i18n="showDisabledSources"></span></label>
+        </div>
+        <ul id="source-list" class="source-list"></ul>
+        <p id="sources-empty" class="sources-empty" hidden></p>
+        <form id="source-form" class="source-form">
+          <label><span data-i18n="sourceType"></span><input id="source-type" list="source-types" required pattern="[a-z][a-z0-9_\-]{0,31}" maxlength="32" autocomplete="off" spellcheck="false"></label>
+          <datalist id="source-types"><option value="slack"></option><option value="email"></option><option value="jira"></option><option value="github"></option></datalist>
+          <label><span data-i18n="sourceName"></span><input id="source-name" required maxlength="120" autocomplete="off"></label>
+          <label><span id="source-interval-label" data-i18n="sourceInterval"></span><select id="source-interval" aria-labelledby="source-interval-label"></select></label>
+          <div class="source-hints-field"><label><span data-i18n="sourceHints"></span><textarea id="source-hints" rows="3" maxlength="2000" autocomplete="off" aria-describedby="source-hints-help"></textarea></label><p id="source-hints-help" class="source-hint" data-i18n="sourceHintsHelp"></p></div>
+          <button type="submit" class="source-button" data-i18n="addSource"></button>
+        </form>
+        <p id="source-status" class="source-status" role="status" aria-live="polite"></p>
+      </section>
+    </div>
+  </dialog>
   <dialog id="source-delete-dialog" class="confirm-dialog" aria-labelledby="source-delete-title" aria-describedby="source-delete-message">
     <h2 id="source-delete-title" data-i18n="deleteSourceTitle"></h2>
     <p id="source-delete-message"></p>
