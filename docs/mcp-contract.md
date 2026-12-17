@@ -47,6 +47,40 @@ uses it for every attention highlight, badge, count, ordering and filter; free
 text, headers, URL parameters and local storage cannot select the viewer. Writes
 cannot set `waitingOnYou`; read/write capabilities remain independent.
 
+## Open records and records waiting on you
+
+These are changes on main, not yet in a stable release.
+
+`list_records` accepts three optional filters so an agent never has to read the
+whole store to find current work:
+
+- `open: true` omits records whose `state` is `done`, the same rule
+  `list_supervision_items` uses. Records without a `state`, and any other state
+  (including legacy values such as `complete`), count as open.
+- `waitingOnYou: true` returns only records for which the `/api/data.json`
+  projection marks the authenticated caller as requested: `requestedFrom`
+  matched against the verified identity with the rules above, and `done`,
+  `paused`, `deferred` and `backlog` suppress requests. Both use the same shared
+  function, so the result equals the dashboard's "On you" set for the same
+  viewer. Free text such as `waitingOn` or `nextAction.who` is never used.
+- `updatedSince`, an ISO 8601 instant with `Z` or a UTC offset (for example
+  `2026-03-10T13:00:00+01:00`), returns only records whose `updatedAt` is at or
+  after that instant. A date without a time, a time without an offset or an
+  impossible date returns `invalid_arguments`.
+
+`false` or omission applies no filter. The filters combine with each other and
+with `prefix`, `category`, `sourceId` and `withoutSource`, are applied before
+`limit`, and keep ID order; calls without them return the same results as
+before. They only read: no record, audit row or store version is written.
+
+Use `open` and `waitingOnYou` instead of listing every record and filtering it
+client-side, and `updatedSince` with the time of the previous pass to read only
+the changes since then:
+
+```json
+{"tool": "list_records", "arguments": {"open": true, "waitingOnYou": true, "limit": 100}}
+```
+
 The store starts empty, accepts arbitrary record IDs and uses the stable singleton
 key `supervisor-store-v1` in a new namespace. There is no legacy import endpoint,
 service-token importer, automatic migration or private register dependency.
@@ -143,7 +177,9 @@ or null category values; neither injects a derived category into `data`.
 
 `list_records` accepts an optional `category` string with the same validation
 and trimming rules (no null); the source link filters are described under
-[Task links](#task-links). Explicit categories match exactly. Fallback records
+[Task links](#task-links), and `open`, `waitingOnYou` and `updatedSince` under
+[Open records and records waiting on you](#open-records-and-records-waiting-on-you).
+Explicit categories match exactly. Fallback records
 match when their folded key equals the folded filter. The optional literal ID
 `prefix` and category filters are combined before applying `limit`; results remain
 ordered by ID.
@@ -835,8 +871,8 @@ task's revision. Only an explicit `upsert_record` changes either field.
 (a registry UUID, also for a disabled or deleted source), or the tasks without a
 link with `withoutSource: true`. A task has no link when its stored `sourceId`
 is missing, `null` or not a string. Both filters return open and completed
-tasks, compare the stored value only, combine with `prefix` and `category`
-before `limit`, and keep ID order. Sending `sourceId` together with
+tasks, compare the stored value only, combine with `prefix`, `category`,
+`open`, `waitingOnYou` and `updatedSince` before `limit`, and keep ID order. Sending `sourceId` together with
 `withoutSource: true` returns `invalid_arguments`.
 
 ```json

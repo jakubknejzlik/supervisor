@@ -20,6 +20,13 @@ server's tool schemas and say that the contract was not read.
   Optional `sourceId` lists the open and completed tasks linked to one registry
   source (also a disabled or deleted one); `withoutSource: true` lists tasks
   without a source link, such as tasks created before the registry.
+  To find current work, use `open: true` (omits `done` records) and
+  `waitingOnYou: true` (only records whose `requestedFrom` names you, by the
+  dashboard's "On you" rule) instead of reading the whole store and filtering it
+  yourself; add `updatedSince` (an ISO 8601 instant with offset) to read only
+  records changed since your last pass. These filters combine with the others
+  before `limit`. If the connected server's `list_records` schema lacks them,
+  say so before falling back to a full read.
 - `get_record`: read an exact `id` and its current `rev` before changing it.
 - `upsert_record`: send `id`, `expectedRev` and a shallow `patch`. Use
   `expectedRev: 0` only for a new record. Omitted fields stay unchanged; nested
@@ -40,7 +47,8 @@ no delete tool. Follow the user's authorized task scope. After a mutation, read
 the record back and report its actual state. Do not infer who is waiting from
 free text: `requestedFrom` uses verified principals, and `waitingOnYou` is a
 viewer projection from the authenticated dashboard API, not a writable field or
-a field guaranteed by MCP record reads.
+a field guaranteed by MCP record reads. `list_records {waitingOnYou: true}`
+selects the same records for your verified identity on the server.
 
 ## Side-chat workflow
 

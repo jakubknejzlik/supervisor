@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { generateKeyPair } from 'jose';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { fixture, actor } from './fixture.mjs';
+import { fixture, actor, issuer } from './fixture.mjs';
 import { runtime } from './runtime.mjs';
 import { readFileSync } from 'node:fs';
 import { followUpStatus } from '@supervisor/core/next-action';
@@ -521,6 +521,75 @@ describe('SQLite DO via real MCP SDK', () => {
       expect(stranger.status).toBe(403);
       expect(await stranger.json()).toEqual({ error: 'forbidden' });
     } finally { await w?.close(); await c.close(); await reader.close(); await writeOnly.dispose(); await instance.dispose(); }
+  });
+  it('filters list_records to open records and records waiting on the verified caller, matching the dashboard', async () => {
+    const instance = await runtime(keys.jwks);
+    const origin = await instance.ready;
+    const subject = crypto.randomUUID(), other = crypto.randomUUID();
+    const assertion = await keys.token({ sub: subject });
+    const open = async jwt => {
+      const c = new Client({ name: 'list-filters', version: '1' });
+      await c.connect(new StreamableHTTPClientTransport(new URL('/mcp', origin), { requestInit: { headers: { 'Cf-Access-Jwt-Assertion': jwt } } }));
+      return c;
+    };
+    const c = await open(assertion);
+    const readerJwt = await keys.token({ email: 'reader@example.invalid', sub: subject });
+    const reader = await open(readerJwt), emailOnly = await open(token);
+    try {
+      const listed = (await c.listTools()).tools.find(t => t.name === 'list_records');
+      expect(Object.keys(listed.inputSchema.properties)).toEqual(expect.arrayContaining(['open', 'waitingOnYou', 'updatedSince']));
+      expect(listed.description).toContain('waitingOnYou');
+      const bySubject = [{ issuer, sub: subject }], byEmail = [{ email: actor }];
+      const seed = {
+        'synthetic:lf-a-stateless': {},
+        'synthetic:lf-b-subject': { state: 'in_progress', requestedFrom: bySubject },
+        'synthetic:lf-c-email': { state: 'in_progress', requestedFrom: byEmail },
+        'synthetic:lf-d-other': { state: 'in_progress', requestedFrom: [{ issuer, sub: other }, { email: 'other@example.invalid' }] },
+        'synthetic:lf-e-paused': { state: 'paused', requestedFrom: bySubject },
+        'synthetic:lf-f-backlog': { state: 'backlog', requestedFrom: byEmail },
+        'synthetic:lf-g-deferred': { state: 'deferred', requestedFrom: bySubject },
+        'synthetic:lf-h-done': { state: 'done', requestedFrom: bySubject },
+        'synthetic:lf-i-free-text': { state: 'in_progress', waitingOn: actor, nextAction: { text: 'Answer', who: actor, isViewer: true } },
+      };
+      const created = [];
+      for (const [id, patch] of Object.entries(seed)) {
+        const result = await tool('upsert_record', { id, expectedRev: 0, patch }, c);
+        expect(result.failed).toBe(false); created.push(result.value);
+      }
+      const snapshot = jwt => instance.dispatchFetch(new URL('/api/data.json', origin), { headers: { 'Cf-Access-Jwt-Assertion': jwt } }).then(r => r.json());
+      const before = await snapshot(assertion);
+      const audits = (await tool('get_audit', {}, c)).value;
+      const ids = async (args, client = c) => { const result = await tool('list_records', args, client); expect(result.failed).toBe(false); return result.value.map(r => r.id); };
+
+      expect(await ids({ open: true })).toEqual(created.filter(r => r.data.state !== 'done').map(r => r.id));
+      expect(await ids({ waitingOnYou: true })).toEqual(['synthetic:lf-b-subject', 'synthetic:lf-c-email']);
+      // Subject principal only, email-only principal only, and both: MCP equals the dashboard "On you" set.
+      for (const [viewer, jwt] of [[c, assertion], [reader, readerJwt], [emailOnly, token]]) {
+        const onYou = (await snapshot(jwt)).records.filter(r => r.waitingOnYou).map(r => r.id);
+        expect(await ids({ waitingOnYou: true }, viewer)).toEqual(onYou);
+        expect(await ids({ open: true, waitingOnYou: true }, viewer)).toEqual(onYou);
+      }
+      expect(await ids({ waitingOnYou: true }, reader)).toEqual(['synthetic:lf-b-subject']);
+      expect(await ids({ waitingOnYou: true }, emailOnly)).toEqual(['synthetic:lf-c-email']);
+      expect(await ids({ open: true, waitingOnYou: true, prefix: 'synthetic:lf-c', limit: 1 })).toEqual(['synthetic:lf-c-email']);
+      expect(await ids({ waitingOnYou: true, withoutSource: true, limit: 1 })).toEqual(['synthetic:lf-b-subject']);
+
+      const last = created.at(-1);
+      expect(await ids({ updatedSince: last.updatedAt })).toEqual(created.filter(r => r.updatedAt >= last.updatedAt).map(r => r.id));
+      expect(await ids({ updatedSince: last.updatedAt })).toContain(last.id);
+      expect(await ids({ updatedSince: new Date(Date.parse(last.updatedAt) + 1).toISOString() })).toEqual([]);
+      expect(await ids({ updatedSince: '2000-01-01T01:00:00+01:00' })).toEqual(created.map(r => r.id));
+      for (const updatedSince of ['yesterday', '2026-03-10', '2026-02-30T00:00:00Z']) {
+        expect(await tool('list_records', { updatedSince }, c)).toEqual({ failed: true, value: { error: 'invalid_arguments' } });
+      }
+      expect(await ids({})).toEqual(created.map(r => r.id));
+
+      // Read-only: no record, audit row or store version changes.
+      const after = await snapshot(assertion);
+      expect(after.version).toBe(before.version);
+      expect(after.records.map(r => [r.id, r.rev, r.updatedAt])).toEqual(before.records.map(r => [r.id, r.rev, r.updatedAt]));
+      expect((await tool('get_audit', {}, c)).value).toEqual(audits);
+    } finally { await c.close(); await reader.close(); await emailOnly.close(); await instance.dispose(); }
   });
   it('literal prefix + limit filtering and dashboard data show synthetic rows live', async () => {
     await create('synthetic:percent%'); await create('synthetic:percent-other');

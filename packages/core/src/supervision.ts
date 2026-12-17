@@ -31,6 +31,9 @@ export type SupervisionItem = {
   reasons: SupervisionReason[];
 };
 
+/** Every record except a completed one is open; a missing or other state counts as open. */
+export const isOpen = (data: Record<string, unknown>) => data.state !== 'done';
+
 const nonblank = (value: unknown) => typeof value === 'string' && value.trim().length > 0;
 const usableLabel = (value: unknown) => { const parsed = linkLabel.safeParse(value); return parsed.success ? parsed.data : null; };
 const due = (value: string | null, now: number) => value !== null && Date.parse(value) <= now;
@@ -43,7 +46,7 @@ const due = (value: string | null, now: number) => value !== null && Date.parse(
  */
 export function supervisionItem(record: RecordValue, now: number, timezone = 'UTC', viewer?: Identity): SupervisionItem | null {
   const data = record.data;
-  if (data.state === 'done') return null;
+  if (!isOpen(data)) return null;
   const follow = followUpStatus(data);
   const reasons: SupervisionReason[] = [];
   const nextCheckAt = follow?.nextCheckAt ?? null, lastReminderAt = follow?.lastReminderAt ?? null;

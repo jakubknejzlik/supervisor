@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dashboardData } from '../src/dashboard.ts';
 import { SupervisorLive, compareRecords } from '../../dashboard/src/app.js';
@@ -316,5 +317,123 @@ describe('list_supervision_items', () => {
       expect(await call(args)).toEqual({ error: { error: 'invalid_arguments' } });
     }
     expect(exec.mock.calls.filter(([query]) => /FROM records/.test(query))).toEqual([]);
+  });
+});
+
+describe('list_records open, waitingOnYou and updatedSince filters', () => {
+  const issuer = 'https://synthetic.example';
+  const viewer = { issuer, sub: crypto.randomUUID(), email: 'viewer@example.invalid', clientId: null, capabilities: ['supervisor:read'] };
+  const other = crypto.randomUUID(), source = crypto.randomUUID();
+  const bySubject = [{ issuer, sub: viewer.sub }], byEmail = [{ email: 'VIEWER@example.invalid' }];
+  const rows = {
+    'a:stateless': { name: 'No state', category: 'Ops' },
+    'b:progress-subject': { state: 'in_progress', requestedFrom: bySubject, sourceId: source },
+    'c:progress-email': { state: 'in_progress', requestedFrom: byEmail },
+    'd:progress-other': { state: 'in_progress', requestedFrom: [{ issuer, sub: other }, { email: 'other@example.invalid' }] },
+    'e:subject-mismatch': { requestedFrom: [{ issuer, sub: other, email: viewer.email }] },
+    'f:paused': { state: 'paused', requestedFrom: bySubject },
+    'g:backlog': { state: 'backlog', requestedFrom: byEmail },
+    'h:deferred': { state: 'deferred', requestedFrom: bySubject },
+    'i:done': { state: 'done', requestedFrom: bySubject, category: 'Ops' },
+    'j:done-plain': { state: 'done', sourceId: source },
+    'k:legacy-state': { state: 'complete', requestedFrom: byEmail },
+    'l:free-text': { state: 'in_progress', waitingOn: viewer.email, nextAction: { text: 'Answer', who: viewer.email, isViewer: true } },
+    'm:invalid-list': { requestedFrom: viewer.email },
+    'n:null-state': { state: null },
+  };
+  const updated = { 'a:stateless': '2026-03-10T11:59:59.999Z', 'b:progress-subject': '2026-03-10T12:00:00.000Z', 'c:progress-email': '2026-03-10T12:00:00.001Z' };
+  let store, exec, db;
+  beforeEach(() => {
+    ({ store, exec, db } = fixture(rows, []));
+    db.prepare('UPDATE records SET updatedAt = ?').run('2026-03-01T00:00:00.000Z');
+    for (const [id, at] of Object.entries(updated)) db.prepare('UPDATE records SET updatedAt = ? WHERE id = ?').run(at, id);
+  });
+  const list = async (args, who = viewer) => {
+    const result = JSON.parse(await store.call('list_records', args, who));
+    return result.error ?? result.value.map(record => record.id);
+  };
+  const dump = () => ({
+    records: db.prepare('SELECT * FROM records ORDER BY id').all(),
+    audit: db.prepare('SELECT count(*) AS n FROM audit').get().n,
+    version: db.prepare('SELECT version FROM store_state').get().version,
+  });
+  const all = Object.keys(rows);
+
+  it('open: true returns exactly the records whose state is not done, stateless and legacy states included', async () => {
+    expect(await list({ open: true })).toEqual(all.filter(id => rows[id].state !== 'done'));
+    expect(await list({ open: true })).toEqual(['a:stateless', 'b:progress-subject', 'c:progress-email', 'd:progress-other', 'e:subject-mismatch', 'f:paused', 'g:backlog', 'h:deferred', 'k:legacy-state', 'l:free-text', 'm:invalid-list', 'n:null-state']);
+  });
+
+  it('waitingOnYou: true matches the dashboard projection for the same viewer, including suppressing states', async () => {
+    expect(await list({ waitingOnYou: true })).toEqual(['b:progress-subject', 'c:progress-email', 'k:legacy-state']);
+    const emailOnly = { ...viewer, sub: crypto.randomUUID() };
+    const stranger = { ...viewer, sub: crypto.randomUUID(), email: 'stranger@example.invalid' };
+    for (const who of [viewer, emailOnly, stranger]) {
+      const projected = dashboardData(await store.dashboard(), who).records.filter(record => record.waitingOnYou).map(record => record.id);
+      expect(await list({ waitingOnYou: true }, who)).toEqual(projected);
+    }
+    expect(await list({ waitingOnYou: true }, emailOnly)).toEqual(['c:progress-email', 'k:legacy-state']);
+    expect(await list({ waitingOnYou: true }, stranger)).toEqual([]);
+  });
+
+  it('updatedSince keeps records updated at or after the instant, honoring offsets', async () => {
+    for (const since of ['2026-03-10T12:00:00Z', '2026-03-10T12:00:00.000Z', '2026-03-10T13:00:00+01:00', '2026-03-10T11:00:00-01:00']) {
+      expect(await list({ updatedSince: since })).toEqual(['b:progress-subject', 'c:progress-email']);
+    }
+    expect(await list({ updatedSince: '2026-03-10T12:00:00.001Z' })).toEqual(['c:progress-email']);
+    expect(await list({ updatedSince: '2026-03-10T11:59:59.999Z' })).toEqual(['a:stateless', 'b:progress-subject', 'c:progress-email']);
+    expect(await list({ updatedSince: '2000-01-01T00:00:00Z' })).toEqual(all);
+    expect(await list({ updatedSince: '2026-03-10T12:00:00.002Z' })).toEqual([]);
+  });
+
+  it('rejects an invalid updatedSince with invalid_arguments without reading records', async () => {
+    for (const updatedSince of ['', 'yesterday', '2026-03-10', '2026-03-10T12:00:00', '2026-02-30T00:00:00Z', '2026-13-01T00:00:00Z', `2026-03-10T12:00:00Z${' '.repeat(100)}`, 42, null]) {
+      expect(await list({ updatedSince })).toEqual({ error: 'invalid_arguments' });
+    }
+    for (const flag of ['open', 'waitingOnYou']) for (const value of ['true', 1, null]) expect(await list({ [flag]: value })).toEqual({ error: 'invalid_arguments' });
+    expect(exec.mock.calls.filter(([query]) => /FROM records/.test(query))).toEqual([]);
+  });
+
+  it('combines with prefix, category, source links and each other before limit, keeping ID order', async () => {
+    expect(await list({ open: true, waitingOnYou: true })).toEqual(['b:progress-subject', 'c:progress-email', 'k:legacy-state']);
+    expect(await list({ waitingOnYou: true, limit: 2 })).toEqual(['b:progress-subject', 'c:progress-email']);
+    expect(await list({ open: true, limit: 3 })).toEqual(['a:stateless', 'b:progress-subject', 'c:progress-email']);
+    expect(await list({ open: true, prefix: 'j' })).toEqual([]);
+    expect(await list({ waitingOnYou: true, prefix: 'c' })).toEqual(['c:progress-email']);
+    expect(await list({ open: true, category: 'Ops' })).toEqual(['a:stateless']);
+    expect(await list({ open: true, sourceId: source })).toEqual(['b:progress-subject']);
+    expect(await list({ waitingOnYou: true, withoutSource: true })).toEqual(['c:progress-email', 'k:legacy-state']);
+    expect(await list({ waitingOnYou: true, updatedSince: '2026-03-10T12:00:00.001Z' })).toEqual(['c:progress-email']);
+    expect(await list({ open: true, waitingOnYou: true, updatedSince: '2026-03-10T12:00:00Z', withoutSource: true, limit: 1 })).toEqual(['c:progress-email']);
+    expect(await list({ open: true, sourceId: source, withoutSource: true })).toEqual({ error: 'invalid_arguments' });
+  });
+
+  it('keeps calls without the new arguments, or with false flags, unchanged', async () => {
+    expect(await list({})).toEqual(all);
+    expect(await list({ open: false, waitingOnYou: false })).toEqual(all);
+    expect(await list({ limit: 2 })).toEqual(['a:stateless', 'b:progress-subject']);
+    expect(await list({ prefix: 'b' })).toEqual(['b:progress-subject']);
+    expect(await list({ category: 'Ops' })).toEqual(['a:stateless', 'i:done']);
+    expect(await list({ sourceId: source })).toEqual(['b:progress-subject', 'j:done-plain']);
+    expect(await list({ withoutSource: true, limit: 2 })).toEqual(['a:stateless', 'c:progress-email']);
+    const full = JSON.parse(await store.call('list_records', {}, viewer)).value;
+    expect(full[0]).toEqual({ id: 'a:stateless', data: rows['a:stateless'], rev: 1, checkedAt: null, updatedAt: updated['a:stateless'] });
+  });
+
+  it('documents the filters and tells agents to use them instead of reading the whole store', () => {
+    const flat = path => readFileSync(path, 'utf8').replace(/\s+/g, ' ');
+    const contract = flat('docs/mcp-contract.md'), skill = flat('skills/supervisor/SKILL.md');
+    for (const text of [contract, skill]) for (const name of ['`open: true`', '`waitingOnYou: true`', '`updatedSince`']) expect(text).toContain(name);
+    expect(contract).toContain('Use `open` and `waitingOnYou` instead of listing every record');
+    expect(contract).toContain('equals the dashboard\'s "On you" set');
+    expect(skill).toContain('instead of reading the whole store');
+  });
+
+  it('never writes a record, audit row or store version', async () => {
+    const before = dump();
+    exec.mockClear();
+    for (const args of [{ open: true }, { waitingOnYou: true }, { updatedSince: '2026-03-10T12:00:00Z' }, { open: true, waitingOnYou: true, updatedSince: '2026-03-10T12:00:00Z' }, { updatedSince: 'invalid' }]) await list(args);
+    expect(exec.mock.calls.every(([query]) => /^\s*SELECT\b/i.test(query))).toBe(true);
+    expect(dump()).toEqual(before);
   });
 });

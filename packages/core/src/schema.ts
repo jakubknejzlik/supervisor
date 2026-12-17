@@ -30,8 +30,11 @@ export const schemas = {
   remove_task_relationship: relationship,
   // `sourceId` lists the tasks linked to one registry source (enabled, disabled
   // or deleted); `withoutSource: true` lists tasks without a registry link. Both
-  // include open and completed tasks and cannot be combined.
-  list_records: z.object({ prefix: z.string().max(200).optional(), category: category.optional(), sourceId: sourceId.optional(), withoutSource: z.boolean().optional(), limit }).strict(),
+  // include open and completed tasks and cannot be combined. `open` and
+  // `waitingOnYou` narrow to open records and records requested from the
+  // verified caller; `updatedSince` (an ISO 8601 instant, checked by the store
+  // so it fails as `invalid_arguments`) keeps records updated at or after it.
+  list_records: z.object({ prefix: z.string().max(200).optional(), category: category.optional(), sourceId: sourceId.optional(), withoutSource: z.boolean().optional(), open: z.boolean().optional(), waitingOnYou: z.boolean().optional(), updatedSince: z.string().max(100).optional(), limit }).strict(),
   get_record: z.object({ id }).strict(),
   upsert_record: z.object({ id, expectedRev, patch: recordPatch }).strict(),
   delete_record: z.object({ id, expectedRev }).strict(),

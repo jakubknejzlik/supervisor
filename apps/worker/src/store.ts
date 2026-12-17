@@ -4,7 +4,8 @@ import { DurableObject } from 'cloudflare:workers';
 import { matchesCategory } from '@supervisor/core/category';
 import { validateNextAction } from '@supervisor/core/next-action';
 import { displayTimezone } from '@supervisor/core/i18n';
-import { supervisionItem, encodeSupervisionCursor, decodeSupervisionCursor, SUPERVISION_PAGE_DEFAULT, SUPERVISION_SCAN_MAX, type SupervisionItem } from '@supervisor/core/supervision';
+import { waitingOnYou } from '@supervisor/core/identity';
+import { isOpen, supervisionItem, encodeSupervisionCursor, decodeSupervisionCursor, SUPERVISION_PAGE_DEFAULT, SUPERVISION_SCAN_MAX, type SupervisionItem } from '@supervisor/core/supervision';
 import { schemas, isWrite, StoreError, taskSummary, type Tool, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
 import { validateOrigin, matchRequestProblem, requestRelation, requestKeys, type MatchRequest } from '@supervisor/core/origin';
 import { SOURCE_ATTEMPTS_SHOWN, SOURCE_CHECK_INTERVAL_DEFAULT, SOURCE_CHECK_MODE_DEFAULT, SOURCE_HANDOFF_ANSWER_MINUTES, SOURCE_HANDOFF_UNANSWERED_NOTE, sourceSchedule, sourceCheckProblem, createSourceArguments, updateSourceArguments, deleteSourceArguments, sourceId, type RecordSourceCheck, type SourceAttempt, type SourceCheckMode, type SourceHandoff, type SourceView } from '@supervisor/core/sources';
@@ -998,8 +999,11 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       return result.value;
     }
     if (tool === 'list_records') {
-      const { prefix = '', category, sourceId: linkedTo, withoutSource = false, limit = 100 } = args as { prefix?: string; category?: string; sourceId?: string; withoutSource?: boolean; limit?: number };
+      const { prefix = '', category, sourceId: linkedTo, withoutSource = false, open = false, waitingOnYou: requested = false, updatedSince, limit = 100 } = args as { prefix?: string; category?: string; sourceId?: string; withoutSource?: boolean; open?: boolean; waitingOnYou?: boolean; updatedSince?: string; limit?: number };
       if (linkedTo !== undefined && withoutSource) throw new StoreError('invalid_arguments');
+      // Validated here, not in the published schema, so a bad instant is `invalid_arguments`.
+      const since = updatedSince === undefined ? undefined : z.string().datetime({ offset: true }).safeParse(updatedSince).success ? Date.parse(updatedSince) : NaN;
+      if (Number.isNaN(since)) throw new StoreError('invalid_arguments');
       // The stored link only: a disabled or deleted source keeps its tasks, and
       // a task without a string `sourceId` (legacy, never linked or cleared) has
       // no link. Open and completed tasks alike; nothing is resolved or rewritten.
@@ -1007,11 +1011,17 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
         : withoutSource ? " AND json_type(data, '$.sourceId') IS NOT 'text'" : '';
       const bindings = linkedTo !== undefined ? [prefix, linkedTo] : [prefix];
       // instr treats %/_ literally and handles Unicode prefixes without JS length.
-      if (category !== undefined) {
+      // Read-time filters on stored data, applied before `limit`: `open` is the
+      // supervision rule and `waitingOnYou` the dashboard's viewer rule for the
+      // verified caller; neither reads free text nor writes anything.
+      if (category !== undefined || open || requested || since !== undefined) {
         const matches: RecordValue[] = [];
         for (const row of sql.exec<Row>(`SELECT * FROM records WHERE instr(id, ?) = 1${link} ORDER BY id`, ...bindings)) {
           const record = decode(row);
-          if (!matchesCategory(record.data, category)) continue;
+          if (category !== undefined && !matchesCategory(record.data, category)) continue;
+          if (open && !isOpen(record.data)) continue;
+          if (requested && !waitingOnYou(record.data, identity)) continue;
+          if (since !== undefined && !(Date.parse(record.updatedAt) >= since)) continue;
           matches.push(record);
           if (matches.length === limit) break;
         }
