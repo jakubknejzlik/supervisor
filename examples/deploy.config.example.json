@@ -15,7 +15,7 @@
   "oauthSessionDuration": "336h",
   "oauthAccessTokenLifetime": "15m",
   "mcpClients": [
-    { "client": "claude", "callbackUris": ["https://claude.ai/api/mcp/auth_callback"] }
+    { "client": "claude", "callbackUris": ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"] }
   ],
   "allowLocalProbe": false,
   "storeKey": "supervisor-store-v1",

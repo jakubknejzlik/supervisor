@@ -153,6 +153,18 @@ it('legacy with exact callbacks and ChatGPT opt-in keeps legacy exact only and p
   expect(allowed('McpPathAccess')).toEqual([...exactUris, connectorPattern]);
 });
 
+it.each(['single', 'split', 'legacy'])('gives every MCP DCR allowlist exactly the current Claude callbacks in %s mode', async mode => {
+  const claudeUris = ['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback'];
+  const { entries } = await graph(mode, undefined, [{ client: 'claude', callbackUris: claudeUris }]);
+  expect(entries.find(entry => entry.name === 'DashboardAccess').args.oauthConfiguration).toEqual({ enabled: false });
+  const mcpApps = entries.filter(entry => /^Mcp.*Access$/.test(entry.name));
+  expect(mcpApps).toHaveLength(mode === 'legacy' ? 2 : 1);
+  for (const entry of mcpApps) {
+    expect(entry.args.oauthConfiguration.dynamicClientRegistration).toEqual({
+      enabled: true, allowedUris: claudeUris, allowAnyOnLocalhost: false, allowAnyOnLoopback: false,
+    });
+  }
+});
 
 it('passes the configured release repository, URL override and disable switch to the Worker', async () => {
   const updateCheck = { repository: 'example-owner/supervisor', url: 'https://example.invalid/latest.json', enabled: false };
