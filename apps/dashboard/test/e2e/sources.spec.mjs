@@ -305,13 +305,15 @@ test('sources: a delayed hints save keeps text typed meanwhile and never closes 
     page = await context.newPage();
     page.on('pageerror', error => errors.push(error.message));
     // While a gate is held, each PATCH is recorded but reaches the server only on
-    // release, so the stored hints show whether a save is still in flight.
+    // release, so the stored hints show whether a save is still in flight. The page
+    // route only falls back, so the context route is the one place that continues a
+    // request and cleanup cannot hand an already continued request to it again.
     const patches = [];
     await page.route(url => url.pathname.startsWith('/api/sources/'), async route => {
-      if (route.request().method() !== 'PATCH') return route.continue();
+      if (route.request().method() !== 'PATCH') return route.fallback();
       patches.push(route.request().postDataJSON());
       if (gate) await gate.held;
-      return route.continue();
+      return route.fallback();
     });
     await page.addInitScript(() => localStorage.setItem('supervisor.locale', 'en'));
     await page.goto(base);
@@ -582,12 +584,14 @@ test('sources: an agent creates, retries, edits, disables and re-enables a sourc
     await expect(item.locator('.source-disabled')).toHaveText('Disabled');
 
     // Settings PATCHes are recorded; while a gate is held they reach the server only on release.
+    // The page route only falls back, so the context route is the one place that continues a
+    // request and cleanup cannot hand an already continued request to it again.
     const patches = [];
     await page.route(url => url.pathname.startsWith('/api/sources/'), async route => {
-      if (route.request().method() !== 'PATCH') return route.continue();
+      if (route.request().method() !== 'PATCH') return route.fallback();
       patches.push(route.request().postDataJSON());
       if (held) await held;
-      return route.continue();
+      return route.fallback();
     });
     const hold = () => { held = new Promise(resolve => { release = () => { held = null; resolve(); }; }); };
 
