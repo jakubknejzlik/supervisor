@@ -171,8 +171,33 @@ for (const uri of [
   'https://claude.ai/api/mcp/auth_callback#fragment', 'https://user:pass@example.invalid/callback',
   'http://claude.ai/api/mcp/auth_callback', 'https://other.example.invalid/callback',
   'http://127.0.0.1:8788/callback', 'http://localhost:8788/callback', 'http://[::1]:8788/callback',
+  'https://claude.com/api/mcp/*', 'https://claude.com/api/mcp/auth_callback/', 'https://claude.com/api/mcp/auth_callback?x=1',
+  'http://claude.com/api/mcp/auth_callback', 'https://www.claude.com/api/mcp/auth_callback', 'https://claude.com/api/mcp/other',
 ]) it(`rejects unapproved redirect ${uri.replace(/user:pass@/, '')}`, () => {
   const input = example(); input.mcpClients[0].callbackUris = [uri]; expect(() => parse(input)).toThrow();
+});
+const claudeCallbacks = ['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback'];
+it('accepts a Claude entry with each current Claude callback alone and together', () => {
+  for (const callbackUris of [[claudeCallbacks[0]], [claudeCallbacks[1]], claudeCallbacks]) {
+    const input = example(); input.mcpClients = [{ client: 'claude', callbackUris }];
+    expect(parse(input).mcpClients).toEqual([{ client: 'claude', callbackUris }]);
+  }
+});
+it('accepts Claude callbacks only on the claude client and rejects duplicates', () => {
+  for (const client of ['chatgpt', 'codex', 'local-probe', 'supervisor-uploader']) {
+    const input = example(); input.allowLocalProbe = true; input.mcpClients = [{ client, callbackUris: [claudeCallbacks[1]] }];
+    expect(() => parse(input)).toThrow('Values redacted');
+  }
+  const input = example(); input.mcpClients = [{ client: 'claude', callbackUris: [claudeCallbacks[1], claudeCallbacks[1]] }];
+  expect(() => parse(input)).toThrow('Values redacted');
+});
+it('lists every current Claude callback in the example config and setup guide', () => {
+  expect(single().mcpClients.find(client => client.client === 'claude').callbackUris).toEqual(claudeCallbacks);
+  const guide = readFileSync('docs/setup.md', 'utf8');
+  const row = guide.split('\n').find(line => line.startsWith('| `claude` |'));
+  for (const uri of claudeCallbacks) expect(row).toContain(`\`${uri}\``);
+  expect(guide).toMatch(/```json\n\{\n  "client": "claude",\n  "callbackUris": \[\n    "https:\/\/claude\.ai\/api\/mcp\/auth_callback",\n    "https:\/\/claude\.com\/api\/mcp\/auth_callback"\n  \]\n\}\n```/);
+  expect(guide).toContain("| Claude: `Couldn't register with Supervisor sign-in service.");
 });
 it('rejects local probe by default and rejects different local host/path even with opt-in', () => {
   for (const [enabled, uri] of [[false, 'http://127.0.0.1:8788/callback'], [true, 'http://localhost:8788/callback'], [true, 'http://127.0.0.1:8788/*'], [true, 'http://127.0.0.1:8788/other']]) {
