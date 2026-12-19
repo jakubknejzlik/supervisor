@@ -11,6 +11,8 @@ const id = z.string().regex(/^[a-f0-9]{32}$/);
 const hostname = z.string().max(253).regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*$/);
 const idp = z.union([z.literal('onetimepin'), z.string().uuid()]);
 const unique = (values: string[]) => new Set(values).size === values.length;
+// Claude's documented OAuth callbacks: claude.ai and its claude.com successor.
+const CLAUDE_CALLBACK_URIS = ['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback'];
 const duration = (fallback: string, maxSeconds: number) => z.string().regex(/^[1-9][0-9]*(m|h)$/)
   .refine(value => seconds(value) <= maxSeconds, 'Duration exceeds limit').default(fallback);
 const seconds = (value: string) => Number(value.slice(0, -1)) * (value.endsWith('h') ? 3600 : 60);
@@ -94,7 +96,7 @@ const schema = z.union([
       const exact = url.href === uri && !url.username && !url.password && !url.search && !url.hash && !/[\\*]/.test(decodeURIComponent(uri));
       if (exact && client.client === 'chatgpt') valid = /^https:\/\/chatgpt\.com\/(connector\/oauth\/[A-Za-z0-9_-]+|connector_platform_oauth_redirect)$/.test(uri);
       if (exact && client.client === 'supervisor-uploader') valid = uri === 'http://127.0.0.1:8791/callback';
-      if (exact && client.client === 'claude') valid = uri === 'https://claude.ai/api/mcp/auth_callback';
+      if (exact && client.client === 'claude') valid = CLAUDE_CALLBACK_URIS.includes(uri);
       if (exact && client.client === 'codex') {
         valid = !/[?#]/.test(uri) && url.protocol === 'http:' && url.hostname === '127.0.0.1' && !!url.port &&
           codexHosts.some(host => url.pathname === `/callback/${codexCallbackId(`https://${host}/mcp`)}`);
