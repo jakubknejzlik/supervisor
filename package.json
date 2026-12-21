@@ -180,6 +180,8 @@
     "apps/worker/test/follow-up-skill.test.mjs",
     "skills/supervisor/escalation.md",
     "apps/worker/test/escalation-skill.test.mjs",
+    "skills/supervisor/attachments.md",
+    "apps/worker/test/attachments-skill.test.mjs",
     "packages/core/src/escalation.ts",
     "packages/core/test/escalation.test.mjs",
     "skills/supervisor/sources.md",
