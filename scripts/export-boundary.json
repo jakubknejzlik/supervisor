@@ -618,6 +618,26 @@
       "to": "apps/dashboard/test/e2e/origins.spec.mjs"
     },
     {
+      "from": "packages/core/src/tags.ts",
+      "to": "packages/core/src/tags.ts"
+    },
+    {
+      "from": "packages/core/test/tags.test.mjs",
+      "to": "packages/core/test/tags.test.mjs"
+    },
+    {
+      "from": "apps/dashboard/src/tags.js",
+      "to": "apps/dashboard/src/tags.js"
+    },
+    {
+      "from": "apps/worker/test/tags.test.mjs",
+      "to": "apps/worker/test/tags.test.mjs"
+    },
+    {
+      "from": "apps/dashboard/test/e2e/tags.spec.mjs",
+      "to": "apps/dashboard/test/e2e/tags.spec.mjs"
+    },
+    {
       "from": "apps/worker/test/store.test.mjs",
       "to": "apps/worker/test/store.test.mjs"
     },

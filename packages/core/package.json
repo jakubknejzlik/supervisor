@@ -17,7 +17,8 @@
     "./supervision": "./src/supervision.ts",
     "./escalation": "./src/escalation.ts",
     "./sources": "./src/sources.ts",
-    "./origin": "./src/origin.ts"
+    "./origin": "./src/origin.ts",
+    "./tags": "./src/tags.ts"
   },
   "dependencies": {
     "zod": "3.25.76"

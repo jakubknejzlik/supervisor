@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { groupCategories } from '@supervisor/core/category';
-import { SupervisorLive as policy, SupervisorTheme as theme, compareRecords, recordStateLabel, recordCheckDetails, matchesRecordFilters, followUpView, sourceHintsSaveOutcome, sourceHintsUpdate, sourceEditBase } from '../src/app.js';
+import { tagLabels, TAGS_MAX_COUNT } from '@supervisor/core/tags';
+import { SupervisorLive as policy, SupervisorTheme as theme, compareRecords, recordStateLabel, recordCheckDetails, matchesRecordFilters, followUpView, sourceHintsSaveOutcome, sourceHintsUpdate, sourceEditBase, suggestTags, editedTags } from '../src/app.js';
 it('client version gating ignores duplicates, stale and malformed changes', () => {
   for (const event of [{ type: 'changed', version: 4 }, { type: 'changed', version: 5 }, { type: 'other', version: 6 }, { type: 'changed', version: '6' }, { type: 'changed', version: NaN }, null]) expect(policy.needsRefresh(event, 5)).toBe(false);
   expect(policy.needsRefresh({ type: 'changed', version: 6, ids: [] }, 5)).toBe(true);
@@ -210,4 +211,38 @@ it('bases each Settings enable, disable and interval edit on the displayed sourc
   expect({ checkIntervalMinutes: 60, ...sourceEditBase({ rev: 1 }) }).toEqual({ checkIntervalMinutes: 60, expectedRev: 1 });
   // Snapshots from servers without revisions, or malformed ones, send none.
   for (const source of [{}, { rev: 0 }, { rev: '2' }, { rev: 1.5 }, null, undefined]) expect(sourceEditBase(source)).toEqual({});
+});
+
+it('matches any selected tag in any case, adds untagged tasks when selected and combines with the other filters', () => {
+  const records = [
+    { name: 'Both', state: 'running', tags: ['Design', 'Čeká na klienta'] }, { name: 'Variant', state: 'done', tags: ['design'] },
+    { name: 'Other', state: 'running', tags: ['a, b & c'] }, { name: 'Legacy', state: 'running' }, { name: 'Cleared', state: 'review', tags: [] },
+  ];
+  const shown = filters => records.filter(record => matchesRecordFilters(record, { done: true, ...filters })).map(record => record.name);
+  expect(shown({})).toEqual(records.map(record => record.name));
+  expect(shown({ tags: ['design'] })).toEqual(['Both', 'Variant']);
+  expect(shown({ tags: ['design', 'a, b & c'] })).toEqual(['Both', 'Variant', 'Other']);
+  expect(shown({ untagged: true })).toEqual(['Legacy', 'Cleared']);
+  expect(shown({ tags: ['čeká na klienta'], untagged: true })).toEqual(['Both', 'Legacy', 'Cleared']);
+  expect(shown({ tags: ['design'], done: false })).toEqual(['Both']);
+  expect(shown({ untagged: true, state: 'review' })).toEqual(['Cleared']);
+  expect(shown({ tags: ['design'], query: 'variant' })).toEqual(['Variant']);
+  expect(shown({ tags: ['missing'] })).toEqual([]);
+});
+it('suggests existing tags the task does not have, ignoring case and accents, prefix matches first', () => {
+  const labels = tagLabels([{ tags: ['Design', 'Redesign'] }, { tags: ['Čeká na klienta'] }, { tags: ['design'] }]);
+  expect(suggestTags(labels, {}, 'DES', 'en')).toEqual(['Design', 'Redesign']);
+  expect(suggestTags(labels, { tags: ['design'] }, 'des', 'en')).toEqual(['Redesign']);
+  expect(suggestTags(labels, {}, ' ceka', 'cs')).toEqual(['Čeká na klienta']);
+  expect(suggestTags(labels, {}, '', 'en')).toHaveLength(3);
+  expect(suggestTags(labels, {}, 'nothing', 'en')).toEqual([]);
+});
+it('edits one tag of a task: reuses the shared spelling, keeps the others and stops invalid, repeated or excess tags', () => {
+  const labels = tagLabels([{ tags: ['Design'] }]);
+  expect(editedTags({}, { add: ' design ' }, labels)).toEqual(['Design']);
+  expect(editedTags({ tags: ['Ready'] }, { add: 'a, b & c' }, labels)).toEqual(['Ready', 'a, b & c']);
+  expect(editedTags({ tags: ['Ready', 'Design'] }, { remove: 'design' }, labels)).toEqual(['Ready']);
+  expect(editedTags({ tags: ['Design'] }, { add: 'DESIGN' }, labels)).toBe('tagDuplicate');
+  expect(editedTags({}, { add: '  ' }, labels)).toBe('tagInvalid');
+  expect(editedTags({ tags: Array.from({ length: TAGS_MAX_COUNT }, (_, index) => `Tag ${index}`) }, { add: 'More' }, labels)).toBe('tagLimit');
 });

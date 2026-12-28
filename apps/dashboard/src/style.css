@@ -317,3 +317,28 @@ textarea:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
 .source-filter{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;min-height:44px;font-size:.875rem;min-width:0}
 .source-filter-active{font-weight:600;overflow-wrap:anywhere;min-width:0}
 @media(max-width:650px){.source-filter{flex-basis:100%;min-height:28px}}
+
+/* Task tags: user text that may be long, right-to-left or without spaces. */
+.task-tags,.tag-list,.tag-filter-active{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.task-tags{margin-top:8px}.tag-list{list-style:none;margin:0 0 12px;padding:0}
+.task-tag{max-width:100%;min-height:28px;padding:3px 10px;border:1px solid var(--line);border-radius:14px;background:var(--surface);color:var(--ink);font-size:.75rem;font-weight:600;line-height:1.6;text-align:left;overflow-wrap:anywhere;white-space:pre-wrap;unicode-bidi:isolate}
+.task-tag:hover{border-color:var(--accent);color:var(--accent)}.task-tag.active{background:var(--soft);border-color:var(--accent);color:var(--accent)}.task-tag.untagged{font-style:italic}
+.tag-list li{display:flex;align-items:center;max-width:100%;min-width:0}.tag-list .task-tag{min-width:0;font-size:.8125rem}
+.tag-remove{flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border:0;border-radius:8px;background:none;color:var(--muted);font-size:1.125rem}.tag-remove:hover{background:var(--hover);color:var(--accent)}
+.record-tags:focus{outline:none}.record-tags:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+.tag-form{position:relative;display:flex;flex-wrap:wrap;align-items:end;gap:8px}
+.tag-field{flex:1 1 200px;min-width:0;max-width:360px}
+.tag-field input{width:100%;min-width:0;height:44px;border:1px solid var(--line);border-radius:7px;background:var(--surface);padding:0 12px;color:var(--ink);font-size:1rem}
+.tag-form .source-button{min-height:44px}
+/* In the flow, so the scrolling detail never clips the suggestions. */
+.tag-options{order:1;flex:1 1 100%;list-style:none;margin:0;padding:4px;max-height:220px;overflow-y:auto;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.tag-option-item{padding:9px 10px;border-radius:6px;cursor:pointer;font-size:.875rem;overflow-wrap:anywhere;white-space:pre-wrap;unicode-bidi:isolate}
+.tag-option-item:hover,.tag-option-item[aria-selected=true]{background:var(--soft);color:var(--accent)}
+.detail-grid .tag-status{order:2;flex:1 1 100%;margin:0;font-size:.8125rem;color:var(--muted)}.tag-status:empty{display:none}
+.tag-filter-toggle{height:44px;padding:0 12px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--ink);font-size:.875rem;font-weight:550}
+.tag-filter-toggle:hover,.tag-filter-toggle[aria-expanded=true]{background:var(--hover)}
+.tag-filter-active{align-items:center}
+.tag-filter-panel{flex:1 1 100%;display:flex;flex-wrap:wrap;gap:0 18px;max-height:240px;overflow-y:auto;padding:6px 12px;border:1px solid var(--line);border-radius:8px}
+.filters .tag-option{flex:0 1 auto;min-width:0;max-width:100%;height:auto;min-height:44px;margin:0;white-space:normal;font-size:.875rem}
+.tag-option input{flex-shrink:0}.tag-option .tag-name{min-width:0;overflow-wrap:anywhere;white-space:pre-wrap;unicode-bidi:isolate}.tag-option.untagged .tag-name{font-style:italic}
+@media(pointer:coarse){.task-tag{min-height:44px}.tag-remove{width:44px;height:44px}}

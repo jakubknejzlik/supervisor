@@ -191,6 +191,70 @@ Selection uses only the `category` URL parameter.
 Reloads and live updates preserve selection while the category exists; when
 it disappears, selection resets to All.
 
+## Task tags
+
+These are changes on main, not yet in a stable release.
+
+`tags` is an optional list of shared free-text labels such as "Waiting for
+client" or "Design". Tags are user text only: they never affect `state`,
+`category`, waiting signals, checks or supervision, and there is no tag
+registry. A tag exists while at least one task has it.
+
+`upsert_record.patch.tags` accepts an array of at most 50 strings. Each is
+trimmed, must contain a visible character, has at most 64 characters and cannot
+contain control characters. Spelling, inner spaces, punctuation and Unicode are
+preserved. Case variants such as "Design" and "design" are one tag: a task stores
+it once, with the first spelling sent. Accents distinguish tags. An invalid list
+returns `invalid_arguments` and changes nothing. The advertised `upsert_record`
+input schema is unchanged; the store validates `tags` on write.
+
+A write replaces the whole list, so read the record first and send its `rev` as
+`expectedRev`. Omitting `tags` preserves them. For a task at `rev` 4 with the
+tags `["Design"]`:
+
+| Edit | `patch.tags` |
+| --- | --- |
+| Add a tag | The current list plus the new tag |
+| Remove a tag | The current list without it; other tasks keep the tag |
+| Clear all tags | `[]` (or `null`) |
+
+```json
+{"tool": "upsert_record", "arguments": {"id": "example:task-1", "expectedRev": 4, "patch": {"tags": ["Design", "Waiting for client"]}}}
+{"tool": "upsert_record", "arguments": {"id": "example:task-1", "expectedRev": 5, "patch": {"tags": ["Waiting for client"]}}}
+{"tool": "upsert_record", "arguments": {"id": "example:task-1", "expectedRev": 6, "patch": {"tags": []}}}
+```
+
+A stale edit returns `rev_conflict` and changes nothing: read the record again,
+apply the edit to its current list and retry. Changes are audited as `data.tags`
+and broadcast like other record writes. `get_record` and `list_records` return
+the stored list. Records without `tags`, or with an unusable stored value, count
+as untagged; there is no migration.
+
+### Tags on the dashboard
+
+The task list and the task detail show tags as plain text. Users with
+`supervisor:write` add and remove them in the detail, with suggestions of
+existing tags; a new tag needs no setup. The authenticated JSON route
+`PATCH /api/tasks/{id}/tags` takes `{"expectedRev": 4, "tags": ["Design"]}`, where
+`expectedRev` is the displayed `rev`, and returns `200 {id, rev, updatedAt, tags}`.
+It is an `upsert_record` of `tags` only, with the same validation, audit and live
+update, and never creates a record. It rejects a cross-site `Sec-Fetch-Site` or a
+foreign `Origin`. Errors are `400 invalid_arguments`, `403 insufficient_scope`,
+`404 record_not_found`, `409 rev_conflict`, `405` for other methods and `415` for
+a non-JSON body. `/api/data.json` contains `readOnly: true` only for viewers
+without `supervisor:write`; the dashboard offers them no tag editing.
+
+When tasks spell a tag differently, the dashboard shows the most frequent
+spelling, ties the lexicographically first, and adding the tag reuses it. Stored
+spellings are not rewritten.
+
+Clicking a tag adds it to the tag filter. The filter matches tasks with any
+selected tag; "Untagged" ("Bez tagu") adds tasks without tags, and an empty
+selection includes all tasks. It combines with search and the other filters, and
+the category tabs count its results. The URL keeps one `tag` parameter per
+selected tag and `untagged=1`. The selection survives reloads and live updates,
+also when no task has the tag anymore, until it is removed or filters are cleared.
+
 ## Task due date
 
 These are changes on main, not yet in a stable release.

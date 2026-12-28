@@ -1,4 +1,6 @@
 import { attachmentSection } from './attachments';
+import { tagEditor } from './tags';
+import { parseTag, tagKey, tagLabels, taskTags, TAGS_MAX_COUNT } from '@supervisor/core/tags';
 import { normalizeLinks, usableLink, validLinkName } from '@supervisor/core/links';
 import { githubNotesUrl, parseStable } from '@supervisor/core/release-shared';
 import { parseDueDate, deadlineStatus } from '@supervisor/core/due-date';
@@ -25,9 +27,9 @@ export function compareRecords(a, b, sort, locale) {
 }
 
 const fold = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-export function matchesRecordFilters(record, { query = '', state = null, done = false, you = false, source = null }, categoryLabel = effectiveCategory(record)) {
+export function matchesRecordFilters(record, { query = '', state = null, done = false, you = false, source = null, tags = [], untagged = false }, categoryLabel = effectiveCategory(record)) {
   query = fold(query.trim());
-  return matchesSourceFilter(record, source) && (state === null || record.state === state) &&
+  return matchesSourceFilter(record, source) && matchesTagFilter(record, tags, untagged) && (state === null || record.state === state) &&
     (done || record.state !== 'done' || state === 'done') &&
     (!you || needsYou(record)) &&
     (!query || fold([record.nextAction ? record.nextAction.label : '', record.implementer, record.jiraAssignee, record.name, record.goal, categoryLabel, record.agent, record.owner, record.status, record.nextStep, record.waitingOn, record.recordId].join(' ')).includes(query));
@@ -184,6 +186,32 @@ export function sourceHintsSaveOutcome(open, edit, sent, result) {
   return result === 'conflict' ? 'conflict' : 'retry';
 }
 
+// Task list filter by tag keys: any selected tag matches, `untagged` adds the
+// tasks without tags, and an empty selection keeps every task.
+export function matchesTagFilter(record, tags = [], untagged = false) {
+  if (!tags.length && !untagged) return true;
+  const own = taskTags(record).map(tagKey);
+  return own.length ? own.some(key => tags.includes(key)) : untagged;
+}
+// Existing tags (key -> label) the task does not have yet that contain the typed
+// text, ignoring case and accents; labels starting with it come first.
+export function suggestTags(labels, record, text, locale) {
+  const query = fold(String(text).trim()), own = new Set(taskTags(record).map(tagKey));
+  const later = label => Number(!fold(label).startsWith(query));
+  return [...labels].filter(([key, label]) => !own.has(key) && fold(label).includes(query)).map(([, label]) => label)
+    .sort((a, b) => later(a) - later(b) || a.localeCompare(b, locale));
+}
+// The tag list to store after one edit, or the message key that stops it. A tag
+// already used elsewhere keeps its shared spelling.
+export function editedTags(record, change, labels) {
+  const own = taskTags(record);
+  if (change.add === undefined) return own.filter(tag => tagKey(tag) !== change.remove);
+  const tag = parseTag(change.add);
+  if (tag === null) return 'tagInvalid';
+  if (own.some(value => tagKey(value) === tagKey(tag))) return 'tagDuplicate';
+  return own.length >= TAGS_MAX_COUNT ? 'tagLimit' : [...own, labels.get(tagKey(tag)) ?? tag];
+}
+
 // Pure policy functions shared with the Node unit tests.
 export const SupervisorLive = Object.freeze({
   needsRefresh(event, current) {
@@ -272,8 +300,11 @@ if (typeof document !== 'undefined') {
     error.dataset.i18n = 'dataError'; error.textContent = t('dataError');
     return;
   }
-  let records = SupervisorLive.normalizeRecords(data.records);
-  let categoriesByRecord = groupCategories(records);
+  let records, categoriesByRecord, tagNames;
+  function setRecords(list) {
+    records = list; categoriesByRecord = groupCategories(records); tagNames = tagLabels(records);
+  }
+  setRecords(SupervisorLive.normalizeRecords(data.records));
   const categoryOf = record => categoriesByRecord.get(record) ?? null;
   /** @type {<T extends string>(id: T) => SupervisorElement<T>} */
   const $ = (id) => /** @type {any} */ (document.getElementById(id));
@@ -282,6 +313,11 @@ if (typeof document !== 'undefined') {
   let category = params.get('category');
   // `source` in the URL: a registry ID or UNLINKED_SOURCE.
   let sourceFilter = params.get('source') || null;
+  // One `tag` URL parameter per selected tag, and `untagged=1` for tasks without
+  // tags, so no tag name can collide with that option. Kept as key -> label.
+  const tagFilter = new Map(params.getAll('tag').map(parseTag).filter(tag => tag !== null).map(tag => [tagKey(tag), tag]));
+  let untaggedFilter = params.get('untagged') === '1';
+  const tagLabel = key => tagNames.get(key) ?? tagFilter.get(key) ?? key;
   const formatDate = value => formatTimestamp(value, locale, data.timezone || 'UTC');
   const stateLabel = record => recordStateLabel(record, locale);
   const kindLabel = record => record.generatedLabels?.kind ? t(record.generatedLabels.kind) : record.kind;
@@ -490,6 +526,71 @@ if (typeof document !== 'undefined') {
     }
     return box;
   }
+  // A tag is a button that filters the list by it; the label is always plain text.
+  function tagButton(key, activate) {
+    const button = el('button', tagLabel(key), 'task-tag' + (tagFilter.has(key) ? ' active' : '')); button.type = 'button';
+    button.setAttribute('aria-label', t('filterByTag', { name: tagLabel(key) })); button.dataset.tagKey = key;
+    button.addEventListener('click', () => { tagFilter.set(key, tagLabel(key)); render(); activate(); });
+    return button;
+  }
+  function rowTags(record) {
+    const keys = taskTags(record).map(tagKey);
+    if (!keys.length) return null;
+    const box = el('div', undefined, 'task-tags');
+    // Filtering replaces the rows; keep keyboard focus on the same tag.
+    box.append(...keys.map(key => tagButton(key, () => /** @type {HTMLElement | null} */ (document.querySelector(
+      `[data-record-id="${CSS.escape(record.id)}"] [data-tag-key="${CSS.escape(key)}"]`))?.focus({ preventScroll: true }))));
+    return box;
+  }
+  const canEditTags = () => Boolean(configuredDataUrl) && location.protocol !== 'file:' && data.readOnly !== true;
+  function tagSection(record) {
+    const box = el('section', undefined, 'record-tags'); box.id = 'record-tags'; box.tabIndex = -1;
+    box.append(el('h3', t('tags')));
+    const keys = taskTags(record).map(tagKey), editable = canEditTags();
+    const list = el('ul', undefined, 'tag-list');
+    keys.forEach(key => {
+      const item = el('li'), filter = tagButton(key, closeRecord), id = encodeURIComponent(key);
+      filter.id = 'record-tag-' + id; item.append(filter);
+      if (editable) {
+        const remove = el('button', undefined, 'tag-remove'); remove.type = 'button'; remove.id = 'record-tag-remove-' + id;
+        remove.setAttribute('aria-label', t('removeTag', { name: tagLabel(key) })); remove.title = t('removeTag', { name: tagLabel(key) });
+        const cross = el('span', '×'); cross.setAttribute('aria-hidden', 'true'); remove.append(cross);
+        remove.addEventListener('click', async () => {
+          if (await tagForm.remove(key) === 'tagsSaved') /** @type {HTMLElement | null} */ (modalContent.querySelector('#record-tags'))?.focus({ preventScroll: true });
+        });
+        item.append(remove);
+      }
+      list.append(item);
+    });
+    box.append(keys.length ? list : el('p', t('noTags'), 'missing'));
+    if (editable) tagForm.mount(box, record.id);
+    return box;
+  }
+  // Tags saved here, shown until a snapshot requested after the save arrives; an
+  // older response already on its way must not bring the previous tags back.
+  const savedTags = new Map();
+  const withSavedTags = list => list.map(record => savedTags.has(record.id) ? { ...record, ...savedTags.get(record.id) } : record);
+  // Only the tags are sent, with the displayed revision: a stale edit is rejected.
+  async function saveTags(id, change) {
+    const record = records.find(item => item.id === id);
+    if (!record) return 'tagError';
+    const tags = editedTags(record, change, tagNames);
+    if (typeof tags === 'string') return tags;
+    try {
+      const response = await fetch(new URL('api/tasks/' + encodeURIComponent(id) + '/tags', baseUrl), {
+        method: 'PATCH', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedRev: record.rev, tags }),
+      });
+      if (response.status === 409) { await checkForUpdate(); return 'tagConflict'; }
+      if (!response.ok) throw new Error('Tag write failed');
+      const saved = await response.json();
+      savedTags.set(id, { tags: saved.tags, rev: saved.rev, updatedAt: saved.updatedAt });
+      setRecords(withSavedTags(records)); render(); renderRecordModal();
+      void checkForUpdate();
+      return 'tagsSaved';
+    } catch { return 'tagError'; }
+  }
+  const tagForm = tagEditor({ t, el, save: saveTags, suggest: (id, text) => suggestTags(tagNames, records.find(item => item.id === id) ?? {}, text, locale) });
   // The modal is the only detail view; keep its evidence layout in one builder.
   function detailContent(record) {
     const grid = el('div', undefined, 'detail-grid');
@@ -502,6 +603,7 @@ if (typeof document !== 'undefined') {
     appendRecordAction(next, record);
     const followUp = followUpDetails(record);
     if (followUp) next.append(followUp);
+    grid.append(tagSection(record));
     section(t('lastResult'), record.status);
     const context = section(t('context'), record.goal);
     const metadata = el('dl', undefined, 'record-metadata');
@@ -572,7 +674,10 @@ if (typeof document !== 'undefined') {
       attention.title = record.nextAction?.label || record.waitingOn;
       tags.prepend(attention);
     }
-    name.append(title, tags, originControl(record));
+    name.append(title, tags);
+    const taskTagRow = rowTags(record);
+    if (taskTagRow) name.append(taskTagRow);
+    name.append(originControl(record));
     const dueDate = parseDueDate(record.dueDate);
     if (dueDate) {
       const due = el('div', undefined, 'due-date');
@@ -627,14 +732,78 @@ if (typeof document !== 'undefined') {
   }
   $('without-source').addEventListener('change', () => { sourceFilter = $('without-source').checked ? UNLINKED_SOURCE : null; render(); });
   $('source-filter-clear').addEventListener('click', () => { sourceFilter = null; render(); $('without-source').focus(); });
+  // Replaces filter controls without losing the keyboard position on a tag; a
+  // removed control hands focus to the filter button.
+  function refillTags(container, nodes) {
+    if (nodes.length === container.children.length && nodes.every((node, index) => node === container.children[index])) return;
+    const focused = container.contains(document.activeElement) ? document.activeElement.getAttribute('data-tag-key') : null;
+    const scroll = container.scrollTop;
+    container.replaceChildren(...nodes); container.scrollTop = scroll;
+    if (focused === null) return;
+    const same = /** @type {HTMLElement | undefined} */ ([...container.querySelectorAll('[data-tag-key]')].find(node => node.getAttribute('data-tag-key') === focused));
+    (same ?? $('tag-filter-toggle')).focus({ preventScroll: true });
+  }
+  // One checkbox per key, kept across renders like the category tabs.
+  const tagOptions = new Map();
+  function tagOption(key, choose) {
+    let option = tagOptions.get(key);
+    if (!option) {
+      const node = el('label', undefined, 'checkbox-label tag-option' + (key === '' ? ' untagged' : '')), box = el('input');
+      box.type = 'checkbox'; box.dataset.tagKey = key;
+      box.addEventListener('change', () => choose(key, box.checked));
+      option = { node, box, name: el('span', undefined, 'tag-name'), count: el('span', undefined, 'source-filter-count') };
+      node.append(box, option.name, option.count); tagOptions.set(key, option);
+    }
+    return option;
+  }
+  // Every known tag and "Untagged" with the number of tasks under the other
+  // filters (`others`), and the current selection. The empty key is "Untagged".
+  function renderTagFilter(others) {
+    const counts = new Map();
+    for (const record of others) for (const key of taskTags(record).map(tagKey)) counts.set(key, (counts.get(key) ?? 0) + 1);
+    counts.set('', others.filter(record => !taskTags(record).length).length);
+    const name = key => key === '' ? t('untagged') : tagLabel(key);
+    const selected = key => key === '' ? untaggedFilter : tagFilter.has(key);
+    const choose = (key, on) => {
+      if (key === '') untaggedFilter = on; else if (on) tagFilter.set(key, tagLabel(key)); else tagFilter.delete(key);
+      render();
+    };
+    const keys = ['', ...[...new Set([...tagNames.keys(), ...tagFilter.keys()])].sort((a, b) => name(a).localeCompare(name(b), locale))];
+    refillTags($('tag-filter-panel'), keys.map(key => {
+      const option = tagOption(key, choose);
+      option.box.checked = selected(key); option.name.textContent = name(key); option.count.textContent = String(counts.get(key) ?? 0);
+      return option.node;
+    }));
+    const active = keys.filter(selected);
+    $('tag-filter-active').hidden = active.length === 0;
+    refillTags($('tag-filter-active'), active.map(key => {
+      const chip = el('button', name(key), 'task-tag active' + (key === '' ? ' untagged' : '')), cross = el('span', ' ×');
+      chip.type = 'button'; chip.dataset.tagKey = key; chip.setAttribute('aria-label', t('removeTagFilter', { name: name(key) }));
+      cross.setAttribute('aria-hidden', 'true'); chip.append(cross);
+      chip.addEventListener('click', () => choose(key, false));
+      return chip;
+    }));
+    $('tag-filter-count').hidden = active.length === 0;
+    $('tag-filter-count').textContent = String(active.length);
+  }
+  function showTagFilter(open) {
+    $('tag-filter-panel').hidden = !open; $('tag-filter-toggle').setAttribute('aria-expanded', String(open));
+  }
+  $('tag-filter-toggle').addEventListener('click', () => showTagFilter($('tag-filter-panel').hidden));
+  $('tag-filter-panel').addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    showTagFilter(false); $('tag-filter-toggle').focus();
+  });
+  function clearTagFilter() { tagFilter.clear(); untaggedFilter = false; }
   function render() {
     const state = selectedState();
-    const filters = { query: controls.search.value, state, done: controls.done.checked, you: controls.you.checked, source: sourceFilter };
+    const filters = { query: controls.search.value, state, done: controls.done.checked, you: controls.you.checked, source: sourceFilter, tags: [...tagFilter.keys()], untagged: untaggedFilter };
     const matching = records.filter(record => matchesRecordFilters(record, filters, categoryOf(record)));
     updateCategories(matching);
     const inCategory = record => category === null || categoryOf(record) === category;
     const filtered = matching.filter(inCategory);
     renderSourceFilter(records.filter(record => inCategory(record) && matchesRecordFilters(record, { ...filters, source: UNLINKED_SOURCE }, categoryOf(record))).length);
+    renderTagFilter(records.filter(record => inCategory(record) && matchesRecordFilters(record, { ...filters, tags: [], untagged: false }, categoryOf(record))));
     const hiddenCompleted = filtered.length || filters.done ? 0 : records.filter(record =>
       record.state === 'done' && inCategory(record) && matchesRecordFilters(record, { ...filters, done: true }, categoryOf(record))
     ).length;
@@ -643,10 +812,12 @@ if (typeof document !== 'undefined') {
     $('empty').hidden = filtered.length > 0;
     $('empty-help').textContent = hiddenCompleted ? t('hiddenCompleted', { count: hiddenCompleted }) : t('emptyHelp');
     $('show-completed').hidden = hiddenCompleted === 0;
-    $('reset').parentElement.hidden = !filters.query && state === null && controls.sort.value === 'checked-desc' && !filters.done && !filters.you && sourceFilter === null;
+    $('reset').parentElement.hidden = !filters.query && state === null && controls.sort.value === 'checked-desc' && !filters.done && !filters.you && sourceFilter === null && !tagFilter.size && !untaggedFilter;
     const nextParams = new URLSearchParams();
     if (category !== null) nextParams.set('category', category);
     if (sourceFilter !== null) nextParams.set('source', sourceFilter);
+    for (const key of tagFilter.keys()) nextParams.append('tag', tagLabel(key));
+    if (untaggedFilter) nextParams.set('untagged', '1');
     if (controls.search.value.trim()) nextParams.set('q', controls.search.value.trim());
     if (state !== null) nextParams.set('state', state);
     if (controls.done.checked) nextParams.set('done', '1');
@@ -722,7 +893,7 @@ if (typeof document !== 'undefined') {
     if (toOrigin) /** @type {HTMLElement | null} */ (modalContent.querySelector('#' + ORIGIN_SECTION_ID))?.focus();
   }
   function closeRecord() {
-    attachments.close();
+    attachments.close(); tagForm.close();
     selectedRecordId = null; syncRecordUrl();
     if (dialog.open) dialog.close();
     document.body.classList.remove('record-modal-open');
@@ -766,6 +937,7 @@ if (typeof document !== 'undefined') {
     const scroll = changedRecord ? 0 : modalContent.scrollTop;
     const focused = modalContent.contains(document.activeElement) ? document.activeElement : null;
     const focusedHref = focused?.getAttribute('href'), focusedId = focused?.id;
+    const selection = focused instanceof HTMLInputElement ? [focused.selectionStart, focused.selectionEnd] : null;
     if (record) {
       modalContent.replaceChildren(detailContent(record));
       if (data.attachmentsEnabled === true) attachments.mount(modalContent.firstChild, selectedRecordId);
@@ -776,6 +948,7 @@ if (typeof document !== 'undefined') {
       const replacement = (focusedHref && [...modalContent.querySelectorAll('a')].find(link => link.getAttribute('href') === focusedHref))
         || (focusedId ? /** @type {HTMLElement | null} */ (modalContent.querySelector('#' + CSS.escape(focusedId))) : null);
       (focused instanceof HTMLElement && focused.isConnected ? focused : replacement || $('record-modal-close')).focus({ preventScroll: true });
+      if (selection && focused instanceof HTMLInputElement && focused.isConnected) focused.setSelectionRange(selection[0], selection[1]);
     }
     modalContent.scrollTop = scroll;
     if (!dialog.open) {
@@ -801,7 +974,7 @@ if (typeof document !== 'undefined') {
   controls.search.addEventListener('input', render);
   [controls.state, controls.sort, controls.done, controls.you].forEach(control => control.addEventListener('change', render));
   $('reset').addEventListener('click', () => {
-    controls.search.value = ''; controls.state.selectedIndex = 0; controls.sort.value = 'checked-desc'; controls.done.checked = false; controls.you.checked = false; sourceFilter = null; render();
+    controls.search.value = ''; controls.state.selectedIndex = 0; controls.sort.value = 'checked-desc'; controls.done.checked = false; controls.you.checked = false; sourceFilter = null; clearTagFilter(); render();
   });
   $('show-completed').addEventListener('click', () => { controls.done.checked = true; render(); });
   function updateTab() {
@@ -1020,7 +1193,7 @@ if (typeof document !== 'undefined') {
   // open and completed, in any category, without other filters.
   function showSourceTasks(id) {
     controls.search.value = ''; controls.state.selectedIndex = 0; controls.you.checked = false; controls.done.checked = true;
-    category = null; sourceFilter = id;
+    category = null; sourceFilter = id; clearTagFilter();
     render();
     settingsReturn = $('records');
     closeSettings();
@@ -1170,6 +1343,8 @@ if (typeof document !== 'undefined') {
     if (location.protocol === 'file:') return;
     if (refreshing) { refreshAgain = true; return; }
     refreshing = true;
+    // Saves finished before this request are part of its response.
+    const included = [...savedTags];
     try {
       const response = await fetch(dataUrl, { cache: 'no-store', credentials: 'same-origin', redirect: 'error' });
       if (!response.ok) throw new Error('Update unavailable');
@@ -1178,8 +1353,9 @@ if (typeof document !== 'undefined') {
       if (Number.isSafeInteger(next.version) && next.version < currentVersion) return;
       if (next.generatedAt !== data.generatedAt || next.version !== data.version) {
         const { scrollX, scrollY } = window;
-        data = next; records = SupervisorLive.normalizeRecords(next.records);
-        categoriesByRecord = groupCategories(records);
+        data = next;
+        for (const [id, saved] of included) if (savedTags.get(id) === saved) savedTags.delete(id);
+        setRecords(withSavedTags(SupervisorLive.normalizeRecords(next.records)));
         if (Number.isSafeInteger(next.version)) currentVersion = next.version;
         updateSummary(); render(); renderSources(); renderRecordModal();
         window.scrollTo({ left: scrollX, top: scrollY, behavior: 'instant' });

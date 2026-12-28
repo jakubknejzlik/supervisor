@@ -62,6 +62,9 @@
         <label class="checkbox-label"><input id="include-done" type="checkbox"><span data-i18n="includeDone"></span></label>
         <label class="checkbox-label"><input id="without-source" type="checkbox"><span data-i18n="withoutSourceLink"></span> <span id="without-source-count" class="source-filter-count"></span></label>
         <div id="source-filter" class="source-filter" role="group" aria-label="" data-i18n-aria-label="sourceFilter" hidden><span id="source-filter-active" class="source-filter-active"></span><button type="button" class="text-button" id="source-filter-clear" data-i18n="clearSourceFilter"></button></div>
+        <button type="button" id="tag-filter-toggle" class="tag-filter-toggle" aria-expanded="false" aria-controls="tag-filter-panel"><span data-i18n="tagFilter"></span> <span id="tag-filter-count" class="source-filter-count" hidden></span></button>
+        <div id="tag-filter-active" class="tag-filter-active" role="group" aria-label="" data-i18n-aria-label="tagFilterActive" hidden></div>
+        <div id="tag-filter-panel" class="tag-filter-panel" role="group" aria-label="" data-i18n-aria-label="tagFilter" hidden></div>
       </form>
       <div class="agent-tabs" role="group" aria-label="" data-i18n-aria-label="categoryFilter">
         <button type="button" data-category="" aria-pressed="true" data-i18n="allCategories"><span></span></button>

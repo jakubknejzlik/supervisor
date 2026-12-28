@@ -7,7 +7,7 @@ import { isJsonContentType } from '@modelcontextprotocol/sdk/shared/mediaType.js
 import type { JWTVerifyGetKey } from 'jose';
 import { authenticate, mcpDisabled, AuthError, type AuthEnv } from './auth';
 import { z } from 'zod';
-import { schemas, isWrite, type Tool } from '@supervisor/core/schema';
+import { schemas, isWrite, type Identity, type RecordValue, type Tool } from '@supervisor/core/schema';
 import { SupervisorStore, type StoreEnv } from './store';
 import { previewAttachment, previewKind } from './previews';
 import { dashboardData } from './dashboard';
@@ -58,6 +58,8 @@ export function createWorker(testKey?: JWTVerifyGetKey, attachmentIO?: (io: Atta
         if (request.method !== 'GET') return new Response(null, { status: 405, headers });
         return Response.json(dashboardData(await store.dashboard(), identity, locale, displayTimezone(env.DISPLAY_TIMEZONE), attachments), { headers });
       }
+      const tagRoute = /^\/api\/tasks\/([^/]+)\/tags$/.exec(url.pathname);
+      if (tagRoute) return editTags(request, url, tagRoute[1], identity, store);
       const sourceRoute = /^\/api\/sources(?:\/([^/]+))?$/.exec(url.pathname);
       if (sourceRoute) return manageSource(request, url, sourceRoute[1], identity, store);
       const io = () => {
@@ -181,16 +183,39 @@ export function createWorker(testKey?: JWTVerifyGetKey, attachmentIO?: (io: Atta
     },
   };
 }
-// Dashboard source settings. JSON bodies and same-origin checks keep
-// cross-site form posts out; writes require supervisor:write.
-async function manageSource(request: Request, url: URL, rawId: string | undefined, identity: Awaited<ReturnType<typeof authenticate>>, store: DurableObjectStub<SupervisorStore>) {
-  const action = rawId === undefined ? (request.method === 'POST' ? 'create' : null)
-    : request.method === 'PATCH' ? 'update' : request.method === 'DELETE' ? 'delete' : null;
-  if (!action) return new Response(null, { status: 405, headers });
+// Dashboard writes. JSON bodies and same-origin checks keep cross-site form
+// posts out; writes require supervisor:write.
+function rejectWrite(request: Request, url: URL, identity: Identity) {
   if (!identity.capabilities.includes('supervisor:write')) return Response.json({ error: 'insufficient_scope' }, { status: 403, headers });
   const site = request.headers.get('Sec-Fetch-Site'), origin = request.headers.get('Origin');
   if ((site !== null && site !== 'same-origin') || (origin !== null && origin !== url.origin)) return Response.json({ error: 'forbidden' }, { status: 403, headers });
   if (!isJsonContentType(request.headers.get('content-type'))) return Response.json({ error: 'invalid_arguments' }, { status: 415, headers });
+  return null;
+}
+// Task tags from the dashboard: a revision-checked upsert_record of `tags` only,
+// so validation, audit and live updates are the MCP ones. Never creates a record.
+const tagEdit = z.object({ expectedRev: z.number().int().positive(), tags: z.array(z.string()) }).strict();
+async function editTags(request: Request, url: URL, rawId: string, identity: Identity, store: DurableObjectStub<SupervisorStore>) {
+  if (request.method !== 'PATCH') return new Response(null, { status: 405, headers });
+  const rejected = rejectWrite(request, url, identity);
+  if (rejected) return rejected;
+  let id: string, body: z.infer<typeof tagEdit>;
+  try { id = decodeURIComponent(rawId); body = tagEdit.parse(await request.json()); }
+  catch { return Response.json({ error: 'invalid_arguments' }, { status: 400, headers }); }
+  const result = JSON.parse(await store.call('upsert_record', { id, expectedRev: body.expectedRev, patch: { tags: body.tags } }, identity)) as { value?: RecordValue; error?: { error: string; currentRev?: number } };
+  if (result.value) return Response.json({ id, rev: result.value.rev, updatedAt: result.value.updatedAt, tags: result.value.data.tags }, { headers });
+  // A record that does not exist (anymore) is at revision 0.
+  if (result.error?.error === 'rev_conflict' && result.error.currentRev === 0) return Response.json({ error: 'record_not_found' }, { status: 404, headers });
+  const status = { invalid_arguments: 400, insufficient_scope: 403, rev_conflict: 409 }[result.error?.error ?? ''] ?? 500;
+  return Response.json(result.error, { status, headers });
+}
+// Dashboard source settings.
+async function manageSource(request: Request, url: URL, rawId: string | undefined, identity: Identity, store: DurableObjectStub<SupervisorStore>) {
+  const action = rawId === undefined ? (request.method === 'POST' ? 'create' : null)
+    : request.method === 'PATCH' ? 'update' : request.method === 'DELETE' ? 'delete' : null;
+  if (!action) return new Response(null, { status: 405, headers });
+  const rejected = rejectWrite(request, url, identity);
+  if (rejected) return rejected;
   let body: unknown, id: string | null = null;
   try { body = await request.json(); if (rawId !== undefined) id = decodeURIComponent(rawId); }
   catch { return Response.json({ error: 'invalid_arguments' }, { status: 400, headers }); }

@@ -7,6 +7,7 @@ import { displayTimezone } from '@supervisor/core/i18n';
 import { waitingOnYou } from '@supervisor/core/identity';
 import { isOpen, supervisionItem, encodeSupervisionCursor, decodeSupervisionCursor, SUPERVISION_PAGE_DEFAULT, SUPERVISION_SCAN_MAX, type SupervisionItem } from '@supervisor/core/supervision';
 import { schemas, isWrite, StoreError, taskSummary, type Tool, type Identity, type RecordValue, type RelationshipView } from '@supervisor/core/schema';
+import { normalizeTags } from '@supervisor/core/tags';
 import { validateOrigin, matchRequestProblem, requestRelation, requestKeys, type MatchRequest } from '@supervisor/core/origin';
 import { SOURCE_ATTEMPTS_SHOWN, SOURCE_CHECK_INTERVAL_DEFAULT, SOURCE_CHECK_MODE_DEFAULT, SOURCE_HANDOFF_ANSWER_MINUTES, SOURCE_HANDOFF_UNANSWERED_NOTE, sourceSchedule, sourceCheckProblem, createSourceArguments, updateSourceArguments, deleteSourceArguments, sourceId, type RecordSourceCheck, type SourceAttempt, type SourceCheckMode, type SourceHandoff, type SourceView } from '@supervisor/core/sources';
 
@@ -1086,6 +1087,12 @@ export class SupervisorStore extends DurableObject<StoreEnv> {
       validateNextAction((patch as { nextAction?: unknown }).nextAction);
       // Same rule for the task origin; null clears it, omission keeps it.
       if (Object.hasOwn(patch, 'origin')) validateOrigin((patch as { origin?: unknown }).origin);
+      // Tags are stored trimmed, once per case variant; [] or null clears them.
+      if (Object.hasOwn(patch, 'tags')) {
+        const tags = normalizeTags((patch as { tags?: unknown }).tags);
+        if (tags === undefined) throw new StoreError('invalid_arguments');
+        (patch as { tags?: unknown }).tags = tags;
+      }
       // A task links to the source registry by ID; null clears the link.
       const link = (patch as { sourceId?: unknown }).sourceId;
       if (link !== undefined && link !== null && !sourceId.safeParse(link).success) throw new StoreError('invalid_arguments');

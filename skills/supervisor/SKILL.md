@@ -50,6 +50,24 @@ viewer projection from the authenticated dashboard API, not a writable field or
 a field guaranteed by MCP record reads. `list_records {waitingOnYou: true}`
 selects the same records for your verified identity on the server.
 
+## Task tags
+
+`tags` on a record is an optional list of the users' own labels, such as
+"Waiting for client". Tags never replace or change `state`, `category`,
+`waitingOn` or supervision, so do not infer any of these from a tag. Add or
+remove tags when the user asks, and reuse the spelling already used on other
+tasks; case variants are one tag.
+
+Read the record, then send the complete new list with its `rev`: the current tags
+plus the new one to add, without one to remove, or `[]` to clear them. Omitting
+`tags` keeps them. On `rev_conflict`, read again and apply the edit to the current
+list. If the connected instance's MCP contract has no "Task tags" section, say
+that its dashboard does not support tags yet.
+
+```json
+{"tool": "upsert_record", "arguments": {"id": "example:task-1", "expectedRev": 4, "patch": {"tags": ["Design", "Waiting for client"]}}}
+```
+
 ## Side-chat workflow
 
 When the user links a dashboard record (`?record=<id>`) in a side chat or asks

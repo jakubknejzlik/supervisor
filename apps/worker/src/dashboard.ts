@@ -27,7 +27,9 @@ export function dashboardData(snapshot: Snapshot, viewer?: Identity, locale: Loc
   // their linked-task count (possibly zero) and filtered task list.
   const deletedSources = (snapshot.deletedSources ?? []).map(({ id, type, name }) => ({ id, type, name }));
   return {
-    schemaVersion: 1, version, build, ...(attachments ? { attachmentsEnabled: true } : {}), title: translate(locale, 'appTitle'), locale, timezone,
+    schemaVersion: 1, version, build, ...(attachments ? { attachmentsEnabled: true } : {}),
+    // Only for viewers who cannot write, so the UI offers them no tag editing.
+    ...(viewer?.capabilities && !viewer.capabilities.includes('supervisor:write') ? { readOnly: true } : {}), title: translate(locale, 'appTitle'), locale, timezone,
     generatedAt: new Date().toISOString(), sourceRevision: `do:${version}`,
     // Every registry row, including disabled ones; the client hides disabled rows by default.
     repository: null, sourceCoverage: snapshot.sources ?? [],
