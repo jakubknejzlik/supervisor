@@ -1,176 +1,152 @@
 <!-- Published as the GitHub release body. Relative links such as docs/setup.md resolve against the repository root at the release tag, not against this docs/ directory. -->
 
-# Supervisor v0.6.0
+# Supervisor v0.7.0
 
-Supervisor v0.6.0 extends source coverage to the tasks themselves: a task
-records the request it came from, a scanned request that is already handled
-is recognized instead of creating a duplicate task, and the tasks of each
-source can be listed through MCP and in the dashboard. These changes are
-relative to v0.5.1.
+Supervisor v0.7.0 adds shared task tags, edited in the task detail or through
+MCP and used to filter the task list, and new `list_records` filters that give
+an agent the open tasks, the tasks waiting on you and the recent changes
+without reading the whole store. These changes are relative to v0.6.0.
 
-## Task origins and handled requests
+## Task tags
 
-- **Task origin.** `upsert_record.patch.origin` records where a task came from:
-  `type` (`slack`, `email`, `meeting`, ...), `name`, `account`, `thread`,
-  `item`, `action`, `url`, `context`, supporting `links` and `repeats`. It is
-  written only with the current `expectedRev`, audited as `data.origin`,
-  cleared with `null` and kept when omitted. The store validates it on write and
-  returns `invalid_arguments` for an invalid value; the advertised
-  `upsert_record` input schema is unchanged. An origin is **verified** when it
-  has `account` and `item` and, for `type: "meeting"`, also `action`.
-- **One task per verified request.** A write that adds a verified reference
-  (the origin's own or one in `repeats`) already held by another task's origin
-  is rejected with `{"error":"request_already_tracked","taskId":"<that task>"}`,
-  without mutation or audit. References a task already held before the write
-  stay valid, and distinct actions of one thread or meeting stay independent.
-- **New read-only tool `match_request`** (`supervisor:read`). Its strict input
-  is `type`, `account`, and `item`, `thread` or both, with optional `action`
-  (requires `item`); missing both `item` and `thread` returns
-  `invalid_arguments`. It compares the request with the origin of every open
-  and completed task and returns `{matches, candidates}`, each entry
-  `{id, name, state, rev, completed, origin}` in record ID order. `matches`
-  (`via: "origin"` or `"repeat"`) mean the request is already handled.
-  `candidates` (`same_item`, `same_thread` or `context_only`) only suggest the
-  same request and are never matches. A match via the main origin and every
-  candidate require the main origin's `type` and `account`. A verified entry
-  in `origin.repeats` is compared in its own `type` and `account`, so it
-  matches via `repeat` even when they differ from the main origin's, the same
-  way `request_already_tracked` checks it. The lookup writes nothing: no audit,
-  store version or broadcast.
-- Records without `origin` keep working unchanged; there is no migration.
+- **Shared free-text labels.** A task can have any number of tags such as
+  “Waiting for client” or “Design”, within the existing record and request size
+  limits. There is no tag registry and nothing to set up: a tag exists while at
+  least one task has it.
+- **Tags are labels only.** They never affect a task's `state`, `category`,
+  waiting signals, checks or supervision.
+- **Editing in the task detail.** Users with `supervisor:write` add and remove
+  tags in the task detail; removing a tag from one task keeps it on the others.
+  Typing suggests existing tags that contain the text, ignoring case and
+  accents. Viewers without `supervisor:write` see and filter by tags but get no
+  editing controls. If the task changed in the meantime, nothing is saved and
+  the detail shows the current tags, so the edit can be repeated.
+- **Case-insensitive deduplication.** “Design” and “design” are one tag, stored
+  once per task with the first spelling sent; accents distinguish tags. When
+  tasks spell a tag differently, the dashboard shows the most frequent spelling
+  and reuses it when the tag is added. Stored spellings are not rewritten.
+- **Validation.** Each tag is trimmed, must contain a visible character, has at
+  most 64 characters and cannot contain control characters.
 
-See [Task origins and handled requests](docs/mcp-contract.md#task-origins-and-handled-requests).
+## Filter by tag on the dashboard
 
-## Tasks per source
+- **Click to filter.** Clicking a tag in the task list or the task detail adds
+  it to the tag filter. “Filter by tag” lists all tags and “Untagged” (“Bez
+  tagu” in Czech), and each selected tag can be removed on its own.
+- **Any selected tag matches.** Selecting several tags shows the tasks with at
+  least one of them. “Untagged” adds the tasks without tags, and an empty
+  selection includes all tasks.
+- **Combines with other filters.** The tag filter combines with search, the
+  category tabs and the other task filters. Completed tasks still need
+  “Include completed”.
+- **Counts.** Each tag and “Untagged” show their number of tasks under the
+  other current filters, and the category tabs count the results of the tag
+  filter.
+- **Kept in the URL.** The URL has one `tag` parameter per selected tag and
+  `untagged=1`. The selection survives reloads and live updates, also when no
+  task has the tag anymore, until it is removed or filters are cleared.
 
-- **Stable links.** Disabling or deleting a source, or the source item
-  disappearing (for example a removed pin or an archived message), never
-  rewrites, clears or reassigns a task's `sourceId` or `origin` and does not
-  change the task's revision. Only an explicit `upsert_record` changes either.
-- **`list_records` source filters.** Optional `sourceId` lists the tasks linked
-  to one registry source, also a disabled or deleted one; `withoutSource: true`
-  lists tasks without a link, meaning a stored `sourceId` that is missing,
-  `null` or not a string, such as tasks created before the registry. Both
-  filters return open and completed tasks, compare the stored value only,
-  combine with `prefix` and `category` before `limit` and keep ID order.
-  Sending `sourceId` together with `withoutSource: true` returns
-  `invalid_arguments`.
-- **Items that disappeared.** `record_source_check` never changes tasks: a
-  source item that disappeared since an earlier check does not complete, close
-  or change the state of its task.
-- `/api/data.json` lists deleted sources in `deletedSources` as
-  `{id, type, name}` with the last known name only, and omits the field while
-  no source was deleted.
+See [Task tags](docs/mcp-contract.md#task-tags).
 
-See [Task links](docs/mcp-contract.md#task-links).
+## Open tasks and tasks waiting on you through MCP
 
-## Dashboard
+`list_records` accepts three new optional filters:
 
-- **Origin display.** The task list shows a verified origin as the source name,
-  linked to its `url` in a new tab when one is set. The task detail has a
-  source section with the account, thread, item, action, context, supporting
-  links and handled repeats.
-- **“Add source”.** A task without a verified origin, including an older task
-  with only record links and a meeting-note task without an action-level
-  reference, shows “Add source” (“Zdroj k doplnění” in Czech). It opens the
-  task detail at its source section (`#record-origin`), where the available
-  context stays visible until a verified source is attached through MCP. The
-  dashboard itself never writes an origin.
-- **Tasks per source.** Each source in Settings shows its number of linked
-  tasks and a “Show tasks” button that opens the task list filtered to that
-  source, with open and completed tasks. Disabled sources keep this, and every
-  deleted source stays listed under “Deleted sources” with the same view and
-  its count, possibly zero.
-- **Without source link.** The task list filters show the number of tasks
-  without a source link under the current filters and can filter to them. The
-  selected source filter is kept in the `source` URL parameter: the source ID,
-  or `none` for tasks without a link.
+- **`open: true`** omits records whose `state` is `done`, the same rule
+  `list_supervision_items` uses. Records without a `state`, and any other state,
+  count as open.
+- **`waitingOnYou: true`** returns only records requested from the authenticated
+  caller, the same set as the dashboard's “On you” for the same viewer.
+  `requestedFrom` is matched against the verified identity; `done`, `paused`,
+  `deferred` and `backlog` suppress requests, and free text such as `waitingOn`
+  or `nextAction.who` is never used.
+- **`updatedSince`** returns only records whose `updatedAt` is at or after an
+  ISO 8601 instant with `Z` or a UTC offset. A date without a time, a time
+  without an offset or an impossible date returns `invalid_arguments`.
+
+`false` or omission applies no filter. The filters combine with each other and
+with `prefix`, `category`, `sourceId` and `withoutSource`, are applied before
+`limit` and keep ID order. They only read: no record, audit row or store version
+is written. Calls without them return the same results as before.
+
+See [Open records and records waiting on you](docs/mcp-contract.md#open-records-and-records-waiting-on-you).
 
 ## Agent skill
 
 The [Supervisor skill](skills/supervisor/SKILL.md) gains
-[Task origins and handled requests](skills/supervisor/SKILL.md#task-origins-and-handled-requests),
-and the [source coverage workflow](skills/supervisor/sources.md) gains
-complete pin listings, the lookup before creating a task, and the rule that a
-disappeared source item is not completion.
+[Task tags](skills/supervisor/SKILL.md#task-tags) and uses the new
+`list_records` filters to find current work.
 
 ## What's new for agents
 
-After the instance reports v0.6.0, look every scanned request up with
-`match_request` before creating a task, and record the new task's `origin`.
+After the instance reports v0.7.0, find current work with the `list_records`
+filters instead of reading the whole store, and add, remove or clear task tags
+when the user asks.
 
-Offer: “When I check your inboxes, I will not create a second task for a
-message, email or meeting action that is already tracked, even when it was
-completed, and a reminder is recorded on the task it belongs to. Each task
-shows where it came from, and I can list the tasks of any source for you,
-including a disabled or deleted one, or the tasks that have no source yet.”
+Offer: “I can show you just the open tasks that wait on you, or only what
+changed since we last looked. I can also tag your tasks, for example ‘Waiting
+for client’ or ‘Design’, so that you can filter the dashboard by them. Tell me
+which tasks to tag and how.”
 
 Workflow changes:
 
-- **New tool `match_request`** (`supervisor:read`): before creating a task from
-  a scanned email, Slack message or meeting note, send its `type`, `account`
-  and the verified `item` (with `action` for one action of a thread or
-  meeting), the `thread`, or both:
-  `{"tool": "match_request", "arguments": {"type": "slack", "account": "example:T0001", "item": "example:C0001/1764576000.000200", "thread": "example:C0001/1764576000.000100"}}`
-  - **`matches`** is not empty: the request is already handled. Never create
-    another task and never change its state, even when it is completed.
-  - **Only `candidates`**: review each one. For a reminder of the same request,
-    add its reference to that task's `origin.repeats` with the task's `rev` and
-    leave its state unchanged. A genuinely new request in the same thread gets
-    its own task.
-  - **A new message explicitly reopens earlier work**: confirm which candidate
-    it refers to (do not guess when several fit), then in one `upsert_record`
-    with that task's `rev` add the reference to `origin.repeats` and set the
-    reopened state. Never create a duplicate.
-  - **Neither**: create the task with its origin. On `request_already_tracked`,
-    read the task named in `taskId` instead.
-- **Origin fields on records**: `upsert_record.patch.origin` with `type`,
-  `name`, `account`, `thread`, `item`, `action`, `url`, `context`, `links` and
-  `repeats`, revision-checked and audited like other task fields. Put only
-  verified IDs in `item`, `action` and `repeats`; never guess one. A meeting
-  note holds several actions, so a `meeting` origin is verified only with
-  `action`. An action that cannot be linked by ID keeps the meeting in
-  `thread`, the available `context` and a link to the whole note in `links`:
-  `{"type": "meeting", "name": "Weekly sync notes", "account": "example:workspace", "thread": "example:meeting-2026-12-01", "context": "Alex will send the rollout plan.", "links": [{"label": "Meeting note", "url": "https://example.invalid/notes/2026-12-01"}]}`
-- **`list_records` filters**: `sourceId` lists the open and completed tasks of
-  one source, also a disabled or deleted one; `withoutSource: true` lists tasks
-  without a source link. Do not send both.
-  `{"tool": "list_records", "arguments": {"sourceId": "00000000-0000-4000-8000-000000000001", "limit": 100}}`
-- **A disappeared source item is not completion**: a removed pin or an
-  archived message never completes, closes or changes its task, and never
-  clears its `sourceId` or origin. Mention it in the `record_source_check`
-  `note` at most and change a task only by an explicit `upsert_record` when its
-  work is actually finished or the owner asks. Disabling or deleting a source
-  never changes its tasks; never link, close or change tasks in bulk, and link
-  a task created before the registry only when you know its source.
-- **Pinned items are listed completely**: read the platform's complete pin
-  list for every configured channel, regardless of the checkpoint. A pin found
-  through search or a listing that cannot be confirmed complete is
-  `incomplete` (never `success` or `failed`), with no checkpoint; a confirmed
-  empty list is `success`.
-- **Dashboard**: tasks without a verified origin show “Add source”, which
-  opens the task's source section; the owner sees the linked-task count and a
-  “Show tasks” view per source in Settings and a “Without source link” filter
-  in the task list. Attach a verified origin through MCP when you find it.
-- Follow [Task origins and handled requests](skills/supervisor/SKILL.md#task-origins-and-handled-requests)
-  and the [source coverage workflow](skills/supervisor/sources.md) for the
-  full steps and examples.
+- **Find current work**: send `open: true` for tasks that are not `done`, and
+  `waitingOnYou: true` for those requested from your verified identity. Do not
+  list every record and filter it client-side, and do not infer who is waiting
+  from free text:
+  `{"tool": "list_records", "arguments": {"open": true, "waitingOnYou": true, "limit": 100}}`
+- **Read only the changes**: send `updatedSince` with the time of your previous
+  pass, always with `Z` or a UTC offset. Without `open: true` the result also
+  includes tasks completed since then:
+  `{"tool": "list_records", "arguments": {"updatedSince": "2026-03-10T13:00:00+01:00", "limit": 100}}`
+- **Read tags**: `get_record` and `list_records` return the stored list in
+  `data.tags`, with the record's `rev`. There is no tag filter in
+  `list_records`; filtering by tag is a dashboard function.
+- **Edit tags by read-modify-write**: a write replaces the whole list. Read the
+  record, apply the edit to its current list and send the complete new list as
+  `upsert_record.patch.tags` with its `rev` as `expectedRev`. Omitting `tags`
+  preserves them. For a task at `rev` 4 with the tags `["Design"]`:
+  - **Add** a tag: the current list plus the new tag.
+    `{"tool": "upsert_record", "arguments": {"id": "example:task-1", "expectedRev": 4, "patch": {"tags": ["Design", "Waiting for client"]}}}`
+  - **Remove** a tag: the current list without it; other tasks keep the tag.
+    `{"tool": "upsert_record", "arguments": {"id": "example:task-1", "expectedRev": 5, "patch": {"tags": ["Waiting for client"]}}}`
+  - **Clear** all tags: `[]` (or `null`).
+    `{"tool": "upsert_record", "arguments": {"id": "example:task-1", "expectedRev": 6, "patch": {"tags": []}}}`
+- **Conflicts**: a stale edit returns `rev_conflict` and changes nothing. Read
+  the record again, apply the edit to its current list and retry; never resend
+  the old list with the new revision, because that would drop someone else's
+  tags. An invalid list returns `invalid_arguments` and also changes nothing.
+- **Reuse existing spelling**: case variants are one tag, so use the spelling
+  already used on other tasks.
+- **Do not read meaning into tags**: a tag never replaces or changes `state`,
+  `category`, `waitingOn` or supervision. “Waiting for client” as a tag does not
+  mark a task as waiting; change the state separately when the user asks.
+- **Older records** need no change: records without `tags`, or with an unusable
+  stored value, count as untagged. Do not add empty lists to them.
+- Follow [Task tags](skills/supervisor/SKILL.md#task-tags) in the skill for the
+  full steps.
 
 Upgrade requirements:
 
-- Upgrade the instance first; see [Upgrade](#upgrade). Then refresh or
-  reconnect the existing MCP connection so it discovers `match_request` and the
-  new `list_records` arguments. A connection whose tool list lacks
-  `match_request` is stale.
-- Reinstall the complete `skills/supervisor` directory from the v0.6.0 package
-  so the updated skill and source coverage workflow are present.
-- Storage: none. No tables, columns or indexes are added or changed, and no
-  migration runs. `origin` is stored in the existing record data; existing
-  records, task links, audit entries and sources are not rewritten, and tasks
-  without `origin` or `sourceId` keep working unchanged.
-- Configuration: none. No configuration keys, token permissions or
-  capabilities are added or changed; `match_request` uses the existing
-  `supervisor:read` capability.
+- Upgrade the instance first; see [Upgrade](#upgrade). The `list_records`
+  filters and the tag rules and dashboard controls need v0.7.0.
+- MCP filters: refresh or reconnect the existing MCP connection so it discovers
+  the new `list_records` arguments. A connection whose `list_records` schema
+  lacks `open`, `waitingOnYou` and `updatedSince` is stale.
+- Task tags: no schema refresh is needed. The advertised `upsert_record` input
+  schema is unchanged; the store validates `tags` on write. No MCP tools are
+  added or removed.
+- Reinstall the complete `skills/supervisor` directory from the v0.7.0 package
+  so the updated skill is present.
+- Storage: none for either change. No tables, columns or indexes are added or
+  changed, and no migration runs. `tags` is stored in the existing record data
+  and existing records are not rewritten. The filters only read.
+- Configuration: none for either change. No configuration keys or
+  infrastructure resources are added or changed.
+- Permissions: no capabilities or token permissions are added or changed. The
+  filters use the existing `supervisor:read`. Editing tags, through MCP or in
+  the dashboard, uses the existing `supervisor:write`, so everyone who already
+  has it can edit tags after the upgrade.
 
 ## Upgrade
 
