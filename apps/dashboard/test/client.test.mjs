@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { groupCategories } from '@supervisor/core/category';
-import { tagLabels, TAGS_MAX_COUNT } from '@supervisor/core/tags';
+import { tagLabels } from '@supervisor/core/tags';
 import { SupervisorLive as policy, SupervisorTheme as theme, compareRecords, recordStateLabel, recordCheckDetails, matchesRecordFilters, followUpView, sourceHintsSaveOutcome, sourceHintsUpdate, sourceEditBase, suggestTags, editedTags } from '../src/app.js';
 it('client version gating ignores duplicates, stale and malformed changes', () => {
   for (const event of [{ type: 'changed', version: 4 }, { type: 'changed', version: 5 }, { type: 'other', version: 6 }, { type: 'changed', version: '6' }, { type: 'changed', version: NaN }, null]) expect(policy.needsRefresh(event, 5)).toBe(false);
@@ -237,12 +237,15 @@ it('suggests existing tags the task does not have, ignoring case and accents, pr
   expect(suggestTags(labels, {}, '', 'en')).toHaveLength(3);
   expect(suggestTags(labels, {}, 'nothing', 'en')).toEqual([]);
 });
-it('edits one tag of a task: reuses the shared spelling, keeps the others and stops invalid, repeated or excess tags', () => {
+it('edits one tag of a task: reuses the shared spelling, keeps the others and stops invalid or repeated tags, at any number of tags', () => {
   const labels = tagLabels([{ tags: ['Design'] }]);
   expect(editedTags({}, { add: ' design ' }, labels)).toEqual(['Design']);
   expect(editedTags({ tags: ['Ready'] }, { add: 'a, b & c' }, labels)).toEqual(['Ready', 'a, b & c']);
   expect(editedTags({ tags: ['Ready', 'Design'] }, { remove: 'design' }, labels)).toEqual(['Ready']);
   expect(editedTags({ tags: ['Design'] }, { add: 'DESIGN' }, labels)).toBe('tagDuplicate');
   expect(editedTags({}, { add: '  ' }, labels)).toBe('tagInvalid');
-  expect(editedTags({ tags: Array.from({ length: TAGS_MAX_COUNT }, (_, index) => `Tag ${index}`) }, { add: 'More' }, labels)).toBe('tagLimit');
+  const many = Array.from({ length: 60 }, (_, index) => `Tag ${index}`);
+  expect(editedTags({ tags: many }, { add: 'More' }, labels)).toEqual([...many, 'More']);
+  expect(editedTags({ tags: many }, { remove: 'tag 55' }, labels)).toEqual(many.filter(tag => tag !== 'Tag 55'));
+  expect(matchesRecordFilters({ state: 'running', tags: many }, { tags: ['tag 59'] })).toBe(true);
 });

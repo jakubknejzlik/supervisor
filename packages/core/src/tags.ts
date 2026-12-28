@@ -1,7 +1,6 @@
 // Shared free-text task tags. Zod-free: the dashboard bundle uses the same rules
 // as the store. Tags are user text and never affect state or supervision.
 export const TAG_MAX_LENGTH = 64;
-export const TAGS_MAX_COUNT = 50;
 // Control characters and lone surrogates cannot be displayed or kept in a URL.
 const FORBIDDEN = /[\p{Cc}\p{Cs}]/u;
 const VISIBLE = /[^\s\p{Cf}]/u;
@@ -22,14 +21,13 @@ function uniqueTags(tags: string[]) {
   return [...byKey.values()];
 }
 
-/** Value to store for a written tag list (null clears), or undefined when it is invalid. */
+/** Value to store for a written tag list of any length (null clears), or undefined when it is invalid. */
 export function normalizeTags(value: unknown): string[] | null | undefined {
   if (value === null) return null;
   if (!Array.isArray(value)) return undefined;
   const tags = value.map(parseTag);
   if (!tags.every(tag => tag !== null)) return undefined;
-  const unique = uniqueTags(tags);
-  return unique.length <= TAGS_MAX_COUNT ? unique : undefined;
+  return uniqueTags(tags);
 }
 
 /** Read-time tags of a record; missing or unusable stored values are no tags. */

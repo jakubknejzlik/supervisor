@@ -1,4 +1,4 @@
-import { parseTag, TAG_MAX_LENGTH, TAGS_MAX_COUNT } from '@supervisor/core/tags';
+import { parseTag, TAG_MAX_LENGTH } from '@supervisor/core/tags';
 // The tag field of the open task detail: free text with suggestions of existing
 // tags. One form per opened task; snapshot refreshes mount the same nodes again,
 // so a draft and its open suggestions survive live updates.
@@ -39,7 +39,7 @@ export function tagEditor({ t, el, suggest, save }) {
     }
     function report(key) {
       message = key;
-      const text = key ? t(key, { max: key === 'tagLimit' ? TAGS_MAX_COUNT : TAG_MAX_LENGTH }) : '';
+      const text = key ? t(key, { max: TAG_MAX_LENGTH }) : '';
       // Unchanged on a refresh, so it is not announced again.
       if (status.textContent !== text) status.textContent = text;
     }

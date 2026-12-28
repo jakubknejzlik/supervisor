@@ -249,7 +249,6 @@ const cs = {
   "filterByTag": "Filtrovat podle tagu: {name}",
   "noTags": "Žádné tagy.",
   "tagInvalid": "Tag musí mít aspoň jeden viditelný znak a nejvýše {max} znaků.",
-  "tagLimit": "Úkol může mít nejvýše {max} tagů.",
   "tagDuplicate": "Úkol už tento tag má.",
   "tagsSaved": "Tagy uloženy",
   "tagConflict": "Úkol mezitím změnil někdo jiný, proto se nic neuložilo. Zobrazují se aktuální tagy; pokud změnu stále potřebuješ, proveď ji znovu.",

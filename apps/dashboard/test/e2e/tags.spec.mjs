@@ -162,6 +162,38 @@ test('tags: a live update keeps the draft, a stale edit is rejected and a detail
   } finally { await stop(); }
 });
 
+test('tags: a task with more than 50 tags can be extended, filtered, reloaded and shortened', async ({ browser }) => {
+  const { base, tool, page, shown, fits, params, row, stop } = await start(browser);
+  try {
+    const many = Array.from({ length: 55 }, (_, index) => `Tag ${index}`);
+    await tool('upsert_record', { id: 'tags:many', expectedRev: 0, patch: { name: 'Many tags', state: 'running', tags: many } });
+    await tool('upsert_record', { id: 'tags:other', expectedRev: 0, patch: { name: 'Other task', state: 'running', tags: ['Tag 1'] } });
+    await page.goto(base);
+    await page.getByRole('button', { name: 'Many tags', exact: true }).click();
+    const dialog = page.getByRole('dialog'), input = dialog.getByRole('combobox', { name: 'New tag', exact: true }), tags = dialog.locator('.tag-list .task-tag');
+    await expect(tags).toHaveText(many);
+    await input.fill('Tag 55'); await input.press('Enter');
+    await expect(tags).toHaveText([...many, 'Tag 55']);
+    expect((await tool('get_record', { id: 'tags:many' })).data.tags).toEqual([...many, 'Tag 55']);
+    await fits();
+    await dialog.getByRole('button', { name: 'Filter by tag: Tag 55', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(shown).toEqual(['tags:many']);
+    await page.reload();
+    await expect.poll(shown).toEqual(['tags:many']);
+    expect(params().getAll('tag')).toEqual(['Tag 55']);
+    await expect(row('tags:many').locator('.task-tag')).toHaveText([...many, 'Tag 55']);
+    await fits();
+    await page.getByRole('button', { name: 'Many tags', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Remove tag: Tag 55', exact: true }).click();
+    await expect(tags).toHaveText(many);
+    await dialog.getByRole('button', { name: 'Remove tag: Tag 1', exact: true }).click();
+    await expect(tags).toHaveCount(54);
+    expect((await tool('get_record', { id: 'tags:many' })).data.tags).toEqual(many.filter(tag => tag !== 'Tag 1'));
+    expect((await tool('get_record', { id: 'tags:other' })).data.tags).toEqual(['Tag 1']);
+  } finally { await stop(); }
+});
+
 test('tags: Czech controls on a 320px screen, and no editing for a read-only viewer', async ({ browser }) => {
   const long = 'Dlouhý'.repeat(10);
   for (const email of [undefined, 'reader@example.invalid']) {

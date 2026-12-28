@@ -69,6 +69,18 @@ describe('tags through MCP', () => {
     expect(broadcasts.map(event => event.ids)).toEqual(Array(5).fill([id]));
   });
 
+  it('stores, extends and shortens a list of more than 50 distinct tags over MCP and the dashboard', async () => {
+    const { tool, edit, snapshot } = setup(), id = 'example:many', many = Array.from({ length: 60 }, (_, index) => `Tag ${index}`);
+    expect(await tool('upsert_record', { id, expectedRev: 0, patch: { name: 'Many', tags: many } })).toMatchObject({ rev: 1, data: { tags: many } });
+    const more = [...many, 'Čeká na klienta'];
+    expect(await (await edit(id, { expectedRev: 1, tags: more })).json()).toMatchObject({ rev: 2, tags: more });
+    expect((await tool('get_record', { id })).data.tags).toEqual(more);
+    expect((await snapshot()).records[0].tags).toEqual(more);
+    const fewer = more.filter(tag => tag !== 'Tag 55');
+    expect((await tool('upsert_record', { id, expectedRev: 2, patch: { tags: fewer } })).data.tags).toEqual(fewer);
+    expect(await (await edit(id, { expectedRev: 3, tags: fewer.slice(1) })).json()).toMatchObject({ rev: 4, tags: fewer.slice(1) });
+  });
+
   it('rejects a stale edit, a read-only identity and invalid tags without any change', async () => {
     const { tool, footprint } = setup(), id = 'example:task';
     await tool('upsert_record', { id, expectedRev: 0, patch: { name: 'Task', tags: ['Design'] } });

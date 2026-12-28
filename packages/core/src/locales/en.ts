@@ -248,7 +248,6 @@ const en = {
   "filterByTag": "Filter by tag: {name}",
   "noTags": "No tags.",
   "tagInvalid": "A tag needs at least one visible character and at most {max} characters.",
-  "tagLimit": "A task can have at most {max} tags.",
   "tagDuplicate": "The task already has this tag.",
   "tagsSaved": "Tags saved",
   "tagConflict": "The task was changed elsewhere, so nothing was saved. The current tags are shown; make the change again if it is still needed.",

@@ -1,6 +1,6 @@
 import { attachmentSection } from './attachments';
 import { tagEditor } from './tags';
-import { parseTag, tagKey, tagLabels, taskTags, TAGS_MAX_COUNT } from '@supervisor/core/tags';
+import { parseTag, tagKey, tagLabels, taskTags } from '@supervisor/core/tags';
 import { normalizeLinks, usableLink, validLinkName } from '@supervisor/core/links';
 import { githubNotesUrl, parseStable } from '@supervisor/core/release-shared';
 import { parseDueDate, deadlineStatus } from '@supervisor/core/due-date';
@@ -209,7 +209,7 @@ export function editedTags(record, change, labels) {
   const tag = parseTag(change.add);
   if (tag === null) return 'tagInvalid';
   if (own.some(value => tagKey(value) === tagKey(tag))) return 'tagDuplicate';
-  return own.length >= TAGS_MAX_COUNT ? 'tagLimit' : [...own, labels.get(tagKey(tag)) ?? tag];
+  return [...own, labels.get(tagKey(tag)) ?? tag];
 }
 
 // Pure policy functions shared with the Node unit tests.

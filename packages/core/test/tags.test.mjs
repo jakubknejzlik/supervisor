@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { normalizeTags, parseTag, tagKey, tagLabels, taskTags, TAG_MAX_LENGTH, TAGS_MAX_COUNT } from '@supervisor/core/tags';
+import { normalizeTags, parseTag, tagKey, tagLabels, taskTags, TAG_MAX_LENGTH } from '@supervisor/core/tags';
 
 it('trims surrounding whitespace and preserves spelling, inner spaces, punctuation and Unicode', () => {
   for (const [value, tag] of [['  Design ', 'Design'], ['\tReady to test\n', 'Ready to test'], ['\u00a0Čeká na klienta\u3000', 'Čeká na klienta'],
@@ -17,9 +17,11 @@ it('stores each case variant once with its first spelling, clears with null or a
   expect(normalizeTags([' Design ', 'design', 'Čeká na klienta', 'DESIGN'])).toEqual(['Design', 'Čeká na klienta']);
   expect(normalizeTags([])).toEqual([]);
   expect(normalizeTags(null)).toBeNull();
-  const many = Array.from({ length: TAGS_MAX_COUNT }, (_, index) => `Tag ${index}`);
+  // Any number of distinct tags is valid.
+  const many = Array.from({ length: 1000 }, (_, index) => `Tag ${index}`);
   expect(normalizeTags([...many, 'TAG 0'])).toEqual(many);
-  for (const value of [undefined, 'Design', { 0: 'Design' }, 7, ['Design', ' '], ['Design', 7], [null], [...many, 'One more']]) expect(normalizeTags(value), JSON.stringify(value)).toBeUndefined();
+  expect(taskTags({ tags: many })).toEqual(many);
+  for (const value of [undefined, 'Design', { 0: 'Design' }, 7, ['Design', ' '], ['Design', 7], [null], [...many, ' ']]) expect(normalizeTags(value), JSON.stringify(value)).toBeUndefined();
 });
 it('reads missing or unusable stored values as no tags without changing the record', () => {
   for (const tags of [undefined, null, 'Design', 7, {}, [], [' ', 7, null]]) expect(taskTags({ tags })).toEqual([]);

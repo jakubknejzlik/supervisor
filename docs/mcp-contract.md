@@ -200,8 +200,9 @@ client" or "Design". Tags are user text only: they never affect `state`,
 `category`, waiting signals, checks or supervision, and there is no tag
 registry. A tag exists while at least one task has it.
 
-`upsert_record.patch.tags` accepts an array of at most 50 strings. Each is
-trimmed, must contain a visible character, has at most 64 characters and cannot
+`upsert_record.patch.tags` accepts an array of strings. There is no limit on the
+number of tags; only the existing record and request size limits apply. Each tag
+is trimmed, must contain a visible character, has at most 64 characters and cannot
 contain control characters. Spelling, inner spaces, punctuation and Unicode are
 preserved. Case variants such as "Design" and "design" are one tag: a task stores
 it once, with the first spelling sent. Accents distinguish tags. An invalid list
