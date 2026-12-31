@@ -26,6 +26,22 @@ async function start(browser, { email, locale = 'en' } = {}) {
     row: id => page.locator(`[data-record-id="${id}"]`),
     async stop() { await context.close(); await client.close(); await mf.dispose(); expect(errors).toEqual([]); } };
 }
+// The one action that opens the editor, by keyboard; it must land in the field.
+async function openEditor(dialog, add = 'Add tag') {
+  const section = dialog.locator('.record-tags'), input = section.getByRole('combobox');
+  await expect(input).toHaveCount(0);
+  await section.getByRole('button', { name: add, exact: true }).press('Enter');
+  await expect(input).toBeFocused(); await expect(section.locator('.tag-status')).toBeEmpty();
+}
+// The collapsed section: heading, tags and button in one line, nothing else.
+async function expectOneLine(section) {
+  const { height, centers } = await section.evaluate(node => {
+    const parts = [...node.querySelectorAll('h3, .task-tag, .tag-remove, .tag-add, .missing')].filter(part => part.getClientRects().length);
+    return { height: node.getBoundingClientRect().height, centers: parts.map(part => { const box = part.getBoundingClientRect(); return box.y + box.height / 2; }) };
+  });
+  expect(height, 'height of one control').toBeLessThanOrEqual(45);
+  expect(Math.max(...centers) - Math.min(...centers), 'shared center line').toBeLessThanOrEqual(2);
+}
 
 test('tags: inline creation, suggestions, deduplication, click-to-filter, multiple selections, untagged, reload and MCP edits', async ({ browser }) => {
   const { base, tool, patch, page, shown, fits, params, row, stop } = await start(browser);
@@ -42,7 +58,8 @@ test('tags: inline creation, suggestions, deduplication, click-to-filter, multip
 
     // Create two tags on one task with the keyboard, without any setup.
     await open('First task');
-    await expect(dialog.locator('.record-tags')).toContainText('No tags.');
+    await expect(dialog.locator('.record-tags')).not.toContainText('No tags.');
+    await openEditor(dialog);
     await input.fill('  Design '); await input.press('Enter');
     await expect(tags).toHaveText(['Design']);
     await expect(input).toHaveValue(''); await expect(input).toBeFocused();
@@ -59,6 +76,7 @@ test('tags: inline creation, suggestions, deduplication, click-to-filter, multip
 
     // Reuse on another task: suggested while typing, picked with the keyboard.
     await open('Second task');
+    await openEditor(dialog);
     await input.fill('ceka'); await expect(options).toHaveText([CLIENT]);
     await input.fill('des'); await expect(options).toHaveText(['Design']);
     await expect(input).toHaveAttribute('aria-expanded', 'true');
@@ -140,6 +158,7 @@ test('tags: a live update keeps the draft, a stale edit is rejected and a detail
     await expect(page.locator('#connection-status')).toHaveText('Live');
     await page.getByRole('button', { name: 'Live task', exact: true }).click();
     const dialog = page.getByRole('dialog'), input = dialog.getByRole('combobox', { name: 'New tag', exact: true }), tags = dialog.locator('.tag-list .task-tag');
+    await openEditor(dialog);
     await input.fill('rea'); await expect(dialog.getByRole('option')).toHaveText(['Ready to test']);
     await patch('tags:live', { tags: ['Design', 'From MCP'] });
     await expect(tags).toHaveText(['Design', 'From MCP']);
@@ -172,6 +191,7 @@ test('tags: a task with more than 50 tags can be extended, filtered, reloaded an
     await page.getByRole('button', { name: 'Many tags', exact: true }).click();
     const dialog = page.getByRole('dialog'), input = dialog.getByRole('combobox', { name: 'New tag', exact: true }), tags = dialog.locator('.tag-list .task-tag');
     await expect(tags).toHaveText(many);
+    await openEditor(dialog);
     await input.fill('Tag 55'); await input.press('Enter');
     await expect(tags).toHaveText([...many, 'Tag 55']);
     expect((await tool('get_record', { id: 'tags:many' })).data.tags).toEqual([...many, 'Tag 55']);
@@ -213,11 +233,109 @@ test('tags: Czech controls on a 320px screen, and no editing for a read-only vie
       const dialog = page.getByRole('dialog');
       await expect(dialog.locator('.tag-list .task-tag')).toHaveText([long, CLIENT]);
       const editing = email ? 0 : 1;
-      await expect(dialog.getByRole('combobox', { name: 'Nový tag', exact: true })).toHaveCount(editing);
       await expect(dialog.getByRole('button', { name: 'Přidat tag', exact: true })).toHaveCount(editing);
       await expect(dialog.getByRole('button', { name: `Odebrat tag: ${CLIENT}`, exact: true })).toHaveCount(editing);
+      if (editing) await openEditor(dialog, 'Přidat tag');
+      await expect(dialog.getByRole('combobox', { name: 'Nový tag', exact: true })).toHaveCount(editing);
       expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), 'detail has no horizontal overflow').toBe(true);
       await screenshot(page, { path: test.info().outputPath(`tags-cs-${email ? 'reader' : 'writer'}.png`) });
     } finally { await stop(); }
   }
 });
+
+test('tags: the editor opens on demand and returns to the compact section after saving or cancelling', async ({ browser }) => {
+  const { base, tool, patch, page, stop } = await start(browser);
+  try {
+    await tool('upsert_record', { id: 'tags:compact', expectedRev: 0, patch: { name: 'Compact task', state: 'running' } });
+    await tool('upsert_record', { id: 'tags:other', expectedRev: 0, patch: { name: 'Other task', state: 'running', tags: ['Design'] } });
+    await page.goto(base);
+    await expect(page.locator('#connection-status')).toHaveText('Live');
+    await page.getByRole('button', { name: 'Compact task', exact: true }).click();
+    const dialog = page.getByRole('dialog'), section = dialog.locator('.record-tags'), input = dialog.getByRole('combobox', { name: 'New tag', exact: true });
+    const tags = dialog.locator('.tag-list .task-tag'), status = dialog.locator('.tag-status');
+    const opener = section.locator('.tag-add'), leave = section.getByRole('button', { name: 'Close', exact: true });
+    const compact = async () => { await expect(input).toHaveCount(0); await expect(leave).toHaveCount(0); await expect(opener).toBeVisible(); };
+    await compact(); await expectOneLine(section);
+
+    // One click opens the editor in place of its button; Close drops the draft and its message.
+    await opener.click();
+    await expect(input).toBeFocused(); await expect(opener).toBeHidden();
+    await input.fill('   '); await input.press('Enter');
+    await expect(status).toContainText('at least one visible character');
+    await input.fill('Draft'); await leave.click();
+    await compact(); await expect(opener).toBeFocused(); await expect(status).toBeEmpty(); await expectOneLine(section);
+    expect((await tool('get_record', { id: 'tags:compact' })).data.tags).toBeUndefined();
+
+    // Escape closes the suggestions, then the editor, and only then the detail.
+    await opener.press('Enter');
+    await expect(input).toHaveValue('');
+    await input.fill('des'); await expect(dialog.getByRole('option')).toHaveText(['Design']);
+    await input.press('Escape'); await expect(dialog.getByRole('option')).toHaveCount(0); await expect(input).toBeFocused();
+    await input.press('Escape'); await compact();
+    await expect(dialog).toBeVisible(); await expect(opener).toBeFocused();
+
+    // A saved tag stays after returning to the compact section, also through live updates.
+    await opener.press('Enter');
+    await input.fill('Mine'); await input.press('Enter');
+    await expect(tags).toHaveText(['Mine']); await expect(status).toHaveText('Tags saved');
+    await leave.click();
+    await compact(); await expect(tags).toHaveText(['Mine']); await expectOneLine(section);
+    await patch('tags:compact', { tags: ['Mine', 'From MCP'] });
+    await expect(tags).toHaveText(['Mine', 'From MCP']);
+    await compact(); await expect(opener).toBeFocused();
+
+    // Removal works without the editor, and a rejected one is still reported.
+    await page.route('**/api/tasks/*/tags', async route => { await patch('tags:compact', { tags: ['Concurrent'] }); await route.continue(); }, { times: 1 });
+    await dialog.getByRole('button', { name: 'Remove tag: Mine', exact: true }).click();
+    await expect(status).toBeVisible(); await expect(status).toContainText('nothing was saved');
+    await expect(tags).toHaveText(['Concurrent']); await compact();
+    await dialog.getByRole('button', { name: 'Remove tag: Concurrent', exact: true }).click();
+    await expect(tags).toHaveCount(0); await expect(status).toHaveText('Tags saved');
+    await compact(); await expectOneLine(section);
+
+    // An open editor does not follow the user to another opening of the detail.
+    await opener.click(); await input.fill('Draft');
+    await dialog.getByRole('button', { name: 'Close details' }).click();
+    await page.getByRole('button', { name: 'Compact task', exact: true }).click();
+    await compact();
+  } finally { await stop(); }
+});
+
+for (const email of [undefined, 'reader@example.invalid']) {
+  test(`tags: compact section in both languages, themes and widths for a ${email ? 'reader' : 'writer'}`, async ({ browser }) => {
+    test.setTimeout(90000);
+    const { base, tool, page, stop } = await start(browser, { email });
+    try {
+      const several = ['Design', CLIENT, 'Ready to test', 'Dlouhý'.repeat(10), 'Q3'];
+      const tasks = { 'No tags task': [], 'One tag task': ['Design'], 'Several tags task': several };
+      for (const [index, [name, tags]] of Object.entries(tasks).entries()) {
+        await tool('upsert_record', { id: `tags:compact-${index}`, expectedRev: 0, patch: { name, state: 'running', status: 'Synthetic result', tags } });
+      }
+      const native = page.viewportSize(), dialog = page.getByRole('dialog'), section = dialog.locator('.record-tags');
+      await page.goto(base);
+      for (const [locale, heading, add, none] of [['en', 'Tags', 'Add tag', 'No tags.'], ['cs', 'Tagy', 'Přidat tag', 'Žádné tagy.']]) for (const theme of ['light', 'dark']) {
+        await page.evaluate(([locale, theme]) => { localStorage.setItem('supervisor.locale', locale); localStorage.setItem('supervisor.theme', theme); }, [locale, theme]);
+        await page.reload();
+        await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+        for (const [name, tags] of Object.entries(tasks)) {
+          await page.getByRole('button', { name, exact: true }).click();
+          for (const viewport of [native, { width: 320, height: 640 }]) {
+            await page.setViewportSize(viewport);
+            await expect(section.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+            await expect(section.locator('.task-tag')).toHaveText(tags);
+            await expect(section.getByRole('button', { name: add, exact: true })).toHaveCount(email ? 0 : 1);
+            await expect(section.locator('.tag-remove')).toHaveCount(email ? 0 : tags.length);
+            await expect(section.getByRole('combobox')).toHaveCount(0);
+            await expect(section.locator('p:visible')).toHaveCount(0);
+            await expect(section.getByText(none, { exact: true })).toHaveCount(email && !tags.length ? 1 : 0);
+            if (tags.length < 2) await expectOneLine(section);
+            expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), 'detail has no horizontal overflow').toBe(true);
+            await screenshot(page, { path: test.info().outputPath(`tags-${tags.length}-${viewport.width}-${locale}-${theme}.png`) });
+          }
+          await page.setViewportSize(native);
+          await page.locator('#record-modal-close').click();
+        }
+      }
+    } finally { await stop(); }
+  });
+}

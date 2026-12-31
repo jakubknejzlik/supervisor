@@ -547,7 +547,8 @@ if (typeof document !== 'undefined') {
     const box = el('section', undefined, 'record-tags'); box.id = 'record-tags'; box.tabIndex = -1;
     box.append(el('h3', t('tags')));
     const keys = taskTags(record).map(tagKey), editable = canEditTags();
-    const list = el('ul', undefined, 'tag-list');
+    // The role survives `display: contents` and `list-style: none` in Safari.
+    const list = el('ul', undefined, 'tag-list'); list.setAttribute('role', 'list');
     keys.forEach(key => {
       const item = el('li'), filter = tagButton(key, closeRecord), id = encodeURIComponent(key);
       filter.id = 'record-tag-' + id; item.append(filter);
@@ -562,7 +563,7 @@ if (typeof document !== 'undefined') {
       }
       list.append(item);
     });
-    box.append(keys.length ? list : el('p', t('noTags'), 'missing'));
+    if (keys.length) box.append(list); else if (!editable) box.append(el('span', t('noTags'), 'missing'));
     if (editable) tagForm.mount(box, record.id);
     return box;
   }

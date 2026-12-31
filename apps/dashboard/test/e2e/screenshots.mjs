@@ -1,5 +1,6 @@
 // Local-only visual proof. No production credentials, data, or infrastructure.
-// node apps/dashboard/test/e2e/screenshots.mjs [--source /absolute/worktree] [--output /absolute/shots] [--before] [--narrow] [--unified] [--headed]
+// node apps/dashboard/test/e2e/screenshots.mjs [--source /absolute/worktree] [--output /absolute/shots] [--before] [--narrow] [--unified] [--tags] [--headed]
+// --tags captures the Tags section only; run it with --source on each revision for before/after.
 // Install root dependencies in the selected source worktree before running.
 import { chromium, webkit, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
@@ -45,7 +46,28 @@ try {
     } } });
     if (result.isError) throw new Error(JSON.stringify(result));
   }
-  if (args.includes('--narrow') || args.includes('--unified')) {
+  if (args.includes('--tags')) {
+    const tasks = { none: [], one: ['Design'], several: ['Design', 'Čeká na klienta', 'Připraveno k testu', 'Q3'] };
+    for (const [name, tags] of Object.entries(tasks)) {
+      const result = await client.callTool({ name: 'upsert_record', arguments: { id: `sample:tags-${name}`, expectedRev: 0, patch: { name: `Synthetic task: ${name}`, state: 'running', nextStep: 'Synthetic next step.', status: 'Synthetic latest result.', goal: 'Synthetic context.', tags } } });
+      if (result.isError) throw new Error(JSON.stringify(result));
+    }
+    mkdirSync(output, { recursive: true });
+    browser = await chromium.launch({ headless: !args.includes('--headed') });
+    for (const width of [1280, 320]) for (const locale of ['en', 'cs']) for (const theme of ['light', 'dark']) {
+      const mobile = width === 320;
+      const context = await browser.newContext({ viewport: { width, height: 720 }, isMobile: mobile, hasTouch: mobile, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': assertion } });
+      try {
+        await context.addInitScript(([locale, theme]) => { localStorage.setItem('supervisor.locale', locale); localStorage.setItem('supervisor.theme', theme); }, [locale, theme]);
+        const page = await context.newPage();
+        for (const name of Object.keys(tasks)) {
+          await page.goto(`${base}?record=${encodeURIComponent(`sample:tags-${name}`)}`);
+          await page.getByRole('dialog').locator('.record-tags').waitFor();
+          await page.screenshot({ path: join(output, `tags-${name}-${width}-${locale}-${theme}.png`), animations: 'disabled' });
+        }
+      } finally { await context.close(); }
+    }
+  } else if (args.includes('--narrow') || args.includes('--unified')) {
     for (const [engine, browserType] of Object.entries({ chromium, webkit })) {
       browser = await browserType.launch({ headless: !args.includes('--headed') });
       for (const width of [320, 360]) {
@@ -186,5 +208,5 @@ try {
       } finally { await context.close(); }
     }
   }
-  console.log(`Screenshots saved to ${output} (${args.includes('--narrow') || args.includes('--unified') ? 'native pair measurements' : before ? 'base list + modal' : 'current full set'})`);
+  console.log(`Screenshots saved to ${output} (${args.includes('--tags') ? 'tags section' : args.includes('--narrow') || args.includes('--unified') ? 'native pair measurements' : before ? 'base list + modal' : 'current full set'})`);
 } finally { await browser?.close(); await client.close(); await mf.dispose(); }
