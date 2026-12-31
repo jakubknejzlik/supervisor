@@ -698,7 +698,8 @@ if (typeof document !== 'undefined') {
     tags.append(priorityBadge);
     if (record.implementer || record.nextAction) tags.append(el('span', t('implementer', { who: record.implementer || t('missing') }), record.implementer ? 'person' : 'person missing'));
     if (record.jiraAssignee) tags.append(el('span', t('jiraAssignee', { who: record.jiraAssignee }), 'person'));
-    if (record.nextAction) name.append(el('span', record.nextAction.label, 'badge ' + (needsYou(record) ? 'waiting-you' : 'waiting-other')));
+    const actionLabel = usableText(record.nextAction?.label);
+    if (actionLabel) name.append(el('span', actionLabel, 'badge ' + (needsYou(record) ? 'waiting-you' : 'waiting-other')));
     const followUp = followUpSummary(record);
     if (followUp) name.append(followUp);
     const status = cell(t('state'), 'status-cell');

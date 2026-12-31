@@ -1,5 +1,5 @@
 import { test, expect, newContext, screenshot } from './proof.mjs';
-import { fixture } from '../../../worker/test/fixture.mjs';
+import { fixture, issuer } from '../../../worker/test/fixture.mjs';
 import { runtime } from '../../../worker/test/runtime.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -402,3 +402,62 @@ for (const email of [undefined, 'reader@example.invalid']) {
     } finally { await stop(); }
   });
 }
+
+test('rows: the next-action badge needs a visible label, with and without tags and through live updates', async ({ browser }) => {
+  test.setTimeout(60000);
+  const { base, tool, patch, page, shown, row, stop } = await start(browser);
+  try {
+    const handoff = { sentAt: '2026-03-10T08:00:00Z' }, meta = { responsible: 'Sample reviewer', handoff };
+    const you = { state: 'decision', requestedFrom: [{ issuer, sub: 'test-subject' }] };
+    const cases = {
+      absent: { nextAction: meta },
+      null: { nextAction: { ...meta, label: null } },
+      empty: { nextAction: { ...meta, label: '' } },
+      blank: { nextAction: { ...meta, label: ' \n\t ' } },
+      legacy: { nextAction: { text: 'Legacy text', who: 'Sample reviewer', handoff } },
+      'blank-you': { ...you, nextAction: { ...meta, label: '' } },
+      visible: { nextAction: { ...meta, label: 'Review results' }, badge: 'waiting-other' },
+      'visible-you': { ...you, nextAction: { ...meta, label: 'Choose an option' }, badge: 'waiting-you' },
+    };
+    const ids = suffix => Object.keys(cases).map(key => `badge:${key}:${suffix}`).sort();
+    for (const [key, { badge, ...fields }] of Object.entries(cases)) for (const tags of [[], ['Design']]) {
+      await tool('upsert_record', { id: `badge:${key}:${tags.length ? 'tagged' : 'plain'}`, expectedRev: 0,
+        patch: { name: `${key} ${tags.length ? 'tagged' : 'plain'}`, state: 'running', implementer: 'Sample implementer', ...fields, tags } });
+    }
+    await page.goto(base);
+    await expect(page.locator('#connection-status')).toHaveText('Live');
+    await expect.poll(shown).toEqual([...ids('plain'), ...ids('tagged')].sort());
+    // The label badge is the only badge placed directly in the task cell, below the source.
+    const actionBadge = id => row(id).locator('.task-cell > .badge');
+    const expectMetadata = async (id, { needsYou = false, tags = [] } = {}) => {
+      await expect(row(id).locator('.tags .person')).toHaveText('Handled by: Sample implementer');
+      await expect(row(id).locator('.follow-up-owner')).toHaveText('Next step owner: Sample reviewer');
+      await expect(row(id).locator('.handoff-pending')).toHaveText('Sent, awaiting acceptance');
+      await expect(row(id).locator('.attention-tag')).toHaveText(needsYou ? ['On you'] : []);
+      await expect(page.locator(`.needs-you[data-record-id="${id}"]`)).toHaveCount(needsYou ? 1 : 0);
+      await expect(row(id).locator('.task-tag')).toHaveText(tags);
+    };
+    for (const [key, { badge, nextAction, requestedFrom }] of Object.entries(cases)) for (const tags of [[], ['Design']]) {
+      const id = `badge:${key}:${tags.length ? 'tagged' : 'plain'}`;
+      await expect(actionBadge(id), id).toHaveCount(badge ? 1 : 0);
+      if (badge) { await expect(actionBadge(id)).toHaveText(nextAction.label); await expect(actionBadge(id)).toHaveClass(`badge ${badge}`); }
+      await expectMetadata(id, { needsYou: Boolean(requestedFrom), tags });
+    }
+
+    // The same open page follows a label that disappears and comes back.
+    for (const [suffix, tags] of [['plain', []], ['tagged', ['Design']]]) for (const [key, needsYou] of [['visible', false], ['visible-you', true]]) {
+      const id = `badge:${key}:${suffix}`;
+      await patch(id, { nextAction: { ...meta, label: '' } });
+      await expect(actionBadge(id)).toHaveCount(0);
+      await expectMetadata(id, { needsYou, tags });
+      await patch(id, { nextAction: { ...meta, label: 'Visible again' } });
+      await expect(actionBadge(id)).toHaveText('Visible again');
+      await expect(actionBadge(id)).toHaveClass(`badge ${needsYou ? 'waiting-you' : 'waiting-other'}`);
+      await expectMetadata(id, { needsYou, tags });
+    }
+
+    // Tag filtering does not depend on the label.
+    await row('badge:empty:tagged').getByRole('button', { name: 'Filter by tag: Design', exact: true }).click();
+    await expect.poll(shown).toEqual(ids('tagged'));
+  } finally { await stop(); }
+});
