@@ -1,152 +1,68 @@
 <!-- Published as the GitHub release body. Relative links such as docs/setup.md resolve against the repository root at the release tag, not against this docs/ directory. -->
 
-# Supervisor v0.7.0
+# Supervisor v0.7.1
 
-Supervisor v0.7.0 adds shared task tags, edited in the task detail or through
-MCP and used to filter the task list, and new `list_records` filters that give
-an agent the open tasks, the tasks waiting on you and the recent changes
-without reading the whole store. These changes are relative to v0.6.0.
+Supervisor v0.7.1 is a dashboard patch release relative to v0.7.0: the Tags
+section in the task detail is now compact, and each tag and its × are visibly
+one control.
 
-## Task tags
+## Compact tags in the task detail
 
-- **Shared free-text labels.** A task can have any number of tags such as
-  “Waiting for client” or “Design”, within the existing record and request size
-  limits. There is no tag registry and nothing to set up: a tag exists while at
-  least one task has it.
-- **Tags are labels only.** They never affect a task's `state`, `category`,
-  waiting signals, checks or supervision.
-- **Editing in the task detail.** Users with `supervisor:write` add and remove
-  tags in the task detail; removing a tag from one task keeps it on the others.
-  Typing suggests existing tags that contain the text, ignoring case and
-  accents. Viewers without `supervisor:write` see and filter by tags but get no
-  editing controls. If the task changed in the meantime, nothing is saved and
-  the detail shows the current tags, so the edit can be repeated.
-- **Case-insensitive deduplication.** “Design” and “design” are one tag, stored
-  once per task with the first spelling sent; accents distinguish tags. When
-  tasks spell a tag differently, the dashboard shows the most frequent spelling
-  and reuses it when the tag is added. Stored spellings are not rewritten.
-- **Validation.** Each tag is trimmed, must contain a visible character, has at
-  most 64 characters and cannot contain control characters.
+- **One row instead of a permanent form.** The “Tags” heading, the task's tags
+  and “+ Add tag” share one row, which wraps when the tags need more space. The
+  text field appears only when you add a tag. A task without tags shows just the
+  heading and “+ Add tag”; viewers without `supervisor:write` see “No tags.”
+- **Add a tag.** Choose “+ Add tag” and type in “New tag”, for example “Design”
+  or “Waiting for client”. Pick one of the suggested existing tags, or press
+  Enter or “Add tag” to save what you typed. The field stays open so that you
+  can add another tag.
+- **Return to the compact view.** Choose “Close” next to the field, or press
+  Escape. Saved tags stay; text you have not added is discarded. While
+  suggestions are shown, the first Escape closes only them. Opening a task
+  always starts with the compact view.
+- **Work with existing tags.** The label and the × inside its outline are two
+  separate buttons. The label filters: it closes the detail and adds the tag to
+  the task list filter. The × removes that tag from the current task only; other
+  tasks keep it. Neither needs the text field to be open. A tag that is in the
+  current filter has a highlighted outline.
+- **Viewers without `supervisor:write`** can still filter by a label, but see no
+  × and no “+ Add tag”.
 
-## Filter by tag on the dashboard
-
-- **Click to filter.** Clicking a tag in the task list or the task detail adds
-  it to the tag filter. “Filter by tag” lists all tags and “Untagged” (“Bez
-  tagu” in Czech), and each selected tag can be removed on its own.
-- **Any selected tag matches.** Selecting several tags shows the tasks with at
-  least one of them. “Untagged” adds the tasks without tags, and an empty
-  selection includes all tasks.
-- **Combines with other filters.** The tag filter combines with search, the
-  category tabs and the other task filters. Completed tasks still need
-  “Include completed”.
-- **Counts.** Each tag and “Untagged” show their number of tasks under the
-  other current filters, and the category tabs count the results of the tag
-  filter.
-- **Kept in the URL.** The URL has one `tag` parameter per selected tag and
-  `untagged=1`. The selection survives reloads and live updates, also when no
-  task has the tag anymore, until it is removed or filters are cleared.
-
-See [Task tags](docs/mcp-contract.md#task-tags).
-
-## Open tasks and tasks waiting on you through MCP
-
-`list_records` accepts three new optional filters:
-
-- **`open: true`** omits records whose `state` is `done`, the same rule
-  `list_supervision_items` uses. Records without a `state`, and any other state,
-  count as open.
-- **`waitingOnYou: true`** returns only records requested from the authenticated
-  caller, the same set as the dashboard's “On you” for the same viewer.
-  `requestedFrom` is matched against the verified identity; `done`, `paused`,
-  `deferred` and `backlog` suppress requests, and free text such as `waitingOn`
-  or `nextAction.who` is never used.
-- **`updatedSince`** returns only records whose `updatedAt` is at or after an
-  ISO 8601 instant with `Z` or a UTC offset. A date without a time, a time
-  without an offset or an impossible date returns `invalid_arguments`.
-
-`false` or omission applies no filter. The filters combine with each other and
-with `prefix`, `category`, `sourceId` and `withoutSource`, are applied before
-`limit` and keep ID order. They only read: no record, audit row or store version
-is written. Calls without them return the same results as before.
-
-See [Open records and records waiting on you](docs/mcp-contract.md#open-records-and-records-waiting-on-you).
-
-## Agent skill
-
-The [Supervisor skill](skills/supervisor/SKILL.md) gains
-[Task tags](skills/supervisor/SKILL.md#task-tags) and uses the new
-`list_records` filters to find current work.
+In Czech the controls are “Tagy”, “+ Přidat tag”, “Nový tag” and “Zavřít”. The
+tag rules, the tag filter and the tags in the task list are unchanged; see
+[Tags on the dashboard](docs/mcp-contract.md#tags-on-the-dashboard).
 
 ## What's new for agents
 
-After the instance reports v0.7.0, find current work with the `list_records`
-filters instead of reading the whole store, and add, remove or clear task tags
-when the user asks.
+After the instance reports v0.7.1, nothing changes in how you work with it. The
+change is only in the dashboard's task detail.
 
-Offer: “I can show you just the open tasks that wait on you, or only what
-changed since we last looked. I can also tag your tasks, for example ‘Waiting
-for client’ or ‘Design’, so that you can filter the dashboard by them. Tell me
-which tasks to tag and how.”
-
-Workflow changes:
-
-- **Find current work**: send `open: true` for tasks that are not `done`, and
-  `waitingOnYou: true` for those requested from your verified identity. Do not
-  list every record and filter it client-side, and do not infer who is waiting
-  from free text:
-  `{"tool": "list_records", "arguments": {"open": true, "waitingOnYou": true, "limit": 100}}`
-- **Read only the changes**: send `updatedSince` with the time of your previous
-  pass, always with `Z` or a UTC offset. Without `open: true` the result also
-  includes tasks completed since then:
-  `{"tool": "list_records", "arguments": {"updatedSince": "2026-03-10T13:00:00+01:00", "limit": 100}}`
-- **Read tags**: `get_record` and `list_records` return the stored list in
-  `data.tags`, with the record's `rev`. There is no tag filter in
-  `list_records`; filtering by tag is a dashboard function.
-- **Edit tags by read-modify-write**: a write replaces the whole list. Read the
-  record, apply the edit to its current list and send the complete new list as
-  `upsert_record.patch.tags` with its `rev` as `expectedRev`. Omitting `tags`
-  preserves them. For a task at `rev` 4 with the tags `["Design"]`:
-  - **Add** a tag: the current list plus the new tag.
-    `{"tool": "upsert_record", "arguments": {"id": "example:task-1", "expectedRev": 4, "patch": {"tags": ["Design", "Waiting for client"]}}}`
-  - **Remove** a tag: the current list without it; other tasks keep the tag.
-    `{"tool": "upsert_record", "arguments": {"id": "example:task-1", "expectedRev": 5, "patch": {"tags": ["Waiting for client"]}}}`
-  - **Clear** all tags: `[]` (or `null`).
-    `{"tool": "upsert_record", "arguments": {"id": "example:task-1", "expectedRev": 6, "patch": {"tags": []}}}`
-- **Conflicts**: a stale edit returns `rev_conflict` and changes nothing. Read
-  the record again, apply the edit to its current list and retry; never resend
-  the old list with the new revision, because that would drop someone else's
-  tags. An invalid list returns `invalid_arguments` and also changes nothing.
-- **Reuse existing spelling**: case variants are one tag, so use the spelling
-  already used on other tasks.
-- **Do not read meaning into tags**: a tag never replaces or changes `state`,
-  `category`, `waitingOn` or supervision. “Waiting for client” as a tag does not
-  mark a task as waiting; change the state separately when the user asks.
-- **Older records** need no change: records without `tags`, or with an unusable
-  stored value, count as untagged. Do not add empty lists to them.
-- Follow [Task tags](skills/supervisor/SKILL.md#task-tags) in the skill for the
-  full steps.
+- Offer: “Tags in the task detail now fit in one row. Open a task, choose ‘+ Add
+  tag’ and try a tag such as ‘Waiting for client’; then click its label to see
+  every open task with that tag. If you tell me which tasks belong together, I
+  can tag them for you first.”
+- If you guide someone in the dashboard: the text field is behind “+ Add tag”,
+  and “Close” or Escape returns to the compact view. Clicking a label filters
+  the task list; only the × inside its outline removes the tag, and only from
+  the current task.
+- Agent behavior and workflow changes: none. The
+  [Supervisor skill](skills/supervisor/SKILL.md) is unchanged; keep editing tags
+  as described in [Task tags](skills/supervisor/SKILL.md#task-tags).
+- MCP contract changes: none. No tools, arguments, results or errors change.
 
 Upgrade requirements:
 
-- Upgrade the instance first; see [Upgrade](#upgrade). The `list_records`
-  filters and the tag rules and dashboard controls need v0.7.0.
-- MCP filters: refresh or reconnect the existing MCP connection so it discovers
-  the new `list_records` arguments. A connection whose `list_records` schema
-  lacks `open`, `waitingOnYou` and `updatedSince` is stale.
-- Task tags: no schema refresh is needed. The advertised `upsert_record` input
-  schema is unchanged; the store validates `tags` on write. No MCP tools are
-  added or removed.
-- Reinstall the complete `skills/supervisor` directory from the v0.7.0 package
-  so the updated skill is present.
-- Storage: none for either change. No tables, columns or indexes are added or
-  changed, and no migration runs. `tags` is stored in the existing record data
-  and existing records are not rewritten. The filters only read.
-- Configuration: none for either change. No configuration keys or
-  infrastructure resources are added or changed.
-- Permissions: no capabilities or token permissions are added or changed. The
-  filters use the existing `supervisor:read`. Editing tags, through MCP or in
-  the dashboard, uses the existing `supervisor:write`, so everyone who already
-  has it can edit tags after the upgrade.
+- Upgrade the instance to get the compact section; see [Upgrade](#upgrade).
+  There are no new prerequisites.
+- Storage: none. No tables, columns or indexes are added or changed, no
+  migration runs and existing tags are not rewritten.
+- Permissions: none. No capabilities or token permissions are added or changed;
+  editing tags still uses the existing `supervisor:write`.
+- Configuration: none. No configuration keys or infrastructure resources are
+  added or changed.
+- From v0.7.0, no MCP reconnection or skill reinstall is needed. From an earlier
+  version, also follow the upgrade requirements in the notes of the releases in
+  between, including v0.7.0.
 
 ## Upgrade
 
