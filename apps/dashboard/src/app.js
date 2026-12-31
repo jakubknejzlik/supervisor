@@ -553,6 +553,8 @@ if (typeof document !== 'undefined') {
       const item = el('li'), filter = tagButton(key, closeRecord), id = encodeURIComponent(key);
       filter.id = 'record-tag-' + id; item.append(filter);
       if (editable) {
+        // One outline around both buttons, so each × clearly belongs to its tag.
+        item.className = 'tag-chip' + (tagFilter.has(key) ? ' active' : '');
         const remove = el('button', undefined, 'tag-remove'); remove.type = 'button'; remove.id = 'record-tag-remove-' + id;
         remove.setAttribute('aria-label', t('removeTag', { name: tagLabel(key) })); remove.title = t('removeTag', { name: tagLabel(key) });
         const cross = el('span', '×'); cross.setAttribute('aria-hidden', 'true'); remove.append(cross);

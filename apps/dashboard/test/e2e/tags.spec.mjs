@@ -42,6 +42,19 @@ async function expectOneLine(section) {
   expect(height, 'height of one control').toBeLessThanOrEqual(45);
   expect(Math.max(...centers) - Math.min(...centers), 'shared center line').toBeLessThanOrEqual(2);
 }
+// Every editable tag is one outlined control: label and × side by side inside it, neither with its own border.
+async function expectGrouped(section, count) {
+  const chips = await section.locator('.tag-chip').evaluateAll(nodes => nodes.map(node => {
+    const [label, remove, ...rest] = node.children, outline = getComputedStyle(node, '::after');
+    const [outer, left, right] = [node, label, remove].map(part => part.getBoundingClientRect());
+    return { border: `${outline.borderTopWidth} ${outline.borderTopStyle}`, own: [label, remove].map(part => getComputedStyle(part).borderTopWidth),
+      siblings: label.matches('button.task-tag') && remove.matches('button.tag-remove') && !rest.length,
+      joined: Math.abs(left.right - right.left) <= 1, filled: [left, right].every(box => Math.abs(box.top - outer.top) <= 1 && Math.abs(box.bottom - outer.bottom) <= 1)
+        && Math.abs(left.left - outer.left) <= 1 && Math.abs(right.right - outer.right) <= 1,
+      target: right.width >= (matchMedia('(pointer:coarse)').matches ? 44 : 32) && right.height >= (matchMedia('(pointer:coarse)').matches ? 44 : 32) };
+  }));
+  expect(chips).toEqual(Array(count).fill({ border: '1px solid', own: ['0px', '0px'], siblings: true, joined: true, filled: true, target: true }));
+}
 
 test('tags: inline creation, suggestions, deduplication, click-to-filter, multiple selections, untagged, reload and MCP edits', async ({ browser }) => {
   const { base, tool, patch, page, shown, fits, params, row, stop } = await start(browser);
@@ -301,6 +314,55 @@ test('tags: the editor opens on demand and returns to the compact section after 
   } finally { await stop(); }
 });
 
+test('tags: the label and × of one outlined tag keep separate states and actions', async ({ browser, browserName }) => {
+  const { base, tool, page, shown, params, stop } = await start(browser);
+  try {
+    const long = 'Dlouhý'.repeat(10), saved = async () => (await tool('get_record', { id: 'tags:group' })).data.tags;
+    await tool('upsert_record', { id: 'tags:group', expectedRev: 0, patch: { name: 'Grouped task', state: 'running', tags: ['Design', long, CLIENT, 'Q3'] } });
+    await tool('upsert_record', { id: 'tags:other', expectedRev: 0, patch: { name: 'Other task', state: 'running', tags: ['Q3'] } });
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.goto(base);
+    await expect(page.locator('#connection-status')).toHaveText('Live');
+    await page.getByRole('button', { name: 'Grouped task', exact: true }).click();
+    const dialog = page.getByRole('dialog'), section = dialog.locator('.record-tags'), tags = section.locator('.tag-list .task-tag');
+    const label = name => section.getByRole('button', { name: `Filter by tag: ${name}`, exact: true });
+    const remove = name => section.getByRole('button', { name: `Remove tag: ${name}`, exact: true });
+    await expectGrouped(section, 4);
+
+    // Only the focused or hovered half of the tag is marked, and the ring stays inside it.
+    const outline = locator => locator.evaluate(node => { const style = getComputedStyle(node); return style.outlineStyle === 'none' ? null : parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth); });
+    const background = locator => locator.evaluate(node => getComputedStyle(node).backgroundColor);
+    await remove('Design').focus();
+    for (const [target, sibling] of [[label(long), remove(long)], [remove(long), label(long)]]) {
+      // Safari reaches buttons with Alt+Tab (same convention as footer.spec.mjs); Chromium uses Tab.
+      await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab'); await expect(target).toBeFocused();
+      expect(await outline(target)).toBeLessThanOrEqual(0); expect(await outline(target)).not.toBeNull();
+      expect(await outline(sibling)).toBeNull();
+      if (test.info().project.use.isMobile) continue;
+      await target.hover();
+      await expect.poll(async () => await background(target) !== await background(sibling), 'only one half is highlighted').toBe(true);
+    }
+
+    // × removes only its own tag and does not filter; the keyboard does the same.
+    await remove(long).click();
+    await expect(tags).toHaveText(['Design', CLIENT, 'Q3']); await expect(dialog).toBeVisible();
+    expect(await saved()).toEqual(['Design', CLIENT, 'Q3']); expect(params().has('tag')).toBe(false);
+    await remove('Design').press('Enter');
+    await expect(tags).toHaveText([CLIENT, 'Q3']); await expect(dialog).toBeVisible();
+    expect(await saved()).toEqual([CLIENT, 'Q3']); expect(params().has('tag')).toBe(false);
+    await expectGrouped(section, 2);
+
+    // The label only filters. The tag then carries the active state on its shared outline.
+    await label(CLIENT).click();
+    await expect(dialog).toBeHidden(); await expect.poll(shown).toEqual(['tags:group']);
+    expect(params().getAll('tag')).toEqual([CLIENT]); expect(await saved()).toEqual([CLIENT, 'Q3']);
+    await page.getByRole('button', { name: 'Grouped task', exact: true }).click();
+    await expect(section.locator('.tag-chip.active')).toHaveCount(1);
+    await expect(section.locator('.tag-chip.active .task-tag')).toHaveText(CLIENT);
+    await expectGrouped(section, 2);
+  } finally { await stop(); }
+});
+
 for (const email of [undefined, 'reader@example.invalid']) {
   test(`tags: compact section in both languages, themes and widths for a ${email ? 'reader' : 'writer'}`, async ({ browser }) => {
     test.setTimeout(90000);
@@ -328,6 +390,7 @@ for (const email of [undefined, 'reader@example.invalid']) {
             await expect(section.getByRole('combobox')).toHaveCount(0);
             await expect(section.locator('p:visible')).toHaveCount(0);
             await expect(section.getByText(none, { exact: true })).toHaveCount(email && !tags.length ? 1 : 0);
+            await expectGrouped(section, email ? 0 : tags.length);
             if (tags.length < 2) await expectOneLine(section);
             expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), 'detail has no horizontal overflow').toBe(true);
             await screenshot(page, { path: test.info().outputPath(`tags-${tags.length}-${viewport.width}-${locale}-${theme}.png`) });
