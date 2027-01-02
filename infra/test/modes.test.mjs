@@ -33,6 +33,9 @@ async function graph(mode, connectorCallbackPattern, mcpClients, updateCheck, at
   captured.length = 0;
   const input = JSON.parse(readFileSync('examples/deploy.config.example.json', 'utf8'));
   delete input.hostname;
+  // The baseline hashes cover a fixed graph, so its Claude input must not follow
+  // callback additions to the example config. Current callbacks have their own test.
+  input.mcpClients.find(client => client.client === 'claude').callbackUris = ['https://claude.ai/api/mcp/auth_callback'];
   if (attachments) input.attachments = attachments;
   if (updateCheck) input.updateCheck = updateCheck;
   if (mode === 'split') Object.assign(input, { dashboardHostname: 'dashboard.example.invalid', mcpHostname: 'mcp.example.invalid' });

@@ -303,7 +303,7 @@ Uploader details and errors: [OAuth uploader CLI](uploader.md).
 | Client reports no OAuth/discovery, or receives a 302 or HTML login page | Wrong path: dashboard root, trailing slash or another path | Use exactly `https://<hostname>/mcp`; the anonymous probe in step 5 must return 401 with `resource_metadata`. |
 | DNS, TLS or connection failure | Wrong host, or a new domain still propagating | Compare with `hostname` in `deploy.config.json` and the setup `MCP:` line; wait for a new domain, then retry. |
 | Metadata `resource` is the host root, or uploader `resource_mismatch` | A guessed well-known path instead of the challenge link | Follow the exact `resource_metadata` URL from the 401 header. |
-| Claude: `Couldn't register with Supervisor sign-in service. You can try again, or if its provider gave you a client ID, enter it in the connector's advanced settings.` | Access rejected Claude's client registration, normally because a Claude callback is missing from `mcpClients` | Add the `claude` entry with both callbacks from [Claude connector](setup.md#claude-connector) and deploy via the [callback update path](setup.md#existing-deployment-callback-updates). A client ID in advanced settings does not help. |
+| Claude: `Couldn't register with Supervisor sign-in service. You can try again, or if its provider gave you a client ID, enter it in the connector's advanced settings.` | Claude's client registration failed; the known cause is a Claude callback missing from `mcpClients` | Add the `claude` entry with both callbacks from [Claude connector](setup.md#claude-connector) and deploy via the [callback update path](setup.md#existing-deployment-callback-updates). Leave the client ID in advanced settings empty. |
 | Access `Redirect URI not allowed by application configuration` | Client callback not in `mcpClients` | Add the exact `redirect_uri` to that client's `callbackUris` and deploy via the [callback update path](setup.md#existing-deployment-callback-updates). |
 | Access refuses the login | Email not in `principals` or IdP not in `allowedIdps` | Sign in with the configured IdP login email, or correct the config and deploy. |
 | HTTP 403 `{"error":"forbidden"}` | The connection's Access session belongs to another app or host | Refresh or re-register the connection at the canonical URL. |
@@ -1182,13 +1182,13 @@ service in separate-account validation before claiming local-probe support.
 ### Claude connector
 
 Claude registers with Cloudflare Access Managed OAuth before it opens a sign-in
-page. Access checks every `redirect_uri` in that registration against the exact
-DCR allowlist built from `mcpClients`. Setup enables only ChatGPT, so a
-deployment without a `claude` entry rejects the registration, and Claude reports
-`Couldn't register with Supervisor sign-in service`. Anthropic documents
-`https://claude.ai/api/mcp/auth_callback` as Claude's callback, says it may
-change to `https://claude.com/api/mcp/auth_callback`, and recommends allowlisting
-both. Add this entry to `mcpClients` in your private config:
+page. Access has an exact DCR callback allowlist, built from `mcpClients`, and
+setup enables only ChatGPT. Without a `claude` entry no Claude callback is
+allowed, and Claude reports `Couldn't register with Supervisor sign-in service`.
+
+Anthropic documents `https://claude.ai/api/mcp/auth_callback` as Claude's
+callback, says it may change to `https://claude.com/api/mcp/auth_callback`, and
+recommends allowlisting both. Add this entry to `mcpClients` in your private config:
 
 ```json
 {
@@ -1204,19 +1204,25 @@ An entry that lists only the `claude.ai` callback rejects a registration that
 uses the `claude.com` callback. Deploy the change through the
 [callback update path](#existing-deployment-callback-updates). Then add the
 connector in Claude with the exact `https://<host>/mcp` URL and leave the
-advanced settings empty. Claude opens the Access team login, and after consent
-the connector lists the [current tools](#register-or-refresh).
+advanced settings empty. The expected result is the Access team login, then
+consent, then the [current tools](#register-or-refresh) in the connector.
+
+**Confirmed** on one deployment on 2026-12-17: Claude showed the message above
+while `mcpClients` had no `claude` entry and no Access app allowed a Claude
+callback. ChatGPT worked on the same deployment. The missing callback was then
+added and deployed.
+
+**Not confirmed:** the request that Claude sent, including its `redirect_uri`
+and registration mode, was not captured. A signed-in Claude connection after the
+callback update still needs a live check.
 
 Claude registration modes with Cloudflare Managed OAuth:
 
-| Mode | Works | Reason |
+| Mode | Status | Basis |
 | --- | --- | --- |
-| Dynamic client registration (DCR) | Yes, when both callbacks are in `mcpClients` | This is the only client registration that the generated MCP Access app configures. |
-| Client ID metadata document | Not supported | The generated Access app configures no metadata-document client IDs. The reported attempt failed with the same message as DCR. Claude can use this mode only when `/.well-known/oauth-authorization-server` has `client_id_metadata_document_supported: true`. |
-| Client ID entered in advanced settings | Not supported, and not needed | The generated Access app has no pre-registered OAuth client. A client ID can only come from DCR, which checks the same callback allowlist, so it cannot work around a missing callback. |
-
-**Pending:** the DCR row follows from the generated Access configuration. A
-signed-in Claude connection with both callbacks still needs live confirmation.
+| Dynamic client registration (DCR) | Use this mode. Failed without a Claude callback; success with both callbacks is not confirmed yet | The generated MCP Access app enables DCR for the exact callbacks in `mcpClients`. |
+| Client ID metadata document | Do not rely on it. Failed with the same message, but only tried without a Claude callback | The generated Access app has no setting for this mode. It needs `client_id_metadata_document_supported: true` in `/.well-known/oauth-authorization-server`. |
+| Client ID entered in advanced settings | Not tested | Supervisor creates no OAuth client for Claude, so setup has no client ID to enter. |
 
 To diagnose a rejected registration without Claude, fetch
 `/.well-known/oauth-authorization-server` on the MCP host and send a public
@@ -1229,12 +1235,12 @@ curl -q --max-time 15 -sS -i -X POST "$REGISTRATION_ENDPOINT" \
   -d '{"client_name":"callback-check","redirect_uris":["https://claude.com/api/mcp/auth_callback"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}'
 ```
 
-A 4xx response with an OAuth `error` (for example `invalid_redirect_uri` or
-`invalid_client_metadata`) means that the callback is not allowlisted. A 2xx
-response means that Access accepts the callback, and it registers an unused
-client. Record only the status and the `error` value in shared notes, never the
-returned `client_id`, hostnames or account IDs. Repeat the check with the
-`claude.ai` callback.
+A 2xx response means that Access accepts the callback, and it registers an unused
+client. A 4xx response means that Access rejected the registration: read its
+`error` value and compare the callback with the deployed `mcpClients`. Record
+only the status and the `error` value in shared notes, never the returned
+`client_id`, hostnames or account IDs. Repeat the check with the `claude.ai`
+callback.
 
 ### Native Codex
 
